@@ -1,0 +1,502 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Chainsaw E2E test for the move of the service APIs of a ControlPlane to HTTPS
+# (status.apiTLS). Its ControlPlane has a Keystone, a Placement and a Horizon that
+# were created with apiTLS.mode disabled, a KeystoneUser order, and a Gateway in
+# front of Keystone. Two pods send requests from before the first phase until after
+# the last (api_client.py): catalog-client takes its addresses from the service
+# catalog, and gateway-client goes through the Gateway. The suite then removes the
+# apiTLS block and follows the phases:
+#
+#   1. DISABLED      the listeners speak HTTP, and every internal catalog row names
+#                    http.
+#   2. BOTH          the listeners get certificates and take both protocols, then
+#      PROTOCOLS     the services and K-ORC move to https.
+#   3. RELEASE       the move stays in WaitingForRelease until apiTLS.clearText is
+#                    Refuse, because of the order. The order carries the CA and
+#                    still names the http URL. The latency pod measures both
+#                    protocols on the same listener.
+#   4. ENFORCED      the catalog moves, the tokens of the old catalog expire, and
+#                    the listeners refuse clear text. No catalog row names http.
+#   5. WAY BACK      apiTLS.mode disabled takes the listeners to both protocols,
+#                    the clients to http, and then the certificates away.
+#
+# No client may lose one request on the way there or back.
+#
+# The envtest walk in operators/c5c3/internal/controller covers the conditions of
+# every phase, and ../full-controlplane-keystone/ a ControlPlane that starts with
+# HTTPS and runs all eight services. This suite covers what only live pods show:
+# that both kinds of clients reach a service while its pods and the policy of the
+# Gateway change.
+#
+# ── Its own ControlPlane, and the seeds it needs ─────────────────────────────
+# Like messaging-tls, the suite brings up its plane in chainsaw's ephemeral
+# namespace, because the webhook admits one ControlPlane per namespace. It seeds
+# the per-CR admin password and the database-engine roles with the scripts
+# deploy-infra runs, and creates the Django SECRET_KEY.
+#
+# ── Presence guard ───────────────────────────────────────────────────────────
+# Mirrors the sibling c5c3 suites. The e2e-operator c5c3 matrix leg runs this
+# whole directory on a cluster carrying the stack's CRDs but none of its
+# operators, so the guard prints a SKIP line and exits 0 there.
+# E2E_REQUIRE_CONTROLPLANE_STACK=true flips the guard from SKIP to a hard
+# failure on the e2e-controlplane job, which IS meant to carry the stack.
+---
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: c5c3-api-tls
+spec:
+  # A bring-up of three services, the walk with two waits of five minutes for
+  # tokens, and a bounded teardown: exec + catch + finally + cleanup = 80m, the
+  # number .github/workflows/ci-e2e-controlplane.yaml budgets against.
+  timeouts:
+    assert: 5m
+    exec: 60m
+    cleanup: 10m
+  steps:
+  - try:
+    - script:
+        timeout: 60m
+        # Chainsaw defaults to `sh`, which rejects `set -o pipefail`.
+        shell: bash
+        content: |
+          set -euo pipefail
+
+          CP_NS="${NAMESPACE}"
+          CP_NAME="cp"
+          KEYSTONE_CR=cp-keystone
+          PLACEMENT_CR=cp-placement
+          HORIZON_CR=cp-horizon
+          ORDER=walk
+          CREDS_SECRET="${ORDER}-credentials"
+          GATEWAY=api-tls
+          GATEWAY_HOST=keystone.api-tls.example
+          LISTENERS="keystone:5000 placement:8778 horizon:8080"
+
+          REQUIRE_STACK="${E2E_REQUIRE_CONTROLPLANE_STACK:-false}"
+          skip_or_fail() { # <reason...>
+            if [ "${REQUIRE_STACK}" = "true" ]; then
+              echo "ERROR: $*"
+              echo "       E2E_REQUIRE_CONTROLPLANE_STACK=true — the ControlPlane"
+              echo "       stack is required on this job, so this is a hard failure."
+              exit 1
+            fi
+            echo "SKIP: $*"
+            exit 0
+          }
+
+          # ── Presence guard ────────────────────────────────────────────────
+          missing=""
+          for crd in \
+            controlplanes.c5c3.io \
+            keystoneusers.c5c3.io \
+            keystones.keystone.openstack.c5c3.io \
+            placements.placement.openstack.c5c3.io \
+            horizons.horizon.openstack.c5c3.io \
+            mariadbs.k8s.mariadb.com \
+            memcacheds.memcached.c5c3.io \
+            applicationcredentials.openstack.k-orc.cloud \
+            users.openstack.k-orc.cloud \
+            projects.openstack.k-orc.cloud \
+            roles.openstack.k-orc.cloud \
+            roleassignments.openstack.k-orc.cloud \
+            services.openstack.k-orc.cloud \
+            endpoints.openstack.k-orc.cloud \
+            domains.openstack.k-orc.cloud \
+            regions.openstack.k-orc.cloud \
+            externalsecrets.external-secrets.io \
+            pushsecrets.external-secrets.io \
+            secretstores.external-secrets.io \
+            certificates.cert-manager.io \
+            issuers.cert-manager.io \
+            gateways.gateway.networking.k8s.io \
+            backendtlspolicies.gateway.networking.k8s.io \
+            envoyproxies.gateway.envoyproxy.io; do
+            if ! kubectl get crd "$crd" >/dev/null 2>&1; then
+              missing="${missing} ${crd}"
+            fi
+          done
+          if [ -n "${missing}" ]; then
+            skip_or_fail "required CRDs not present:${missing}"
+          fi
+          if ! kubectl get clustersecretstore openbao-cluster-store >/dev/null 2>&1; then
+            skip_or_fail "openbao-cluster-store ClusterSecretStore not present."
+          fi
+          if ! kubectl get pod openbao-0 -n shared-services >/dev/null 2>&1; then
+            skip_or_fail "shared-services/openbao-0 not present."
+          fi
+          if ! kubectl get gatewayclass envoy >/dev/null 2>&1; then
+            skip_or_fail "GatewayClass envoy not present."
+          fi
+          # The CRDs alone do not prove the stack: the e2e-operator (c5c3) leg
+          # installs them without the sibling operators. The probe captures via
+          # command substitution and retries, so a transient apiserver error is
+          # not read as "no pods".
+          operator_running() { # <app.kubernetes.io/name label value>
+            local pods
+            for _ in 1 2 3 4 5; do
+              if pods="$(kubectl get pods -A -l "app.kubernetes.io/name=$1" --no-headers 2>/dev/null)" \
+                && [ -n "${pods}" ]; then
+                return 0
+              fi
+              sleep 2
+            done
+            return 1
+          }
+          for operator in keystone-operator placement-operator horizon-operator c5c3-operator; do
+            if ! operator_running "${operator}"; then
+              skip_or_fail "no ${operator} is running; the cluster carries the stack's CRDs only."
+            fi
+          done
+          echo "OK: prerequisites present — running the api-tls suite."
+
+          # The two bootstrap scripts read the root token from their
+          # environment.
+          export BAO_TOKEN
+          BAO_TOKEN="$(kubectl get secret openbao-init-keys -n shared-services \
+            -o jsonpath='{.data.init-output}' | base64 -d | jq -r '.root_token')"
+          if [ -z "${BAO_TOKEN}" ] || [ "${BAO_TOKEN}" = "null" ]; then
+            skip_or_fail "could not extract the OpenBao root token."
+          fi
+
+          # ── Helpers ───────────────────────────────────────────────────────
+          assert_eq() { # <description> <expected> <actual>
+            if [ "$2" != "$3" ]; then
+              echo "FAIL: $1: expected '$2', got '$3'"
+              exit 1
+            fi
+            echo "OK: $1 ('$3')"
+          }
+          # One jsonpath read of an object; an absent field or object reads empty.
+          jsonpath_of() { # <resource> <name> <jsonpath>
+            kubectl get "$1" "$2" -n "${CP_NS}" -o "jsonpath=$3" 2>/dev/null || true
+          }
+          # Explicit polls rather than `kubectl wait`, so a condition or an
+          # object that is briefly absent retries instead of erroring out, and
+          # the failure names the last observed status.
+          wait_condition() { # <resource> <name> <conditionType> <timeoutSeconds>
+            local res="$1" name="$2" ctype="$3" timeout="$4" deadline status
+            deadline=$(( $(date +%s) + timeout ))
+            while true; do
+              status="$(jsonpath_of "${res}" "${name}" "{.status.conditions[?(@.type=='${ctype}')].status}")"
+              if [ "${status}" = "True" ]; then
+                echo "OK: ${res}/${name} ${ctype}=True"
+                return 0
+              fi
+              if [ "$(date +%s)" -ge "${deadline}" ]; then
+                echo "FAIL: ${res}/${name} ${ctype} not True within ${timeout}s (last: '${status:-<none>}')"
+                jsonpath_of "${res}" "${name}" '{range .status.conditions[*]}{.type}={.status} ({.reason}: {.message}){"\n"}{end}'
+                exit 1
+              fi
+              sleep 5
+            done
+          }
+          wait_cp_condition() { # <conditionType> <timeoutSeconds>
+            wait_condition controlplane "${CP_NAME}" "$1" "$2"
+          }
+          # wait_until <description> <timeoutSeconds> <command...> polls the
+          # command until it succeeds, and prints its last output when it never
+          # does.
+          wait_until() {
+            local what="$1" timeout="$2" deadline out
+            shift 2
+            deadline=$(( $(date +%s) + timeout ))
+            until out="$("$@" 2>&1)"; do
+              if [ "$(date +%s)" -ge "${deadline}" ]; then
+                echo "FAIL: ${what}: not within ${timeout}s. Last output:"
+                printf '%s\n' "${out}"
+                exit 1
+              fi
+              sleep 3
+            done
+            echo "OK: ${what}"
+          }
+          phase() {
+            jsonpath_of controlplane "${CP_NAME}" '{.status.apiTLS.phase}'
+          }
+          # A watch writes the phase of every version of the ControlPlane to a
+          # file, so a phase that ends between two polls is in the record too.
+          PHASE_LOG="$(mktemp)"
+          watch_phases() {
+            while true; do
+              kubectl get controlplane "${CP_NAME}" -n "${CP_NS}" --watch \
+                -o 'jsonpath={.status.apiTLS.phase}{"\n"}' 2>/dev/null || true
+              sleep 1
+            done
+          }
+          passed_phases() {
+            grep . "${PHASE_LOG}" | uniq | paste -sd ' ' -
+          }
+          # wait_phase prints every phase the APIs pass on the way, with the
+          # seconds since the walk began.
+          WALK_BEGAN="$(date +%s)"
+          wait_phase() { # <phase> <timeoutSeconds>
+            local want="$1" timeout="$2" deadline now="" last=""
+            deadline=$(( $(date +%s) + timeout ))
+            while true; do
+              now="$(phase)"
+              if [ -n "${now}" ] && [ "${now}" != "${last}" ]; then
+                echo "PHASE: +$(( $(date +%s) - WALK_BEGAN ))s ${now}"
+                last="${now}"
+              fi
+              [ "${now}" != "${want}" ] || return 0
+              if [ "$(date +%s)" -ge "${deadline}" ]; then
+                echo "FAIL: the APIs did not reach ${want} within ${timeout}s"
+                api_tls_message
+                exit 1
+              fi
+              sleep 3
+            done
+          }
+          api_tls_message() {
+            jsonpath_of controlplane "${CP_NAME}" '{.status.conditions[?(@.type=="APITLSReady")].message}'
+          }
+          secret_value() { # <name> <key, with its dots escaped>
+            jsonpath_of secret "$1" "{.data.$2}" | base64 -d
+          }
+          order_url() {
+            secret_value "${CREDS_SECRET}" 'clouds\.yaml' | sed -n 's/^ *auth_url: "\(.*\)"$/\1/p'
+          }
+          # The policy each listener reports for clear text, empty without TLS.
+          clear_text() {
+            local cr
+            for cr in "keystone/${KEYSTONE_CR}" "placement/${PLACEMENT_CR}" "horizon/${HORIZON_CR}"; do
+              printf '%s ' "$(jsonpath_of "${cr%/*}" "${cr#*/}" '{.status.tls.clearText}')"
+            done
+          }
+          client_pod() { # <name> <Secret> <arguments of api_client.py as a YAML flow list>
+            sed -e "s|@NAME@|$1|" -e "s|@SECRET@|$2|" -e "s|@ARGS@|$3|" 03-client-pod.yaml \
+              | kubectl apply -n "${CP_NS}" -f -
+          }
+          # The last counters of a client, empty before its first ones.
+          counters() { # <pod>
+            kubectl logs "$1" -n "${CP_NS}" | grep '^requests ' | tail -1
+          }
+          sends_requests() { # <pod>
+            local line
+            line="$(counters "$1")" || return 1
+            echo "${line}"
+            [ "$(awk '{ print $2 }' <<<"${line}")" -ge 20 ] && [ "$(awk '{ print $4 }' <<<"${line}")" = "0" ]
+          }
+          # The requests each client had sent at the last check, in the order of the
+          # loop. A client that died or hangs leaves its last counters in the log,
+          # so they count only from a running pod and after new requests.
+          SENT=(0 0)
+          assert_no_failure() { # <when>
+            local pod line sent i=0
+            for pod in catalog-client gateway-client; do
+              kubectl logs "${pod}" -n "${CP_NS}" | grep '^FAIL ' || true
+              line="$(counters "${pod}")"
+              assert_eq "${pod} still runs $1" "Running" "$(jsonpath_of pod "${pod}" '{.status.phase}')"
+              assert_eq "${pod} has lost no request $1 (${line})" "0" "$(awk '{ print $4 }' <<<"${line}")"
+              sent="$(awk '{ print $2 }' <<<"${line}")"
+              if [ "${sent}" -le "${SENT[i]}" ]; then
+                echo "FAIL: ${pod} has sent no request since the last check: ${sent} after ${SENT[i]}"
+                exit 1
+              fi
+              SENT[i]="${sent}"
+              i=$(( i + 1 ))
+            done
+          }
+          # The addresses of the catalog as the client reads it, one per line: the
+          # public one of Keystone, which names the Gateway, its internal one, and
+          # the one of Placement.
+          catalog_rows() {
+            kubectl logs catalog-client -n "${CP_NS}" | grep '^CATALOG ' | tail -1 | tr ' ' '\n' | grep '=' | sort -u
+          }
+          rows_are() { # <schemes of the three rows>
+            local rows
+            rows="$(catalog_rows)" || return 1
+            echo "${rows}"
+            [ "$(sed -E 's|^[a-z]+=(https?)://.*|\1|' <<<"${rows}" | sort | paste -sd ' ' -)" = "$1" ]
+          }
+
+          # ── Bring-up ──────────────────────────────────────────────────────
+          # Seed this ControlPlane's own OpenBao admin-password path before the
+          # CR exists, because K-ORC cannot bootstrap without it.
+          KORC_CONTROLPLANES="${CP_NS}/${CP_NAME}" \
+            ../../../../deploy/bases/shared-openbao/bootstrap/write-bootstrap-secrets.sh
+          kubectl create secret generic horizon-secret-key -n "${CP_NS}" \
+            --from-literal=secret-key="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
+          kubectl apply -n "${CP_NS}" -f 02-gateway.yaml
+          sed -e "s|@CP_NS@|${CP_NS}|g" 00-controlplane-cr.yaml | kubectl apply -n "${CP_NS}" -f -
+          watch_phases >"${PHASE_LOG}" &
+          WATCH_PID=$!
+          trap 'pkill -P "${WATCH_PID}" 2>/dev/null; kill "${WATCH_PID}" 2>/dev/null; rm -f "${PHASE_LOG}"' EXIT
+          wait_cp_condition InfrastructureReady 600
+          kubectl wait mariadb/openstack-db -n "${CP_NS}" --for=condition=Ready --timeout=120s
+          ../../../../deploy/bases/shared-openbao/bootstrap/setup-database-tenant.sh "${CP_NS}" "${CP_NAME}"
+          unset BAO_TOKEN
+          echo "OK: the database-engine roles are onboarded."
+          wait_cp_condition KeystoneReady 600
+          wait_cp_condition Ready 900
+
+          # ── 1. APIs in clear text ─────────────────────────────────────────
+          assert_eq "the APIs start without TLS" "Disabled" "$(phase)"
+          wait_cp_condition APITLSReady 60
+          assert_eq "no listener reports TLS" "   " "$(clear_text)"
+          sed -e "s|@CP_NS@|${CP_NS}|g" 01-keystoneuser.yaml | kubectl apply -n "${CP_NS}" -f -
+          wait_condition keystoneuser "${ORDER}" Ready 300
+          assert_eq "the order names the http URL" "http://${KEYSTONE_CR}.${CP_NS}.svc:5000/v3" "$(order_url)"
+          assert_eq "the order carries no CA" "" "$(secret_value "${CREDS_SECRET}" 'ca\.crt')"
+          kubectl wait gateway/"${GATEWAY}" -n "${CP_NS}" --for=condition=Programmed --timeout=180s
+          ENVOY_IP="$(kubectl get service -n envoy-gateway-system \
+            -l "gateway.envoyproxy.io/owning-gateway-name=${GATEWAY},gateway.envoyproxy.io/owning-gateway-namespace=${CP_NS}" \
+            -o 'jsonpath={.items[0].spec.clusterIP}')"
+          kubectl create configmap api-tls-scripts -n "${CP_NS}" --from-file=api_client.py
+          client_pod catalog-client k-orc-clouds-yaml '"catalog"'
+          client_pod gateway-client "${CREDS_SECRET}" "\"gateway\", \"${ENVOY_IP}\", \"${GATEWAY_HOST}\""
+          wait_until "catalog-client sends requests" 120 sends_requests catalog-client
+          wait_until "gateway-client sends requests" 60 sends_requests gateway-client
+          wait_until "every row of the service network names http" 60 rows_are "http http https"
+
+          # ── 2. Both protocols ─────────────────────────────────────────────
+          WALK_BEGAN="$(date +%s)"
+          kubectl patch controlplane "${CP_NAME}" -n "${CP_NS}" --type json \
+            -p '[{"op":"remove","path":"/spec/apiTLS"}]'
+          wait_phase WaitingForRelease 1200
+
+          # ── 3. The order holds the catalog ────────────────────────────────
+          assert_eq "every listener takes both protocols" "Accept Accept Accept " "$(clear_text)"
+          # shellcheck disable=SC2086 # one argument per listener
+          ../probe-api-tls.sh "${CP_NS}" "${CP_NAME}" accepted ${LISTENERS}
+          assert_eq "the order still names the http URL" "http://${KEYSTONE_CR}.${CP_NS}.svc:5000/v3" "$(order_url)"
+          order_has_ca() {
+            secret_value "${CREDS_SECRET}" 'ca\.crt' | grep -c 'BEGIN CERTIFICATE'
+          }
+          wait_until "the order carries the CA" 120 order_has_ca
+          held() {
+            api_tls_message
+            [[ "$(api_tls_message)" == *"KeystoneUser ${CP_NS}/${ORDER}"*"spec.apiTLS.clearText"* ]]
+          }
+          wait_until "the message names the order and the field" 90 held
+          # The step looks at the orders again after a minute, so 75 seconds
+          # cover one look.
+          HOLD_UNTIL=$(( $(date +%s) + 75 ))
+          client_pod latency "${CREDS_SECRET}" "\"latency\", \"${KEYSTONE_CR}.${CP_NS}.svc:5000\""
+          while [ "$(date +%s)" -lt "${HOLD_UNTIL}" ]; do
+            assert_eq "the move waits without clearText: Refuse" "WaitingForRelease" "$(phase)"
+            sleep 5
+          done
+          wait_until "every row of the service network still names http" 30 rows_are "http http https"
+          if ! kubectl wait pod/latency -n "${CP_NS}" --for=jsonpath='{.status.phase}'=Succeeded --timeout=180s; then
+            kubectl logs latency -n "${CP_NS}" 2>&1 || true
+            exit 1
+          fi
+          kubectl logs latency -n "${CP_NS}"
+          assert_no_failure "before the catalog moves"
+
+          # ── 4. HTTPS alone ────────────────────────────────────────────────
+          kubectl patch controlplane "${CP_NAME}" -n "${CP_NS}" --type merge \
+            -p '{"spec":{"apiTLS":{"clearText":"Refuse"}}}'
+          wait_phase WaitingForClients 600
+          EXPIRE="$(jsonpath_of controlplane "${CP_NAME}" '{.status.apiTLS.oldTokensExpireAt}')"
+          echo "the tokens of the old catalog expire at ${EXPIRE}"
+          wait_until "every catalog row names https" 60 rows_are "https https https"
+          wait_phase EnforcementRollout 420
+          ROLLED="$(jsonpath_of controlplane "${CP_NAME}" '{.status.apiTLS.since}')"
+          assert_eq "the enforcement began after the old tokens expired" "true" \
+            "$(jq -n --arg from "${ROLLED}" --arg until "${EXPIRE}" '($from | fromdateiso8601) >= ($until | fromdateiso8601)')"
+          wait_phase Enforced 600
+          wait_cp_condition APITLSReady 120
+          wait_cp_condition Ready 120
+          assert_eq "every listener refuses clear text" "Refuse Refuse Refuse " "$(clear_text)"
+          # shellcheck disable=SC2086 # one argument per listener
+          ../probe-api-tls.sh "${CP_NS}" "${CP_NAME}" refused ${LISTENERS}
+          wait_until "no catalog row names http" 60 rows_are "https https https"
+          assert_eq "the order names the https URL" "https://${KEYSTONE_CR}.${CP_NS}.svc:5000/v3" "$(order_url)"
+          assert_eq "the Gateway accepted the policy" "True" \
+            "$(jsonpath_of backendtlspolicy "${KEYSTONE_CR}" '{.status.ancestors[0].conditions[?(@.type=="Accepted")].status}')"
+          sleep 15
+          assert_no_failure "up to Enforced"
+
+          # ── 5. The way back ───────────────────────────────────────────────
+          kubectl patch controlplane "${CP_NAME}" -n "${CP_NS}" --type merge \
+            -p '{"spec":{"apiTLS":{"mode":"disabled"}}}'
+          wait_phase Disabled 1200
+          wait_cp_condition APITLSReady 120
+          wait_cp_condition Ready 300
+          assert_eq "no listener reports TLS" "   " "$(clear_text)"
+          assert_eq "no policy is left" "" \
+            "$(kubectl get backendtlspolicies.gateway.networking.k8s.io -n "${CP_NS}" -o name)"
+          wait_until "every row of the service network names http again" 60 rows_are "http http https"
+          assert_eq "the order names the http URL again" "http://${KEYSTONE_CR}.${CP_NS}.svc:5000/v3" "$(order_url)"
+          sleep 15
+          assert_no_failure "up to Disabled"
+          assert_eq "the APIs passed the phases in their order" \
+            "Disabled CertificateRollout WaitingForServices WaitingForRelease CatalogRollout WaitingForClients EnforcementRollout Enforced ClearTextRollout ClearTextClientRollout Disabled" \
+            "$(passed_phases)"
+          echo "OK: the APIs moved to HTTPS and back, and no client lost a request."
+    catch:
+    - script:
+        # Pinned, because chainsaw applies the test's exec budget to every
+        # script operation, and an unpinned dump against a wedged apiserver
+        # would inherit 60m.
+        timeout: 5m
+        shell: bash
+        content: |
+          echo "=== ControlPlane ==="
+          kubectl get controlplane cp -n "${NAMESPACE}" -o yaml 2>&1 || true
+          echo "=== Service children ==="
+          kubectl get keystone,placement,horizon -n "${NAMESPACE}" -o yaml 2>&1 || true
+          echo "=== Order and catalog ==="
+          kubectl get keystoneuser walk -n "${NAMESPACE}" -o yaml 2>&1 || true
+          kubectl get services.openstack.k-orc.cloud,endpoints.openstack.k-orc.cloud,users.openstack.k-orc.cloud -n "${NAMESPACE}" \
+            -o jsonpath='{range .items[*]}{.kind}/{.metadata.name}: {range .status.conditions[*]}{.type}={.status} ({.reason}: {.message}) {end}{"\n"}{end}' 2>&1 || true
+          echo "=== Gateway, routes and policies ==="
+          kubectl get gateway,httproute,backendtlspolicy -n "${NAMESPACE}" -o yaml 2>&1 || true
+          kubectl get pods,services -n envoy-gateway-system -o wide 2>&1 || true
+          kubectl logs -n envoy-gateway-system -l gateway.envoyproxy.io/owning-gateway-name=api-tls --tail=60 --all-containers 2>&1 || true
+          echo "=== Clients ==="
+          for pod in catalog-client gateway-client latency; do
+            echo "--- ${pod} ---"
+            kubectl logs "${pod}" -n "${NAMESPACE}" 2>&1 | grep -v '^requests ' | tail -60 || true
+            kubectl logs "${pod}" -n "${NAMESPACE}" --tail=2 2>&1 || true
+          done
+          echo "=== Pods ==="
+          kubectl get pods,pvc -n "${NAMESPACE}" -o wide 2>&1 || true
+          for pod in $(kubectl get pods -n "${NAMESPACE}" \
+            -l 'app.kubernetes.io/instance in (cp-keystone,cp-placement,cp-horizon)' -o name 2>/dev/null); do
+            echo "--- ${pod} ---"
+            kubectl logs -n "${NAMESPACE}" "${pod}" --all-containers --tail=60 2>&1 || true
+          done
+          echo "=== cert-manager objects ==="
+          kubectl get issuers,certificates,certificaterequests -n "${NAMESPACE}" -o wide 2>&1 || true
+          echo "=== Operators ==="
+          for operator in c5c3 keystone placement horizon; do
+            echo "--- ${operator}-operator ---"
+            kubectl logs -n "${operator}-system" -l "app.kubernetes.io/name=${operator}-operator" --tail=120 --all-containers 2>&1 || true
+          done
+          echo "=== K-ORC controller ==="
+          kubectl logs -n orc-system deploy/orc-controller-manager --pod-running-timeout=5s --tail=100 --all-containers 2>&1 || true
+          echo "=== Events ==="
+          kubectl get events -n "${NAMESPACE}" --sort-by='.lastTimestamp' 2>&1 | tail -40 || true
+    finally:
+    - script:
+        # Pinned for the same reason as catch. The waits below add up to 270 s.
+        timeout: 5m
+        shell: bash
+        content: |
+          # The ControlPlane goes before chainsaw deletes the namespace: its
+          # finalizer takes the K-ORC children out of a Keystone that still
+          # serves. What does not go in time is left to chainsaw's cleanup.
+          gone_within() { # <resource> <name> <timeoutSeconds>
+            local deadline
+            deadline=$(( $(date +%s) + $3 ))
+            while kubectl get "$1" "$2" -n "${NAMESPACE}" >/dev/null 2>&1; do
+              if [ "$(date +%s)" -ge "${deadline}" ]; then
+                echo "WARN: $1/$2 still present after $3s; leaving it to chainsaw cleanup"
+                return 1
+              fi
+              sleep 5
+            done
+            return 0
+          }
+          kubectl delete pod catalog-client gateway-client latency -n "${NAMESPACE}" --ignore-not-found --wait=false 2>&1 || true
+          kubectl delete keystoneuser walk -n "${NAMESPACE}" --ignore-not-found --wait=false 2>&1 || true
+          gone_within keystoneuser walk 60 || true
+          kubectl delete controlplane cp -n "${NAMESPACE}" --ignore-not-found --wait=false 2>&1 || true
+          gone_within controlplane cp 210 || true

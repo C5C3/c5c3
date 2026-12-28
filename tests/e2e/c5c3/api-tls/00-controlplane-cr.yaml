@@ -1,0 +1,73 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# ControlPlane fixture for the api-tls E2E test.
+#
+# Keystone, Placement and Horizon with apiTLS.mode disabled, so the operator
+# creates the services the way versions before the API TLS work did: HTTP on
+# every listener and in the catalog. The suite removes the apiTLS block and
+# follows the move from there.
+#
+# Keystone gets a Gateway route, and 02-gateway.yaml brings the Gateway: the
+# openstack-gw of the devstack admits routes from its own namespace alone.
+#
+# [token] expiration of 300 seconds with allow_expired_window 0 brings the wait
+# of the phase WaitingForClients from 49 hours down to five minutes. No service
+# of this plane runs an operation that outlives a token.
+#
+# The CR carries no metadata.namespace: chainsaw runs the suite in an ephemeral
+# namespace, because the webhook admits one ControlPlane per namespace. The test
+# replaces @CP_NS@ with that namespace, whose KeystoneUser order the assignment
+# admits, and creates the Secret with the Django SECRET_KEY.
+apiVersion: c5c3.io/v1alpha1
+kind: ControlPlane
+metadata:
+  name: cp
+spec:
+  openStackRelease: "2026.1"
+  region: RegionOne
+  infrastructure:
+    database:
+      clusterRef:
+        name: openstack-db
+      database: keystone
+      secretRef:
+        name: keystone-db
+    cache:
+      clusterRef:
+        name: openstack-memcached
+      backend: dogpile.cache.pymemcache
+  apiTLS:
+    mode: disabled
+  services:
+    keystone:
+      gateway:
+        hostname: keystone.api-tls.example
+        parentRef:
+          name: api-tls
+      extraConfig:
+        token:
+          expiration: "300"
+          allow_expired_window: "0"
+    placement: {}
+    horizon:
+      secretKeyRef:
+        name: horizon-secret-key
+        key: secret-key
+  sizing:
+    profile: Minimal
+  korc:
+    adminCredential:
+      cloudCredentialsRef:
+        cloudName: admin
+        secretName: k-orc-clouds-yaml
+      passwordSecretRef:
+        name: keystone-admin
+        key: password
+      applicationCredential:
+        restricted: true
+        rotation:
+          mode: PasswordDriven
+  namespaceAssignments:
+  - namespace: "@CP_NS@"
