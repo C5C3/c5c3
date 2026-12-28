@@ -1491,21 +1491,67 @@ release before this field ignores `spec.myCnf` in its drift check, so the
 MariaDB keeps the limit.
 
 **Dead clients.** `ensureMariaDB` ends `spec.args` of every MariaDB it owns with
-`--tcp-keepalive-time=60`, `--tcp-keepalive-interval=10` and
-`--tcp-keepalive-probes=6` (`mariaDBKeepaliveArgs`), whatever the sizing. The
-server then drops a client connection 120 seconds after the last segment it
-received from a client that no longer answers, and rolls back the open
-transaction. With the kernel default it keeps the session, and the metadata
-locks of the transaction, for more than two hours. A `DROP DATABASE` waits for
-those locks, and the mariadb-operator reconciles one `Database` at a time, so
-one such session keeps every new database on that operator from turning ready.
-Other arguments in `spec.args` stay in front of the three. A value of the same
+`--idle-transaction-timeout=60`, `--tcp-keepalive-time=60`,
+`--tcp-keepalive-interval=10` and `--tcp-keepalive-probes=6`
+(`mariaDBSessionArgs`), whatever the sizing. The three keepalive options end an
+idle session 120 seconds after the last segment the server received from a
+client that no longer answers. With the kernel default the server keeps that
+session for more than two hours. The transaction limit ends an open transaction 60
+seconds after the server's last answer, also when the client never acknowledged
+that answer. Keepalive does not cover that case, because the kernel sends no probe
+while data is unacknowledged. The server closes the connection and rolls the
+transaction back, and it does so for a live client too. A statement that is still
+running finishes first.
+
+An open transaction holds metadata locks. A `DROP DATABASE` waits for them, and
+the mariadb-operator reconciles one `Database` at a time, so one dead session
+keeps every new database on that operator from turning ready until the session
+ends.
+
+Other arguments in `spec.args` stay in front of the four. A value of the same
 option among them has no effect, because the server takes the last one. The
 owned re-assert puts the options back with one `Update`, and an adopted MariaDB
 is never written. At the c5c3-operator upgrade every owned MariaDB takes the
-options that way and rolls once. An operator rolled back to the release before
-them ignores `spec.args`, so the MariaDB keeps them. The guide lists
+options that way and rolls once. After a rollback of the operator the options stay
+and cause no restart: a build that knows only the three keepalive options expects
+them at the end of `spec.args`, which is why the transaction limit comes first,
+and a build without any of the options ignores `spec.args`. The guide lists
 [what the options bound](../../guides/advanced-configuration.md#dead-database-clients).
+
+**Loss of a Galera member.** On every Galera cluster it owns, `ensureMariaDB`
+writes three more settings (`applyMariaDBMemberLoss`):
+
+| Field | Value |
+| --- | --- |
+| `spec.startupProbe` | `periodSeconds: 10` and a `failureThreshold` of one failure per GiB of the volume, rounded up, and at least 30 (`mariaDBStartupFailureThreshold`) |
+| `spec.galera.availableWhenDonor` | `true`, or `false` when `spec.galera.sst` is `rsync` or `mysqldump` |
+| `spec.galera.recovery.clusterHealthyTimeout` | `3m0s` (`infraMariaDBClusterHealthyTimeout`) |
+
+The size is that of the MariaDB, so a volume enlarged by hand gets its threshold
+on the next pass. The startup probe is part of the pod template, so an enlargement
+to more than 30Gi restarts the database: once the resize has ended, the
+mariadb-operator replaces the members one at a time, the primary last. The other
+two settings restart nothing.
+
+A donor stays ready only when its state transfer method lets it take writes.
+`mariabackup`, the default of the mariadb-operator, does. With `rsync` or
+`mysqldump` the donor takes no write until the transfer ends, so the primary has
+to move away from it.
+
+An absent `spec.galera.recovery` becomes `enabled: true` beside the timeout.
+`enabled` has no default in the CRD, and the mariadb-operator fills the block in
+only when it is absent, so a block with the timeout alone would turn the recovery
+off. In an existing block only the timeout is written, and an administrator's
+`enabled: false` stays. The other fields of `spec.startupProbe`,
+such as `timeoutSeconds`, stay too. Values set by hand for the fields in the
+table are drift (`mariaDBMemberLossMatches`), and the owned re-assert replaces
+them in the one `Update` that also carries the session options.
+
+A single instance gets none of the three, and a startup probe set by hand there
+stays. An adopted MariaDB is never written, so its owner sets the values as
+[Loss of a Galera member](../../guides/advanced-configuration.md#loss-of-a-galera-member)
+describes, which also names the reason and the cost of each. An operator rolled
+back to the release before the settings leaves them in place.
 
 **Database move target.** While `services.keystone.adoption.databaseMove` is
 declared, the MariaDB of the Keystone database is the target of the move (the

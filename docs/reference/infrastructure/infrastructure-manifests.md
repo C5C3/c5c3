@@ -1256,16 +1256,24 @@ is rejected by the ovn-operator's TLS sub-reconciler.
 | Replicas | `3` |
 | Galera | Enabled (`spec.galera.enabled: true`) |
 | Galera applier threads | `4` (`spec.galera.replicaThreads`, rendered as `wsrep_slave_threads`) |
+| Galera donor | Stays ready during a state transfer (`spec.galera.availableWhenDonor: true`) |
+| Galera recovery | Enabled, starts after three minutes without a good health check (`spec.galera.recovery`) |
+| Startup probe | 100 failures 10 s apart, one per GiB of the volume (`spec.startupProbe`) |
 | Server connection limit | `1000` (`spec.myCnf`, `max_connections`) |
 | Keepalive of client connections | 60 s idle, then 6 probes 10 s apart (`spec.args`) |
-| MaxScale | `MaxScale` CR `openstack-db-maxscale` with 2 replicas, `spec.mariaDbRef: openstack-db` and one service, `rw-router` (`readwritesplit`, `max_slave_connections: "0"`, listener port 3306); the MariaDB names it in `spec.maxScaleRef` |
+| Limit on an idle transaction | 60 s (`spec.args`) |
+| MaxScale | `MaxScale` CR `openstack-db-maxscale` with 2 replicas, `spec.mariaDbRef: openstack-db`, the monitor parameter `available_when_donor: "true"` and one service, `rw-router` (`readwritesplit`, `max_slave_connections: "0"`, listener port 3306); the MariaDB names it in `spec.maxScaleRef` |
 | Storage | `100Gi`, storage class `ceph-rbd` |
 
 The MariaDB CR provisions a 3-node Galera cluster with synchronous replication managed
 by the mariadb-operator. The MaxScale CR in the same file runs 2 MaxScale replicas in
-front of the Galera nodes for query routing; the operator infers its servers and its
-`galeramon` monitor from `spec.mariaDbRef`. Through `spec.maxScaleRef` the MariaDB takes
-the primary that MaxScale reports and leaves primary failover to MaxScale.
+front of the Galera nodes for query routing; the operator infers its servers and the
+module (`galeramon`), name and interval of its monitor from `spec.mariaDbRef`. Through
+`spec.maxScaleRef` the MariaDB takes the primary that MaxScale reports and leaves primary
+failover to MaxScale. The monitor does not read `spec.galera.availableWhenDonor` of the
+MariaDB, so the file sets its own parameter, `available_when_donor: "true"`. MaxScale then
+keeps the primary on a member that serves a state transfer. The value is a string because
+`spec.monitor.params` is a map of strings.
 mariadb-operator 25.10.3 removed the embedded `spec.maxScale` of the MariaDB CR, which
 made the operator create the same `<mariadb>-maxscale` CR and set `spec.maxScaleRef`; the
 file now declares both explicitly.
@@ -1299,14 +1307,25 @@ never writes it, so the manifest is what sets the limit here.
 `tests/unit/deploy/mariadb_max_connections.bats` keeps the base equal to the
 constant and checks that the kind overlay keeps it.
 
-Each member ends the session of a client that no longer answers after 120 seconds
+Each member ends the idle session of a client that no longer answers after 120 seconds,
+and an open transaction 60 seconds after its last answer
 ([Dead database clients](../../guides/advanced-configuration.md#dead-database-clients)).
-The three options in `spec.args` are those of `mariaDBKeepaliveArgs` in
+The four options in `spec.args` are those of `mariaDBSessionArgs` in
 `operators/c5c3/internal/controller/reconcile_infrastructure.go`. They are part of
 the pod template, so a changed value rolls the members one at a time, and the
 one-replica devstack patch keeps them.
 `tests/unit/deploy/mariadb_keepalive.bats` keeps the base, the kind overlay and the
 function equal.
+
+The startup probe, `spec.galera.availableWhenDonor` and `spec.galera.recovery` keep
+the cluster up when it loses a member
+([Loss of a Galera member](../../guides/advanced-configuration.md#loss-of-a-galera-member)).
+They are the values the c5c3-operator writes on a Galera cluster it owns. The
+`failureThreshold` follows from `spec.storage.size`, one failure per GiB and at least
+30, so a site that changes the size changes both. The one-replica devstack patch drops
+the three with Galera. `tests/unit/deploy/mariadb_member_loss.bats` checks the size
+rule, keeps `clusterHealthyTimeout` equal to `infraMariaDBClusterHealthyTimeout` in the
+same Go file, and checks that the kind overlay has no startup probe.
 
 The OpenStack service operators and the MariaDBDatabase orders route through a MaxScale
 only when it has a `readwritesplit` service with `max_slave_connections: "0"` on the
