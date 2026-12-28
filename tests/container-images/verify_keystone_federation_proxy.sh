@@ -6,7 +6,7 @@
 # Verify keystone-federation-proxy container image meets requirements
 # Usage: bash tests/container-images/verify_keystone_federation_proxy.sh [image_name]
 # Default image: keystone-federation-proxy
-# Requires: Docker daemon running, jq
+# Requires: Docker daemon running, curl, jq, openssl
 
 set -euo pipefail
 
@@ -151,6 +151,101 @@ test_oci_labels() {
     "$(docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.description" }}' "$IMAGE")"
 }
 
+# --- Test 12: httpd-base.conf loads mod_ssl ---
+test_ssl_module_loaded() {
+  echo "Test: apache2 -M lists mod_ssl"
+  assert_module_loaded ssl_module
+}
+
+# --- Test 13: the TLS virtual host, with and without -DACCEPT_CLEAR_TEXT ---
+# The configuration is the one renderProxyConf writes for a Keystone with
+# spec.tls (operators/keystone/internal/controller/reconcile_federation.go).
+# A second virtual host stands in for uWSGI behind the ProxyPass: it answers
+# with the X-Forwarded-Proto it received.
+test_tls_virtual_host() {
+  echo "Test: port 5050 terminates TLS, and takes clear text with -DACCEPT_CLEAR_TEXT"
+  local dir mode container="keystone-federation-proxy-tls-$$" port tries
+  local -a define
+  dir=$(mktemp -d)
+  mkdir "$dir/conf.d" "$dir/listener-tls" "$dir/htdocs"
+  echo ok > "$dir/htdocs/v3"
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
+    -subj /CN=localhost -addext subjectAltName=DNS:localhost \
+    -keyout "$dir/listener-tls/tls.key" -out "$dir/listener-tls/tls.crt" 2>/dev/null
+  cat > "$dir/conf.d/proxy.conf" <<'EOF'
+RequestHeader setifempty X-Forwarded-Proto expr=%{REQUEST_SCHEME}
+ProxyPreserveHost On
+ProxyPass "/" "http://127.0.0.1:5000/"
+<VirtualHost *:5050>
+    SSLEngine on
+    SSLCertificateFile /etc/c5c3/listener-tls/tls.crt
+    SSLCertificateKeyFile /etc/c5c3/listener-tls/tls.key
+    SSLProtocol -all +TLSv1.2 +TLSv1.3
+</VirtualHost>
+EOF
+  cat > "$dir/conf.d/backend.conf" <<'EOF'
+Listen 127.0.0.1:5000
+<VirtualHost 127.0.0.1:5000>
+    DocumentRoot /srv
+    Header always set X-Seen-Proto expr=%{HTTP:X-Forwarded-Proto}
+    # The ProxyPass of the server would send the request here again. The one of
+    # a Location is looked at first.
+    <Location "/">
+        ProxyPass !
+    </Location>
+</VirtualHost>
+EOF
+  # The key belongs to a throwaway certificate, and the container user has to
+  # read it.
+  chmod -R a+rX "$dir"
+
+  for mode in accept refuse; do
+    define=()
+    if [ "$mode" = accept ]; then define=(-DACCEPT_CLEAR_TEXT); fi
+    docker run -d --rm --name "$container" --read-only --tmpfs /tmp -p 127.0.0.1::5050 \
+      -v "$dir/conf.d:/etc/keystone-federation-proxy/conf.d:ro" \
+      -v "$dir/listener-tls:/etc/c5c3/listener-tls:ro" -v "$dir/htdocs:/srv:ro" "$IMAGE" \
+      apache2 -DFOREGROUND -f "$BASE_CONF" "${define[@]}" > /dev/null
+    port=$(docker port "$container" 5050/tcp | sed 's/.*://')
+    tries=0
+    until [[ "$(proxy_request https "$port")" == 200* ]] || [ "$tries" -ge 20 ]; do
+      sleep 0.2
+      tries=$((tries + 1))
+    done
+
+    assert_eq "$mode: a verified HTTPS request reaches the backend as https" \
+      "200 https" "$(proxy_request https "$port")"
+    assert_eq "$mode: X-Forwarded-Proto of the request is kept" \
+      "200 http" "$(proxy_request https "$port" -H 'X-Forwarded-Proto: http')"
+    if [ "$mode" = accept ]; then
+      assert_eq "accept: a clear-text request reaches the backend as http" \
+        "200 http" "$(proxy_request http "$port")"
+      assert_eq "accept: X-Forwarded-Proto of a clear-text request is kept" \
+        "200 https" "$(proxy_request http "$port" -H 'X-Forwarded-Proto: https')"
+    else
+      assert_eq "refuse: a clear-text request gets 400" "400" "$(proxy_request http "$port")"
+    fi
+    docker rm -f "$container" > /dev/null 2>&1 || true
+    tries=0
+    while docker inspect "$container" > /dev/null 2>&1 && [ "$tries" -lt 50 ]; do
+      sleep 0.2
+      tries=$((tries + 1))
+    done
+  done
+  rm -r "$dir"
+}
+
+# proxy_request <scheme> <port> [<curl argument>...] prints the status of a
+# request to the sidecar and the X-Forwarded-Proto the backend received. It
+# reads the directory test_tls_virtual_host made.
+proxy_request() {
+  local scheme="$1" port="$2"
+  shift 2
+  # shellcheck disable=SC2154 # dir is the local of test_tls_virtual_host
+  curl -sS --max-time 2 -o /dev/null --cacert "$dir/listener-tls/tls.crt" \
+    -w '%{http_code} %header{x-seen-proto}' "$@" "$scheme://localhost:$port/v3" 2>/dev/null | sed 's/ $//' || true
+}
+
 # --- Run all tests ---
 echo "=== keystone-federation-proxy container verification tests ==="
 echo "Image: $IMAGE"
@@ -176,6 +271,10 @@ echo ""
 test_mod_auth_openidc_version
 echo ""
 test_oci_labels
+echo ""
+test_ssl_module_loaded
+echo ""
+test_tls_virtual_host
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

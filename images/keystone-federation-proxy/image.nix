@@ -14,6 +14,14 @@
 # nixpkgs does not strip modules/ either, so the mellon override strips it
 # and guards the closure like ./mod_auth_openidc.nix does.
 #
+# The sidecar terminates TLS with mod_ssl once the Keystone resource has
+# spec.tls. Stock mod_ssl answers clear text on a TLS port with 400, so
+# ./patches/httpd-2.4.72-accept-clear-text.patch teaches it to serve both
+# protocols when the server starts with -DACCEPT_CLEAR_TEXT. pkgs.extend
+# applies the patch to apacheHttpd_2_4, the attribute apacheHttpd and
+# apacheHttpdPackages derive from, so httpd and both federation modules are
+# built from one Apache.
+#
 # The image is the FHS façade of nix/lib/fhs-layout.nix without a Python
 # environment, plus coreutils for the verify script's id, test, timeout and
 # du. Two root links name the store: /usr/sbin/apache2, the command the
@@ -40,16 +48,27 @@
 { pkgs, fhsLayout, ... }:
 let
   defaults = import ../../nix/lib/image-defaults.nix;
-  modAuthOpenidc = import ./mod_auth_openidc.nix { inherit pkgs; };
-  modAuthMellon = pkgs.apacheHttpdPackages.mod_auth_mellon.overrideAttrs {
+  apachePkgs = pkgs.extend (
+    _: prev: {
+      apacheHttpd_2_4 = prev.apacheHttpd_2_4.overrideAttrs (old: {
+        patches = old.patches or [ ] ++ [ ./patches/httpd-2.4.72-accept-clear-text.patch ];
+        patchFlags = [
+          "-p1"
+          "--fuzz=0"
+        ];
+      });
+    }
+  );
+  modAuthOpenidc = import ./mod_auth_openidc.nix { pkgs = apachePkgs; };
+  modAuthMellon = apachePkgs.apacheHttpdPackages.mod_auth_mellon.overrideAttrs {
     stripDebugList = [ "modules" ];
     disallowedRequisites = [
-      pkgs.apacheHttpd.dev
+      apachePkgs.apacheHttpd.dev
       pkgs.stdenv.cc.cc
     ];
   };
   baseConf = pkgs.replaceVars ./httpd-base.conf {
-    httpd = pkgs.apacheHttpd;
+    httpd = apachePkgs.apacheHttpd;
     mod_auth_openidc = modAuthOpenidc;
     mod_auth_mellon = modAuthMellon;
   };
@@ -63,7 +82,7 @@ pkgs.dockerTools.streamLayeredImage {
   contents = [
     (fhsLayout {
       rootLinks = {
-        "usr/sbin/apache2" = "${pkgs.apacheHttpd}/bin/httpd";
+        "usr/sbin/apache2" = "${apachePkgs.apacheHttpd}/bin/httpd";
         "etc/keystone-federation-proxy/httpd-base.conf" = "${baseConf}";
       };
     })
