@@ -6,7 +6,7 @@
 # Verify glance container image meets requirements
 # Usage: bash tests/container-images/verify_glance.sh [image_name]
 # Default image: c5c3/glance:32.0.0
-# Requires: Docker daemon running, curl, jq
+# Requires: Docker daemon running, curl, jq, openssl
 
 set -euo pipefail
 
@@ -134,6 +134,7 @@ test_uwsgi_runnable() {
   assert_uwsgi_imports glance
   assert_uwsgi_graceful_shutdown
   assert_uwsgi_max_fd
+  assert_uwsgi_tls
 }
 
 # --- Test 9: qemu-img is runnable (image_conversion import plugin) ---

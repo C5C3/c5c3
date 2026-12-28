@@ -6,7 +6,7 @@
 # Verify cinder container image meets requirements
 # Usage: bash tests/container-images/verify_cinder.sh [image_name]
 # Default image: c5c3/cinder:28.0.0
-# Requires: Docker daemon running, curl, jq
+# Requires: Docker daemon running, curl, jq, openssl
 
 set -euo pipefail
 
@@ -903,6 +903,7 @@ test_uwsgi_runnable() {
   assert_uwsgi_imports cinder
   assert_uwsgi_graceful_shutdown
   assert_uwsgi_max_fd
+  assert_uwsgi_tls
 }
 
 # --- Test 15: the state directories ship empty and owned by 42424 ---

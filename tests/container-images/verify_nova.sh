@@ -6,7 +6,7 @@
 # Verify nova container image meets requirements
 # Usage: bash tests/container-images/verify_nova.sh [image_name]
 # Default image: c5c3/nova:33.0.0
-# Requires: Docker daemon running, curl, jq
+# Requires: Docker daemon running, curl, jq, openssl
 
 set -euo pipefail
 
@@ -469,6 +469,7 @@ test_runtime_wiring() {
   assert_uwsgi_imports nova
   assert_uwsgi_graceful_shutdown
   assert_uwsgi_max_fd
+  assert_uwsgi_tls
 
   # No qemu-utils. The control-plane roles convert no images (#1014 D14), and
   # an image that grew the conversion tooling grew a compute-side dependency

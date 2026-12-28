@@ -6,7 +6,7 @@
 # Verify neutron container image meets requirements
 # Usage: bash tests/container-images/verify_neutron.sh [image_name]
 # Default image: c5c3/neutron:28.0.1
-# Requires: Docker daemon running, curl, jq
+# Requires: Docker daemon running, curl, jq, openssl
 
 set -euo pipefail
 
@@ -254,6 +254,7 @@ test_uwsgi_runnable() {
   assert_uwsgi_imports neutron
   assert_uwsgi_graceful_shutdown
   assert_uwsgi_max_fd
+  assert_uwsgi_tls
 }
 
 # --- Test 13: the binaries of the ovn-bgp agent extension are callable ---

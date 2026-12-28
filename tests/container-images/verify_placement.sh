@@ -6,7 +6,7 @@
 # Verify placement container image meets requirements
 # Usage: bash tests/container-images/verify_placement.sh [image_name]
 # Default image: c5c3/placement:15.0.0
-# Requires: Docker daemon running, curl, jq
+# Requires: Docker daemon running, curl, jq, openssl
 
 set -euo pipefail
 
@@ -138,6 +138,7 @@ test_uwsgi_runnable() {
   assert_uwsgi_imports placement
   assert_uwsgi_graceful_shutdown
   assert_uwsgi_max_fd
+  assert_uwsgi_tls
 }
 
 # --- Test 8: errors reach the backend SENTRY_DSN names ---
