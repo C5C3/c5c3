@@ -18,6 +18,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
@@ -53,7 +54,7 @@ func trustBundlePrerequisites() []client.Object {
 func runTrustBundleSteps(t *testing.T, r *CinderReconciler, cinder *cinderv1alpha1.Cinder) {
 	t.Helper()
 	for _, step := range r.pipelineSteps(r.Client, cinder, &pipelineState{art: workloadArtifacts()}) {
-		if slices.Contains([]string{"Secrets", "Deployment"}, step.Name) {
+		if slices.Contains([]string{"Secrets", "ListenerTLS", "Deployment"}, step.Name) {
 			if _, err := step.Fn(t.Context()); err != nil {
 				t.Fatalf("running step %s: %v", step.Name, err)
 			}
@@ -70,7 +71,7 @@ func cinderPodTemplates(cinder *cinderv1alpha1.Cinder, trust *commontls.TrustBun
 		return testutil.PodTemplate{PodTemplateSpec: deploy.Spec.Template, Rolls: true}
 	}
 	return map[string]testutil.PodTemplate{
-		"api":            rolls(buildCinderDeployment(cinder, art, digests, 0)),
+		"api":            rolls(buildCinderDeployment(cinder, art, digests, 0, nil)),
 		"scheduler":      rolls(buildSchedulerDeployment(cinder, art, digests, testEgressPort, 0)),
 		"volume":         rolls(buildVolumeDeployment(cinder, testBackendProjection("nfs"), art, digests, testEgressPort)),
 		"backup":         rolls(buildBackupDeployment(cinder, testBackupProjection(), nil, art, digests, testEgressPort)),
@@ -241,7 +242,7 @@ func TestReconcileHealthCheck_WaitsForTheTrustBundle(t *testing.T) {
 	cinder.Status.Endpoint = probeEndpoint
 	r := newCinderTestReconciler(cinder)
 
-	res, err := r.reconcileHealthCheck(t.Context(), cinder)
+	res, err := r.reconcileHealthCheck(t.Context(), cinder, listenertls.Rendering{})
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
@@ -254,7 +255,7 @@ func TestReconcileHealthCheck_WaitsForTheTrustBundle(t *testing.T) {
 	cinder.Status.Endpoint = ""
 	_, bundle := testutil.TLSServer(t)
 	g.Expect(r.Create(t.Context(), trustBundleSecret(map[string][]byte{"ca.crt": bundle}))).To(Succeed())
-	_, err = r.reconcileHealthCheck(t.Context(), cinder)
+	_, err = r.reconcileHealthCheck(t.Context(), cinder, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	cond = conditions.GetCondition(cinder.Status.Conditions, cond.Type)
 	g.Expect(cond.Reason).To(Equal(conditionReasonEndpointNotReady))

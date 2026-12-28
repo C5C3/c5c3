@@ -676,7 +676,7 @@ func TestPinCinderDeployment(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			g := NewWithT(t)
 
-			got, err := yaml.Marshal(buildCinderDeployment(tc.cinder(), workloadArtifacts(), tc.digests, 0))
+			got, err := yaml.Marshal(buildCinderDeployment(tc.cinder(), workloadArtifacts(), tc.digests, 0, nil))
 
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(string(got)).To(Equal(tc.golden),

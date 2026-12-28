@@ -42,6 +42,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/gateway"
 	"github.com/c5c3/cobaltcore/internal/common/healthcheck"
 	"github.com/c5c3/cobaltcore/internal/common/lifecycle"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
@@ -190,10 +191,17 @@ type CinderReconciler struct {
 
 	// certManagerAvailable is set during SetupWithManager from the management
 	// cluster's RESTMapper and reports whether it serves the cert-manager
-	// Certificate kind. It gates the local Certificate watch, and it tells
-	// reconcileDatabaseTLS whether a client certificate can exist there. Only a
-	// MariaDB that names a client issuer needs one.
+	// Certificate kind. It gates the local Certificate watch, and it tells the
+	// steps DatabaseTLS and ListenerTLS whether a certificate can exist there. Only
+	// a MariaDB that names a client issuer and spec.tls need one.
 	certManagerAvailable bool
+
+	// backendTLSPolicyAvailable is set during SetupWithManager from the management
+	// cluster's RESTMapper and reports whether it serves the
+	// gateway.networking.k8s.io/v1 BackendTLSPolicy kind. It gates the local watch,
+	// and it tells the step ListenerTLS whether a Gateway can reach a local API that
+	// refuses clear text.
+	backendTLSPolicyAvailable bool
 
 	// healthProbeCache memoizes the last successful Cinder API probe per CR
 	// (shared TTL probe cache) so a steady-state reconcile does not fire a
@@ -273,6 +281,7 @@ var CinderRemoteChildKinds = []schema.GroupVersionKind{
 	deployment.VPAGVK,
 	networkingv1.SchemeGroupVersion.WithKind("NetworkPolicy"),
 	httpRouteGVK,
+	gateway.BackendTLSPolicyGVK,
 	database.CertificateGVK,
 	mariadbv1alpha1.GroupVersion.WithKind("Database"),
 	mariadbv1alpha1.GroupVersion.WithKind("User"),
@@ -291,7 +300,7 @@ var CinderRemoteChildKinds = []schema.GroupVersionKind{
 // +kubebuilder:rbac:groups=cinder.openstack.c5c3.io,resources=cinderbackends,verbs=get;list;watch;update
 // +kubebuilder:rbac:groups=cinder.openstack.c5c3.io,resources=cinderbackupbackends,verbs=get;list;watch
 // +kubebuilder:rbac:groups=cinder.openstack.c5c3.io,resources=cinderbackends/status;cinderbackupbackends/status,verbs=get;update
-// Unexercised by the e2e suites; used by operators/cinder/internal/controller/reconcile_deployment.go:173 (reconcileDeployment) to delete services.
+// Unexercised by the e2e suites; used by operators/cinder/internal/controller/reconcile_deployment.go:177 (reconcileDeployment) to delete services.
 // +kubebuilder:rbac:groups=core,resources=services,verbs=get;list;watch;create;patch;delete
 // Unexercised by the e2e suites; used by operators/cinder/internal/controller/reconcile_config.go:279 (pruneArtifactHistory) to delete configmaps.
 // +kubebuilder:rbac:groups=core,resources=configmaps,verbs=get;list;watch;create;delete
@@ -320,8 +329,8 @@ var CinderRemoteChildKinds = []schema.GroupVersionKind{
 // names (an uncached Get) and to re-render cinder.conf when the list changes.
 // +kubebuilder:rbac:groups=memcached.c5c3.io,resources=memcacheds,verbs=get;list;watch
 // Required so the operator can issue the client Certificate Cinder presents to a
-// MariaDB that names a client issuer, and delete it when the connection no
-// longer needs it.
+// MariaDB that names a client issuer and the certificate of spec.tls, and delete
+// each when nothing needs it any more.
 // Unexercised by the e2e suites; used by operators/cinder/internal/controller/reconcile_databasetls.go:28 (reconcileDatabaseTLS) to update and delete certificates.
 // +kubebuilder:rbac:groups=cert-manager.io,resources=certificates,verbs=get;list;watch;create;update;delete
 // In managed messaging mode the transport URL is derived from the named
@@ -338,7 +347,7 @@ var CinderRemoteChildKinds = []schema.GroupVersionKind{
 // the shared cluster-scoped ClusterSecretStore (default) or a namespaced
 // SecretStore, so both kinds must be watchable.
 // +kubebuilder:rbac:groups=external-secrets.io,resources=clustersecretstores;secretstores,verbs=get;list;watch
-// Unexercised by the e2e suites; used by operators/cinder/internal/controller/reconcile_deployment.go:178 (reconcileDeployment) to delete poddisruptionbudgets.
+// Unexercised by the e2e suites; used by operators/cinder/internal/controller/reconcile_deployment.go:183 (reconcileDeployment) to delete poddisruptionbudgets.
 // +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;patch;delete
 // Unexercised by the e2e suites; used by operators/cinder/internal/controller/reconcile_hpa.go:32 (reconcileHPA) to create and patch horizontalpodautoscalers.
 // +kubebuilder:rbac:groups=autoscaling,resources=horizontalpodautoscalers,verbs=get;list;watch;create;patch;delete
@@ -352,6 +361,12 @@ var CinderRemoteChildKinds = []schema.GroupVersionKind{
 // Required so the operator can observe the Accepted condition set by the
 // upstream Gateway controller and reflect it in HTTPRouteReady.
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=httproutes/status,verbs=get
+// Required so a Gateway verifies the API when it refuses clear text.
+// Unexercised by the e2e suites of this operator; used by internal/common/gateway/backendtls.go:98 (EnsureBackendTLSPolicies) to create, patch and delete backendtlspolicies.
+// +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=backendtlspolicies,verbs=get;list;watch;create;patch;delete
+// Required so the operator can observe the Accepted and ResolvedRefs conditions
+// the Gateway controller sets, before the API refuses clear text.
+// +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=backendtlspolicies/status,verbs=get
 // Required for the webhook to validate that spec.priorityClassName references
 // an existing PriorityClass at admission time.
 // Unexercised by the e2e suites; used by internal/common/validation/validation.go:312 (PriorityClassExists) to get priorityclasses.
@@ -410,7 +425,7 @@ func (r *CinderReconciler) reconcileService(ctx context.Context, children client
 	}
 	result = healthcheck.ScheduleReprobe(result, err, &r.healthProbeCache,
 		client.ObjectKeyFromObject(cinder))
-	return commonreconcile.ShortestRequeue(result, state.messagingPoll), err
+	return commonreconcile.ShortestRequeue(result, state.messagingPoll, state.listener.Recheck), err
 }
 
 // pipelineState carries the values one sub-reconciler hands to a later one
@@ -432,6 +447,8 @@ type pipelineState struct {
 	errorTracking   string
 	// trust is the bundle spec.trustBundleSecretRef names, nil without one.
 	trust *commontls.TrustBundle
+	// listener is the decision of the listener step.
+	listener listenertls.Result
 	// egressPort is the broker's TCP port the NetworkPolicy step opens.
 	egressPort int32
 	// messagingPoll is the recheck of a managed bus. The step that resolves the bus
@@ -517,6 +534,13 @@ func (r *CinderReconciler) pipelineSteps(children client.Client, cinder *cinderv
 			// it is gone by now, the next pass stops there and names the reason.
 			state.errorTracking, err = errortracking.DSNHash(ctx, children, cinder.Namespace, cinder.Spec.ErrorTracking)
 			return res, err
+		}},
+		// reconcileListenerTLS decides which protocols the API serves. The steps
+		// behind it render that decision into the pods and the URLs. A wait for the
+		// Gateway or a rollout does not stop the pipeline.
+		{Name: "ListenerTLS", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
+			state.listener, err = r.reconcileListenerTLS(ctx, children, cinder)
+			return state.listener.Stop, err
 		}},
 		// reconcileDatabaseTLS resolves how Cinder connects to its database into
 		// status.databaseTLS and issues the client certificate. It runs after
@@ -607,7 +631,7 @@ func (r *CinderReconciler) pipelineSteps(children client.Client, cinder *cinderv
 		// PodDisruptionBudget, and stamps status.endpoint.
 		{Name: "Deployment", Fn: func(ctx context.Context) (ctrl.Result, error) {
 			return r.reconcileDeployment(ctx, children, cinder, state.art, state.digests(),
-				volumeDeploymentCount(state.backends))
+				volumeDeploymentCount(state.backends), state.listener.Listeners[0])
 		}},
 		// reconcileDBPurge projects the recurring purge CronJob. It runs BEFORE the
 		// parallel group rather than inside it because the group runs behind the
@@ -657,7 +681,7 @@ func (r *CinderReconciler) parallelSteps(children client.Client,
 			Name:          "HealthCheck",
 			ConditionType: conditionTypeCinderAPIReady,
 			Fn: func(ctx context.Context, c *cinderv1alpha1.Cinder) (ctrl.Result, error) {
-				return r.reconcileHealthCheck(ctx, c)
+				return r.reconcileHealthCheck(ctx, c, state.listener.Listeners[0])
 			},
 		},
 		{
@@ -754,6 +778,11 @@ func (r *CinderReconciler) setupWithOptions(mgr mcmanager.Manager, opts crcontro
 		setupLog.Info("Gateway API not installed; HTTPRoute watch disabled, spec.gateway will be rejected via HTTPRouteReady condition")
 	}
 
+	r.backendTLSPolicyAvailable, err = gateway.ProbeBackendTLSPolicy(local.GetRESTMapper(), setupLog)
+	if err != nil {
+		return err
+	}
+
 	r.vpaAvailable, err = vpawatch.ProbeLocal(local.GetRESTMapper(), setupLog)
 	if err != nil {
 		return err
@@ -773,8 +802,8 @@ func (r *CinderReconciler) setupWithOptions(mgr mcmanager.Manager, opts crcontro
 	}
 
 	// Detect cert-manager: the operator issues a certificate only for a MariaDB
-	// that names a client issuer, so it must run on clusters without it, where an
-	// unconditional watch would fail the controller at Start.
+	// that names a client issuer and for spec.tls, so it must run on clusters
+	// without it, where an unconditional watch would fail the controller at Start.
 	r.certManagerAvailable, err = gateway.IsGVKAvailable(local.GetRESTMapper(), database.CertificateGVK)
 	if err != nil {
 		return err
@@ -782,7 +811,7 @@ func (r *CinderReconciler) setupWithOptions(mgr mcmanager.Manager, opts crcontro
 	if r.certManagerAvailable {
 		setupLog.Info("cert-manager detected; enabling the Certificate watch")
 	} else {
-		setupLog.Info("cert-manager not installed; Certificate watch disabled, no database client certificate can be issued")
+		setupLog.Info("cert-manager not installed; Certificate watch disabled, no database client certificate and no listener certificate can be issued")
 	}
 
 	// Register the field indexers before Watches so the Secret mapper and the two
@@ -832,6 +861,10 @@ func (r *CinderReconciler) setupWithOptions(mgr mcmanager.Manager, opts crcontro
 
 	if r.gatewayAPIAvailable {
 		b = b.Owns(&gatewayv1.HTTPRoute{}, engageLocal, engageNoProviders)
+	}
+
+	if r.backendTLSPolicyAvailable {
+		b = b.Owns(&gatewayv1.BackendTLSPolicy{}, engageLocal, engageNoProviders)
 	}
 
 	if r.certManagerAvailable {

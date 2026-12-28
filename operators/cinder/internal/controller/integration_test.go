@@ -1280,3 +1280,63 @@ func TestIntegration_DatabaseTLS_FollowsTheMariaDB(t *testing.T) {
 
 	commontestutil.ExpectDatabaseTLSFollowsMariaDB(t, ctx, c, integrationCinderCR("cinder", ns, nil), integrationMariaDBName)
 }
+
+func TestIntegration_ListenerTLS_WalksToHTTPSAndBack(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+
+	c, ctx, _ := setupEnvTestWithController(t)
+	listenerTLSWalk(t, ctx, c).Run(t, ctx)
+}
+
+// An operator on a cluster whose Gateway API has no BackendTLSPolicy starts without a
+// watch for the kind.
+func TestIntegration_ListenerTLS_WithoutThePolicyKind(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+
+	var reconciler *CinderReconciler
+	c, ctx, _ := testutil.SetupCinderEnvTestWithController(t, cinderv1alpha1.AddToScheme, registerCinderWebhooks,
+		func(mgr ctrl.Manager) error {
+			commontestutil.DeleteBackendTLSPolicyKind(t, mgr.GetConfig())
+			mcMgr, err := mcmanager.WithMultiCluster(mgr, nil)
+			if err != nil {
+				return err
+			}
+			return registerCinderControllers(mgr, mcMgr, nil, func(r *CinderReconciler) { reconciler = r })
+		})
+	g.Expect(reconciler.gatewayAPIAvailable).To(BeTrue())
+	g.Expect(reconciler.backendTLSPolicyAvailable).To(BeFalse())
+
+	listenerTLSWalk(t, ctx, c).RunWithoutPolicyKind(t, ctx)
+}
+
+// listenerTLSWalk creates a Cinder behind a Gateway and returns the walk over its API.
+func listenerTLSWalk(t *testing.T, ctx context.Context, c client.Client) commontestutil.ListenerTLSWalk {
+	t.Helper()
+	g := NewGomegaWithT(t)
+
+	ns := createTestNamespace(t, ctx, c)
+	createCinderPrerequisites(t, ctx, c, ns)
+	g.Expect(c.Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "cinder-service-user", Namespace: ns},
+		Data:       map[string][]byte{"password": []byte("svc-pw")},
+	})).To(Succeed(), "create the service-user Secret")
+	cinder := integrationCinderCR(integrationCinderName, ns, nil)
+	cinder.Spec.Database.ClusterRef = nil
+	cinder.Spec.Database.Host = "db.example.com"
+	cinder.Spec.KeystoneEndpoint = "http://keystone.openstack.svc.cluster.local:5000/v3"
+	cinder.Spec.ServiceUser = &cinderv1alpha1.ServiceUserSpec{SecretRef: commonv1.SecretRefSpec{Name: "cinder-service-user"}}
+	cinder.Spec.Gateway = &commonv1.GatewaySpec{
+		ParentRef: commonv1.GatewayParentRefSpec{Name: commontestutil.ListenerTLSGateway}, Hostname: "cinder.example.com",
+	}
+	g.Expect(c.Create(ctx, cinder)).To(Succeed(), "create the Cinder CR")
+	g.Expect(c.Create(ctx, integrationBackendCR(integrationBackendName, ns, integrationCinderName))).
+		To(Succeed(), "create the CinderBackend CR")
+
+	return commontestutil.ListenerTLSWalk{
+		Client: c, CR: cinder,
+		Listeners: []commontestutil.WalkedListener{
+			{Name: integrationCinderName, Container: "cinder-api", Bind: ":8776", Route: integrationCinderName},
+		},
+	}
+}

@@ -20,6 +20,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
@@ -36,6 +37,9 @@ const cinderAppName = "cinder"
 // cinderAPIPort is the TCP port cinder-api serves the block-storage API on, the
 // upstream default every client and every catalog entry assumes.
 const cinderAPIPort int32 = 8776
+
+// cinderAPIContainerName is the container that runs the Cinder API.
+const cinderAPIContainerName = "cinder-api"
 
 // cinderWSGIModule is the uWSGI --module value: the import path of the WSGI
 // application object the cinder image ships. It has to stay in lockstep with
@@ -148,8 +152,8 @@ func componentSelectorLabels(cinder *cinderv1alpha1.Cinder, component string) ma
 
 // internalCinderURL is the cluster-local Service URL of the Cinder API: what
 // status.endpoint reports and what an in-cluster client dials.
-func internalCinderURL(cinder *cinderv1alpha1.Cinder) string {
-	return fmt.Sprintf("http://%s.%s.svc.cluster.local:%d", cinder.Name, cinder.Namespace, cinderAPIPort)
+func internalCinderURL(cinder *cinderv1alpha1.Cinder, scheme string) string {
+	return fmt.Sprintf("%s://%s.%s.svc.cluster.local:%d", scheme, cinder.Name, cinder.Namespace, cinderAPIPort)
 }
 
 // effectiveInstalledRelease returns the release the pods of this CR run against:
@@ -174,8 +178,10 @@ func effectiveInstalledRelease(cinder *cinderv1alpha1.Cinder) string {
 // sizing the Deployment records is computed with.
 func (r *CinderReconciler) reconcileDeployment(ctx context.Context, children client.Client,
 	cinder *cinderv1alpha1.Cinder, art configArtifacts, digests workloadDigests, volumeDeployments int32,
+	listener listenertls.Rendering,
 ) (ctrl.Result, error) {
-	deploy := buildCinderDeployment(cinder, art, digests, volumeDeployments)
+	deploy := buildCinderDeployment(cinder, art, digests, volumeDeployments, listener.UWSGI())
+	listener.ApplyTo(&deploy.Spec.Template, cinderAPIContainerName)
 	ready, err := deployment.EnsureDeployment(ctx, children, r.Scheme, cinder, deploy)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("ensuring Deployment: %w", err)
@@ -261,7 +267,7 @@ func (r *CinderReconciler) reconcileDeployment(ctx context.Context, children cli
 	// Status.Endpoint derivation is delegated to cinderStatusEndpoint so the
 	// gateway-aware public URL is used when spec.gateway is set, and the
 	// cluster-local URL otherwise.
-	cinder.Status.Endpoint = cinderStatusEndpoint(cinder)
+	cinder.Status.Endpoint = cinderStatusEndpoint(cinder, listener.PublishedScheme())
 	conditions.SetCondition(&cinder.Status.Conditions, metav1.Condition{
 		Type:               "DeploymentReady",
 		Status:             metav1.ConditionTrue,
@@ -275,9 +281,10 @@ func (r *CinderReconciler) reconcileDeployment(ctx context.Context, children cli
 // buildCinderDeployment constructs the desired Cinder API Deployment: the WSGI
 // application under uWSGI, reading the rendered config and holding no state of
 // its own beyond the scratch directories every process needs. The Deployment
-// records the connection cap sizing computed with volumeDeployments.
+// records the connection cap sizing computed with volumeDeployments. tls is the
+// certificate of the uWSGI socket, nil for HTTP.
 func buildCinderDeployment(cinder *cinderv1alpha1.Cinder, art configArtifacts,
-	digests workloadDigests, volumeDeployments int32,
+	digests workloadDigests, volumeDeployments int32, tls *deployment.UWSGITLSParams,
 ) *appsv1.Deployment {
 	volumes, mounts := cinderWorkloadVolumes(cinder, art)
 	apiProcesses, apiThreads := deployment.EffectiveUWSGIConcurrency(cinder.Spec.API.UWSGI, cinderv1alpha1.DefaultUWSGIThreads)
@@ -292,10 +299,10 @@ func buildCinderDeployment(cinder *cinderv1alpha1.Cinder, art configArtifacts,
 		Autoscaling:    cinder.Spec.Autoscaling,
 		DefaultMemory:  commonv1.MemoryForProcesses(commonv1.DefaultMemoryPerProcess(), apiProcesses, apiThreads),
 		Container: deployment.ContainerParams{
-			Name:            "cinder-api",
+			Name:            cinderAPIContainerName,
 			Image:           cinder.Spec.Image.Reference(),
 			ImagePullPolicy: cinder.Spec.Image.EffectivePullPolicy(),
-			Command:         cinderUWSGICommand(cinder),
+			Command:         cinderUWSGICommand(cinder, tls),
 			// The socket timeouts go on the API container alone: cinderWorkloadEnv
 			// is shared with the Jobs, the purge CronJob and the RPC services,
 			// whose long statements a per-read cap would cut.
@@ -357,13 +364,14 @@ func buildCinderDeployment(cinder *cinderv1alpha1.Cinder, art configArtifacts,
 // application is imported from cinderWSGIModule. cinder's WSGI entry point
 // parses the arguments uWSGI forwards through --pyargv, which is how the
 // imported application learns the config directory it has no argv to carry.
-func cinderUWSGICommand(cinder *cinderv1alpha1.Cinder) []string {
+func cinderUWSGICommand(cinder *cinderv1alpha1.Cinder, tls *deployment.UWSGITLSParams) []string {
 	return deployment.BuildUWSGICommand(deployment.UWSGICommandParams{
 		UWSGI:          cinder.Spec.API.UWSGI,
 		DefaultThreads: cinderv1alpha1.DefaultUWSGIThreads,
 		Bind:           fmt.Sprintf(":%d", cinderAPIPort),
 		Module:         cinderWSGIModule,
 		TrailingArgs:   []string{"--pyargv", "--config-dir " + cinderConfigDir},
+		TLS:            tls,
 	})
 }
 
