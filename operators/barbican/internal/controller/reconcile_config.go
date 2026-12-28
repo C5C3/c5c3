@@ -52,6 +52,9 @@ const policyFileDataKey = "policy.yaml"
 // with the endpoint helper that first needed it.
 const barbicanAPIPort = 9311
 
+// barbicanContainerName is the container that runs the Barbican API.
+const barbicanContainerName = "barbican-api"
+
 // keystonePipelineName is the paste pipeline composite:main routes /v1 to, and
 // therefore the one spec.middleware extends. The remaining pipelines the image
 // ships are rendered verbatim and are unreachable through composite:main.
@@ -83,7 +86,10 @@ const dbConnectionPlaceholder = "mysql+pymysql://placeholder"
 // writes no Secret and short-circuits the pipeline, so the Deployment keeps
 // mounting the last revision that rendered and the next pass retries. The
 // history is pruned by reconcileService once the pipeline converged, not here.
-func (r *BarbicanReconciler) reconcileConfig(ctx context.Context, children client.Client, barbican *barbicanv1alpha1.Barbican, projection secretStoreProjection) (ctrl.Result, string, error) {
+//
+// scheme is the protocol of the cluster-local URL barbican advertises without a
+// gateway.
+func (r *BarbicanReconciler) reconcileConfig(ctx context.Context, children client.Client, barbican *barbicanv1alpha1.Barbican, projection secretStoreProjection, scheme string) (ctrl.Result, string, error) {
 	// The extraConfig ownership guard is a pure function of the spec, so it runs
 	// before the invalid-projection short-circuit: the condition is maintained on
 	// the last-good-retention path too. The ExtraConfigHealthy condition is
@@ -110,7 +116,7 @@ func (r *BarbicanReconciler) reconcileConfig(ctx context.Context, children clien
 		return ctrl.Result{}, "", fmt.Errorf("building policy: %w", err)
 	}
 
-	data, err := renderBarbicanConfig(barbican, projection, cache.ResolveServers(&barbican.Spec.Cache, managed), policyYAML)
+	data, err := renderBarbicanConfig(barbican, projection, cache.ResolveServers(&barbican.Spec.Cache, managed), policyYAML, scheme)
 	if err != nil {
 		markConfigFailed(barbican, err)
 		return ctrl.Result{}, "", err
@@ -130,7 +136,7 @@ func (r *BarbicanReconciler) reconcileConfig(ctx context.Context, children clien
 // Precedence follows config.RenderServiceINI: the operator defaults over the
 // plugin sections, spec.extraConfig over both, then [oslo_policy] policy_file
 // when a policy renders.
-func renderBarbicanConfig(barbican *barbicanv1alpha1.Barbican, projection secretStoreProjection, cacheServers, policyYAML string) (map[string][]byte, error) {
+func renderBarbicanConfig(barbican *barbicanv1alpha1.Barbican, projection secretStoreProjection, cacheServers, policyYAML, scheme string) (map[string][]byte, error) {
 	pluginConfig, err := plugins.RenderPluginConfig(barbican.Spec.Plugins)
 	if err != nil {
 		return nil, fmt.Errorf("rendering plugin config: %w", err)
@@ -144,7 +150,7 @@ func renderBarbicanConfig(barbican *barbicanv1alpha1.Barbican, projection secret
 		return nil, fmt.Errorf("rendering barbican-api-paste.ini: %w", err)
 	}
 
-	conf := config.RenderServiceINI(operatorDefaults(barbican, projection, cacheServers), pluginConfig, barbican.Spec.ExtraConfig, policyPath)
+	conf := config.RenderServiceINI(operatorDefaults(barbican, projection, cacheServers, scheme), pluginConfig, barbican.Spec.ExtraConfig, policyPath)
 	data := map[string][]byte{
 		barbicanConfDataKey:  []byte(conf),
 		barbicanPasteDataKey: []byte(pasteINI),
@@ -183,7 +189,7 @@ func (r *BarbicanReconciler) pruneConfigHistory(ctx context.Context, children cl
 // projection and cacheServers, the list cache.ResolveServers returned (no
 // cluster access), so it can be called directly to assert the rendered defaults
 // stay in lockstep with barbicanv1alpha1.OwnedConfigKeys.
-func operatorDefaults(barbican *barbicanv1alpha1.Barbican, projection secretStoreProjection, cacheServers string) map[string]map[string]string {
+func operatorDefaults(barbican *barbicanv1alpha1.Barbican, projection secretStoreProjection, cacheServers, scheme string) map[string]map[string]string {
 	user := barbican.Spec.EffectiveServiceUser()
 	defaults := map[string]map[string]string{
 		"DEFAULT": {
@@ -193,7 +199,7 @@ func operatorDefaults(barbican *barbicanv1alpha1.Barbican, projection secretStor
 			"db_auto_create": "false",
 			// The base URL barbican writes into the self-referencing links of its API
 			// responses.
-			"host_href": barbicanPublicEndpoint(barbican),
+			"host_href": barbicanPublicEndpoint(barbican, scheme),
 		},
 		// Barbican keeps its database options in the plain [database] section its
 		// sibling services use; barbican 22.0.0 has no [DEFAULT] sql_connection.
@@ -247,11 +253,11 @@ func operatorDefaults(barbican *barbicanv1alpha1.Barbican, projection secretStor
 // The URL carries NO trailing slash: barbican concatenates host_href with the
 // resource path when it builds the self-referencing links of an API response, so
 // a trailing slash would produce a doubled separator in every link.
-func barbicanPublicEndpoint(barbican *barbicanv1alpha1.Barbican) string {
+func barbicanPublicEndpoint(barbican *barbicanv1alpha1.Barbican, scheme string) string {
 	if barbican.Spec.Gateway != nil {
 		return "https://" + barbican.Spec.Gateway.Hostname
 	}
-	return internalBarbicanURL(barbican)
+	return internalBarbicanURL(barbican, scheme)
 }
 
 // renderPasteINI renders barbican-api-paste.ini, mirroring the file the release's

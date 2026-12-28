@@ -61,7 +61,7 @@ func renderConfig(t *testing.T, barbican *barbicanv1alpha1.Barbican, projection 
 	g := NewGomegaWithT(t)
 	r := newBarbicanTestReconciler(append([]client.Object{barbican}, objs...)...)
 
-	res, name, err := r.reconcileConfig(context.Background(), r.Client, barbican, projection)
+	res, name, err := r.reconcileConfig(context.Background(), r.Client, barbican, projection, "http")
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue())
 	g.Expect(name).NotTo(BeEmpty())
@@ -412,7 +412,7 @@ func TestOperatorDefaults_RegistryDriftGuard(t *testing.T) {
 	barbican := testBarbican()
 	barbican.Spec.Region = "RegionOne"
 	defaults := config.InjectOsloPolicyConfig(
-		operatorDefaults(barbican, projection, cache.ResolveServers(&barbican.Spec.Cache, nil)), policyFilePath)
+		operatorDefaults(barbican, projection, cache.ResolveServers(&barbican.Spec.Cache, nil), "http"), policyFilePath)
 
 	registered := make(map[[2]string]struct{}, len(barbicanv1alpha1.OwnedConfigKeys))
 	for _, o := range barbicanv1alpha1.OwnedConfigKeys {
@@ -483,7 +483,7 @@ func TestReconcileConfig_DuplicatePluginSectionFails(t *testing.T) {
 	}
 	r := newBarbicanTestReconciler(barbican)
 
-	_, name, err := r.reconcileConfig(context.Background(), r.Client, barbican, validProjection())
+	_, name, err := r.reconcileConfig(context.Background(), r.Client, barbican, validProjection(), "http")
 
 	g.Expect(err).To(MatchError(ContainSubstring("rendering plugin config")))
 	g.Expect(name).To(BeEmpty())
@@ -510,7 +510,7 @@ func TestReconcileConfig_InvalidProjectionKeepsLastGood(t *testing.T) {
 	r := newBarbicanTestReconciler(barbican, lastGood,
 		testProjectedDeployment(lastGood.Name))
 
-	res, name, err := r.reconcileConfig(context.Background(), r.Client, barbican, secretStoreProjection{})
+	res, name, err := r.reconcileConfig(context.Background(), r.Client, barbican, secretStoreProjection{}, "http")
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue())
@@ -533,7 +533,7 @@ func TestReconcileConfig_InvalidProjectionOnFirstInstall(t *testing.T) {
 	barbican := testBarbican()
 	r := newBarbicanTestReconciler(barbican)
 
-	res, name, err := r.reconcileConfig(context.Background(), r.Client, barbican, secretStoreProjection{})
+	res, name, err := r.reconcileConfig(context.Background(), r.Client, barbican, secretStoreProjection{}, "http")
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue())
@@ -639,7 +639,7 @@ func TestReconcileService_UnconvergedPassKeepsConfigHistory(t *testing.T) {
 	_, projection, err := r.reconcileSecretStores(ctx, r.Client, barbican)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(projection.valid).To(BeTrue())
-	_, current, err := r.reconcileConfig(ctx, r.Client, barbican, projection)
+	_, current, err := r.reconcileConfig(ctx, r.Client, barbican, projection, "http")
 	g.Expect(err).NotTo(HaveOccurred())
 	jobs := barbicanJobSetParams(barbican, current)
 	g.Expect(r.Create(ctx, terminatedJob(database.SyncJob(jobs), batchv1.JobComplete, "sync-uid"))).To(Succeed())
@@ -670,9 +670,9 @@ func TestReconcileConfig_ServiceUserDefaultsWithoutWebhook(t *testing.T) {
 
 	defaulted := testBarbican()
 	defaulted.Spec.ServiceUser = defaulted.Spec.EffectiveServiceUser()
-	want, err := renderBarbicanConfig(defaulted, validProjection(), "mc:11211", "")
+	want, err := renderBarbicanConfig(defaulted, validProjection(), "mc:11211", "", "http")
 	g.Expect(err).NotTo(HaveOccurred())
-	got, err := renderBarbicanConfig(barbican, validProjection(), "mc:11211", "")
+	got, err := renderBarbicanConfig(barbican, validProjection(), "mc:11211", "", "http")
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(got).To(Equal(want), "admission and reconciliation resolve the same service user")
 }
@@ -700,7 +700,7 @@ func TestReconcileConfig_PolicyConfigMapRevisions(t *testing.T) {
 		return &secret
 	}
 
-	_, first, err := r.reconcileConfig(ctx, r.Client, barbican, validProjection())
+	_, first, err := r.reconcileConfig(ctx, r.Client, barbican, validProjection(), "http")
 	g.Expect(err).NotTo(HaveOccurred())
 	policyYAML := string(read(first).Data[policyFileDataKey])
 	g.Expect(policyYAML).To(ContainSubstring("role:admin"), "the referenced rules render")
@@ -708,12 +708,12 @@ func TestReconcileConfig_PolicyConfigMapRevisions(t *testing.T) {
 
 	rules.Data["policy.yaml"] = "secrets:get: role:reader"
 	g.Expect(r.Update(ctx, rules)).To(Succeed())
-	_, edited, err := r.reconcileConfig(ctx, r.Client, barbican, validProjection())
+	_, edited, err := r.reconcileConfig(ctx, r.Client, barbican, validProjection(), "http")
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(edited).NotTo(Equal(first), "a policy edit publishes a new revision")
 
 	g.Expect(r.Delete(ctx, rules)).To(Succeed())
-	_, name, err := r.reconcileConfig(ctx, r.Client, barbican, validProjection())
+	_, name, err := r.reconcileConfig(ctx, r.Client, barbican, validProjection(), "http")
 	g.Expect(err).To(MatchError(ContainSubstring("building policy")))
 	g.Expect(name).To(BeEmpty(), "the Deployment step never runs on a failed render")
 	g.Expect(barbicanCondition(barbican, "SecretsReady").Reason).To(Equal(conditionReasonConfigError))
@@ -790,7 +790,7 @@ func TestRenderPasteINI_DuplicateMiddlewareIsRejected(t *testing.T) {
 	}
 	r := newBarbicanTestReconciler(barbican)
 
-	_, name, err := r.reconcileConfig(context.Background(), r.Client, barbican, validProjection())
+	_, name, err := r.reconcileConfig(context.Background(), r.Client, barbican, validProjection(), "http")
 
 	g.Expect(err).To(MatchError(ContainSubstring("rendering barbican-api-paste.ini")))
 	g.Expect(name).To(BeEmpty())
@@ -872,7 +872,7 @@ func TestReconcileConfig_CacheServers(t *testing.T) {
 				WithInterceptorFuncs(testutil.MemcachedGetInterceptor(&gets, nil)).Build()
 			r := &BarbicanReconciler{Client: c, Scheme: testScheme(), Recorder: record.NewFakeRecorder(50)}
 
-			_, name, err := r.reconcileConfig(context.Background(), r.Client, tc.barbican, validProjection())
+			_, name, err := r.reconcileConfig(context.Background(), r.Client, tc.barbican, validProjection(), "http")
 			g.Expect(err).NotTo(HaveOccurred())
 
 			var secret corev1.Secret
@@ -891,7 +891,7 @@ func TestReconcileConfig_CacheServers(t *testing.T) {
 			WithInterceptorFuncs(testutil.MemcachedGetInterceptor(&gets, context.DeadlineExceeded)).Build()
 		r := &BarbicanReconciler{Client: c, Scheme: testScheme(), Recorder: record.NewFakeRecorder(50)}
 
-		_, name, err := r.reconcileConfig(context.Background(), r.Client, barbican, validProjection())
+		_, name, err := r.reconcileConfig(context.Background(), r.Client, barbican, validProjection(), "http")
 		g.Expect(err).To(MatchError(context.DeadlineExceeded))
 		g.Expect(err).To(MatchError(ContainSubstring("resolving cache servers")))
 		g.Expect(name).To(BeEmpty())

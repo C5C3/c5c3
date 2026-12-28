@@ -27,6 +27,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/errortracking"
 	"github.com/c5c3/cobaltcore/internal/common/keystoneauth"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
@@ -160,7 +161,7 @@ func componentLabels(barbican *barbicanv1alpha1.Barbican, component string) map[
 func (r *BarbicanReconciler) reconcileDeployment(
 	ctx context.Context, children client.Client, barbican *barbicanv1alpha1.Barbican,
 	projection secretStoreProjection, configSecretName, dsnDigest, authtokenDigest string,
-	trust *commontls.TrustBundle,
+	trust *commontls.TrustBundle, listener listenertls.Rendering,
 ) (ctrl.Result, error) {
 	if !projection.valid {
 		conditions.SetCondition(&barbican.Status.Conditions, metav1.Condition{
@@ -173,7 +174,8 @@ func (r *BarbicanReconciler) reconcileDeployment(
 		return ctrl.Result{}, nil
 	}
 
-	deploy := buildBarbicanDeployment(barbican, projection, configSecretName, dsnDigest, authtokenDigest, trust)
+	deploy := buildBarbicanDeployment(barbican, projection, configSecretName, dsnDigest, authtokenDigest, trust, listener.UWSGI())
+	listener.ApplyTo(&deploy.Spec.Template, barbicanContainerName)
 	if err := errortracking.StampDSNHash(ctx, children, barbican.Namespace, barbican.Spec.ErrorTracking,
 		errorTrackingDSNHashAnnotation, &deploy.Spec.Template); err != nil {
 		return ctrl.Result{}, err
@@ -251,7 +253,7 @@ func (r *BarbicanReconciler) reconcileDeployment(
 	// so what barbican advertises in its API links and what the CR reports are
 	// one value: the gateway-aware public URL when spec.gateway is set, the
 	// cluster-local Service URL otherwise.
-	barbican.Status.Endpoint = barbicanPublicEndpoint(barbican)
+	barbican.Status.Endpoint = barbicanPublicEndpoint(barbican, listener.PublishedScheme())
 	conditions.SetCondition(&barbican.Status.Conditions, metav1.Condition{
 		Type:               "DeploymentReady",
 		Status:             metav1.ConditionTrue,
@@ -282,10 +284,12 @@ func barbicanAPIMemory(barbican *barbicanv1alpha1.Barbican) resource.Quantity {
 // inputs exist. The database URL, the service-user password, and the AppRole
 // secret ID are injected via env vars so no credential material beyond the role
 // ID enters the config document. The API container mounts trust, and its hash on
-// the pod template restarts the pods when the bundle changes.
+// the pod template restarts the pods when the bundle changes. tls is the certificate
+// of the uWSGI socket, nil for HTTP.
 func buildBarbicanDeployment(
 	barbican *barbicanv1alpha1.Barbican, projection secretStoreProjection,
 	configSecretName, dsnDigest, authtokenDigest string, trust *commontls.TrustBundle,
+	tls *deployment.UWSGITLSParams,
 ) *appsv1.Deployment {
 	deploy := deployment.BuildWorkload(deployment.WorkloadParams{
 		Namespace:      barbican.Namespace,
@@ -298,10 +302,10 @@ func buildBarbicanDeployment(
 		Autoscaling:    barbican.Spec.Autoscaling,
 		DefaultMemory:  barbicanAPIMemory(barbican),
 		Container: deployment.ContainerParams{
-			Name:            "barbican-api",
+			Name:            barbicanContainerName,
 			Image:           barbican.Spec.Image.Reference(),
 			ImagePullPolicy: barbican.Spec.Image.EffectivePullPolicy(),
-			Command:         barbicanUWSGICommand(barbican.Spec.APIServer),
+			Command:         barbicanUWSGICommand(barbican.Spec.APIServer, tls),
 			Env: slices.Concat([]corev1.EnvVar{
 				database.ConnectionEnvVar(barbican.Name, barbican.Status.DatabaseTLS),
 				keystoneauth.PasswordEnvVar(barbican.Spec.ServiceUser.SecretRef.Name, effectiveServiceUserKey(barbican)),
@@ -476,7 +480,7 @@ func barbicanHealthcheckProbeHandler() corev1.ProbeHandler {
 // entry script, so the WSGI application is imported from barbicanWSGIModule.
 // There is deliberately no --pyargv either — oslo.config resolves barbican.conf
 // from its fixed search path, which barbicanConfigMountPath is on.
-func barbicanUWSGICommand(apiServer *barbicanv1alpha1.APIServerSpec) []string {
+func barbicanUWSGICommand(apiServer *barbicanv1alpha1.APIServerSpec, tls *deployment.UWSGITLSParams) []string {
 	var uwsgi *barbicanv1alpha1.UWSGISpec
 	if apiServer != nil {
 		uwsgi = apiServer.UWSGI
@@ -487,6 +491,7 @@ func barbicanUWSGICommand(apiServer *barbicanv1alpha1.APIServerSpec) []string {
 		DefaultThreads: barbicanv1alpha1.DefaultUWSGIThreads,
 		Bind:           fmt.Sprintf(":%d", barbicanAPIPort),
 		Module:         barbicanWSGIModule,
+		TLS:            tls,
 	})
 }
 

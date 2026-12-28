@@ -104,7 +104,7 @@ func TestReconcileNetworkPolicy_EnabledAppliesPolicy(t *testing.T) {
 		managedApproleSecret("brownfield", testRoleID, testSecretID))
 	_, projection, err := r.reconcileSecretStores(ctx, r.Client, barbican)
 	g.Expect(err).NotTo(HaveOccurred())
-	_, current, err := r.reconcileConfig(ctx, r.Client, barbican, projection)
+	_, current, err := r.reconcileConfig(ctx, r.Client, barbican, projection, "http")
 	g.Expect(err).NotTo(HaveOccurred())
 	jobs := barbicanJobSetParams(barbican, current)
 	g.Expect(r.Create(ctx, terminatedJob(database.SyncJob(jobs), batchv1.JobComplete, "sync-uid"))).To(Succeed())
@@ -250,7 +250,7 @@ func TestBuildBarbicanNetworkPolicy_PodSelectorIsWide(t *testing.T) {
 
 	g.Expect(podSelector.MatchLabels).NotTo(HaveKey("app.kubernetes.io/component"))
 	selector := labels.SelectorFromSet(podSelector.MatchLabels)
-	apiPodLabels := buildBarbicanDeployment(barbican, validProjection(), deploymentConfigSecretName, "", "", nil).Spec.Template.Labels
+	apiPodLabels := buildBarbicanDeployment(barbican, validProjection(), deploymentConfigSecretName, "", "", nil, nil).Spec.Template.Labels
 	g.Expect(selector.Matches(labels.Set(apiPodLabels))).To(BeTrue(),
 		"API pods must stay selected by the NetworkPolicy")
 	cleanPodLabels := dbCleanCronJob(barbican, deploymentConfigSecretName).Spec.JobTemplate.Spec.Template.Labels

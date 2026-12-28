@@ -16,6 +16,8 @@ annotations:
   artifacthub.io/prerelease: "true"
   artifacthub.io/changes: |
     - kind: added
+      description: "spec.tls makes the Barbican API serve HTTPS with a certificate of the cert-manager issuer it names. clearText: Refuse, the default, writes a BackendTLSPolicy for the Gateway of the resource, and clearText: Accept keeps HTTP on the same port. A resource without the block is served over HTTP as before. The ClusterRole grants backendtlspolicies, and create and delete on configmaps"
+    - kind: added
       description: errorTracking.dsnSecretRef, errorTracking.environment and errorTracking.reportAfter send the errors of the operator to a Sentry-compatible backend, and networkPolicy.additionalEgress appends egress rules to the NetworkPolicy (operator-library 0.14.0)
     - kind: changed
       description: "A managed BarbicanSecretStore reads its OpenBao instance from the kubebao.org API group, so this chart needs openbao-operator 0.7.0: the operator does not finish starting on a cluster that does not serve the group. Migrate an existing installation first, as docs/guides/barbican/migrate-openbao-operator-to-kubebao.md describes"

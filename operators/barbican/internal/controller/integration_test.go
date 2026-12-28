@@ -135,9 +135,10 @@ func setupEnvTestWithController(
 				// The fake VerticalPodAutoscaler CRD loads into every envtest too,
 				// so the VPA latch is true as it would be at startup.
 				vpaAvailable: true,
-				// The cert-manager CRDs load into every envtest as well.
-				certManagerAvailable: true,
-				apiReader:            mgr.GetAPIReader(),
+				// The cert-manager and BackendTLSPolicy CRDs load into every envtest as well.
+				certManagerAvailable:      true,
+				backendTLSPolicyAvailable: true,
+				apiReader:                 mgr.GetAPIReader(),
 			}
 			for _, opt := range opts {
 				opt(r)
@@ -154,6 +155,7 @@ func setupEnvTestWithController(
 				Owns(&batchv1.Job{}).
 				Owns(&batchv1.CronJob{}).
 				Owns(&gatewayv1.HTTPRoute{}).
+				Owns(&gatewayv1.BackendTLSPolicy{}).
 				Owns(&certmanagerv1.Certificate{}).
 				Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(
 					secretToBarbicanWithStoresMapper(mgr.GetClient()),
@@ -336,6 +338,24 @@ func openBaoServerCAPEM(server *httptest.Server) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
 }
 
+// createBrownfieldStoreInputs creates what a brownfield store refers to: the trust
+// bundle that authenticates bao, and the AppRole credentials barbican logs in with.
+func createBrownfieldStoreInputs(t testing.TB, ctx context.Context, c client.Client, ns string, bao *httptest.Server) {
+	t.Helper()
+	g := NewGomegaWithT(t)
+	g.Expect(c.Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: integrationStoreCASecret, Namespace: ns},
+		Data:       map[string][]byte{barbicanv1alpha1.OpenBaoCAKey: openBaoServerCAPEM(bao)},
+	})).To(Succeed(), "create the OpenBao trust-bundle Secret")
+	g.Expect(c.Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: integrationStoreCredentialsSecret, Namespace: ns},
+		Data: map[string][]byte{
+			barbicanv1alpha1.OpenBaoRoleIDKey:   []byte("role-id-value"),
+			barbicanv1alpha1.OpenBaoSecretIDKey: []byte("secret-id-value"),
+		},
+	})).To(Succeed(), "create the AppRole credentials Secret")
+}
+
 // waitForBarbicanCondition polls the Barbican CR until the named condition
 // reaches the expected status. Returns the condition.
 func waitForBarbicanCondition(t testing.TB, ctx context.Context, c client.Client, key types.NamespacedName, condType string, expected metav1.ConditionStatus, timeout time.Duration) *metav1.Condition {
@@ -419,19 +439,7 @@ func TestIntegrationBarbican_BrownfieldStoreDrivesParentToReady(t *testing.T) {
 	ns := createTestNamespace(t, ctx, c)
 	createBarbicanPrerequisites(t, ctx, c, ns)
 
-	// The brownfield store's own inputs: the trust bundle authenticating the test
-	// server, and the AppRole credentials barbican authenticates with.
-	g.Expect(c.Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: integrationStoreCASecret, Namespace: ns},
-		Data:       map[string][]byte{barbicanv1alpha1.OpenBaoCAKey: openBaoServerCAPEM(bao)},
-	})).To(Succeed(), "create the OpenBao trust-bundle Secret")
-	g.Expect(c.Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: integrationStoreCredentialsSecret, Namespace: ns},
-		Data: map[string][]byte{
-			barbicanv1alpha1.OpenBaoRoleIDKey:   []byte("role-id-value"),
-			barbicanv1alpha1.OpenBaoSecretIDKey: []byte("secret-id-value"),
-		},
-	})).To(Succeed(), "create the AppRole credentials Secret")
+	createBrownfieldStoreInputs(t, ctx, c, ns, bao)
 
 	barbican := integrationBarbicanCR(integrationBarbicanName, ns)
 	g.Expect(c.Create(ctx, barbican)).To(Succeed(), "create Barbican CR")
@@ -625,4 +633,29 @@ func TestIntegration_DatabaseTLS_FollowsTheMariaDB(t *testing.T) {
 	barbican.Spec.Database.Host = ""
 	barbican.Spec.Database.ClusterRef = &corev1.LocalObjectReference{Name: "mariadb"}
 	commontestutil.ExpectDatabaseTLSFollowsMariaDB(t, ctx, c, barbican, "mariadb")
+}
+
+func TestIntegration_ListenerTLS_WalksToHTTPSAndBack(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+
+	bao := newFakeOpenBaoServer(t)
+	c, ctx, _ := setupEnvTestWithController(t, nil)
+	ns := createTestNamespace(t, ctx, c)
+	createBarbicanPrerequisites(t, ctx, c, ns)
+	createBrownfieldStoreInputs(t, ctx, c, ns, bao)
+	barbican := integrationBarbicanCR("barbican", ns)
+	barbican.Spec.Gateway = &commonv1.GatewaySpec{
+		ParentRef: commonv1.GatewayParentRefSpec{Name: commontestutil.ListenerTLSGateway}, Hostname: "barbican.example.com",
+	}
+	g.Expect(c.Create(ctx, barbican)).To(Succeed(), "create Barbican CR")
+	g.Expect(c.Create(ctx, integrationBrownfieldStore(integrationStoreName, ns, "barbican", bao.URL))).
+		To(Succeed(), "create BarbicanSecretStore CR")
+
+	commontestutil.ListenerTLSWalk{
+		Client: c, CR: barbican,
+		Listeners: []commontestutil.WalkedListener{
+			{Name: "barbican", Container: "barbican-api", Bind: ":9311", Route: "barbican"},
+		},
+	}.Run(t, ctx)
 }

@@ -40,6 +40,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/gateway"
 	"github.com/c5c3/cobaltcore/internal/common/healthcheck"
 	"github.com/c5c3/cobaltcore/internal/common/lifecycle"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
@@ -302,10 +303,17 @@ type BarbicanReconciler struct {
 
 	// certManagerAvailable is set during SetupWithManager from the management
 	// cluster's RESTMapper and reports whether it serves the cert-manager
-	// Certificate kind. It gates the local Certificate watch, and it tells
-	// reconcileDatabaseTLS whether a client certificate can exist there. Only a
-	// MariaDB that names a client issuer needs one.
+	// Certificate kind. It gates the local Certificate watch, and it tells the
+	// steps DatabaseTLS and ListenerTLS whether a certificate can exist there. Only
+	// a MariaDB that names a client issuer and spec.tls need one.
 	certManagerAvailable bool
+
+	// backendTLSPolicyAvailable is set during SetupWithManager from the management
+	// cluster's RESTMapper and reports whether it serves the
+	// gateway.networking.k8s.io/v1 BackendTLSPolicy kind. It gates the local watch,
+	// and it tells the step ListenerTLS whether a Gateway can reach a local API that
+	// refuses clear text.
+	backendTLSPolicyAvailable bool
 
 	// healthProbeCache memoizes the last successful Barbican API probe per CR
 	// (shared TTL probe cache) so a steady-state reconcile does not fire a
@@ -335,6 +343,7 @@ var BarbicanRemoteChildKinds = []schema.GroupVersionKind{
 	deployment.VPAGVK,
 	networkingv1.SchemeGroupVersion.WithKind("NetworkPolicy"),
 	httpRouteGVK,
+	gateway.BackendTLSPolicyGVK,
 	database.CertificateGVK,
 	mariadbv1alpha1.GroupVersion.WithKind("Database"),
 	mariadbv1alpha1.GroupVersion.WithKind("User"),
@@ -343,7 +352,7 @@ var BarbicanRemoteChildKinds = []schema.GroupVersionKind{
 
 // +kubebuilder:rbac:groups=barbican.openstack.c5c3.io,resources=barbicans,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=barbican.openstack.c5c3.io,resources=barbicans/status,verbs=get;update
-// Unexercised by the e2e suites; used by operators/barbican/internal/controller/reconcile_deployment.go:167 (reconcileDeployment) to update barbicans/finalizers.
+// Unexercised by the e2e suites; used by operators/barbican/internal/controller/reconcile_deployment.go:168 (reconcileDeployment) to update barbicans/finalizers.
 // +kubebuilder:rbac:groups=barbican.openstack.c5c3.io,resources=barbicans/finalizers,verbs=update
 // Users create store CRs; the operator lists and watches them to assemble the
 // aggregate Barbican secret-store configuration and never creates or deletes
@@ -353,13 +362,14 @@ var BarbicanRemoteChildKinds = []schema.GroupVersionKind{
 // and releases that finalizer again on delete — all plain Updates of the
 // main resource.
 // +kubebuilder:rbac:groups=barbican.openstack.c5c3.io,resources=barbicansecretstores,verbs=get;list;watch
-// Unexercised by the e2e suites; used by operators/barbican/internal/controller/reconcile_deployment.go:167 (reconcileDeployment) to delete deployments.
+// Unexercised by the e2e suites; used by operators/barbican/internal/controller/reconcile_deployment.go:168 (reconcileDeployment) to delete deployments.
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;patch;delete
-// Unexercised by the e2e suites; used by operators/barbican/internal/controller/reconcile_deployment.go:211 (reconcileDeployment) to delete services.
+// Unexercised by the e2e suites; used by operators/barbican/internal/controller/reconcile_deployment.go:214 (reconcileDeployment) to delete services.
 // +kubebuilder:rbac:groups=core,resources=services,verbs=get;list;watch;create;patch;delete
-// Unexercised by the e2e suites; used by internal/common/policy/policy.go:30 (LoadPolicyFromConfigMap) to list and watch configmaps.
-// +kubebuilder:rbac:groups=core,resources=configmaps,verbs=get;list;watch
-// Unexercised by the e2e suites; used by operators/barbican/internal/controller/reconcile_config.go:169 (pruneConfigHistory) to delete secrets.
+// Unexercised by the e2e suites; used by internal/common/policy/policy.go:30 (LoadPolicyFromConfigMap) to list and watch configmaps,
+// and by internal/common/gateway/backendtls.go:98 (EnsureBackendTLSPolicies) to create and delete the ones a Gateway reads the CA from.
+// +kubebuilder:rbac:groups=core,resources=configmaps,verbs=get;list;watch;create;delete
+// Unexercised by the e2e suites; used by operators/barbican/internal/controller/reconcile_config.go:175 (pruneConfigHistory) to delete secrets.
 // Unexercised by the e2e suites; used by operators/barbican/internal/controller/barbicansecretstore_controller.go:848 (mintCredentials) to update secrets.
 // +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups=core,resources=events,verbs=create;patch
@@ -380,8 +390,8 @@ var BarbicanRemoteChildKinds = []schema.GroupVersionKind{
 // names (an uncached Get) and to re-render barbican.conf when the list changes.
 // +kubebuilder:rbac:groups=memcached.c5c3.io,resources=memcacheds,verbs=get;list;watch
 // Required so the operator can issue the client Certificate Barbican presents to a
-// MariaDB that names a client issuer, and delete it when the connection no
-// longer needs it.
+// MariaDB that names a client issuer and the certificate of spec.tls, and delete
+// each when nothing needs it any more.
 // Unexercised by the e2e suites; used by operators/barbican/internal/controller/reconcile_databasetls.go:28 (reconcileDatabaseTLS) to update and delete certificates.
 // +kubebuilder:rbac:groups=cert-manager.io,resources=certificates,verbs=get;list;watch;create;update;delete
 // The database and service-user credentials Secrets are ESO-managed; the
@@ -400,7 +410,7 @@ var BarbicanRemoteChildKinds = []schema.GroupVersionKind{
 // provisioner ServiceAccount, and watches it so an instance turning Available
 // wakes the store.
 // +kubebuilder:rbac:groups=kubebao.org,resources=openbaoclusters,verbs=get;list;watch
-// Unexercised by the e2e suites; used by operators/barbican/internal/controller/reconcile_deployment.go:216 (reconcileDeployment) to delete poddisruptionbudgets.
+// Unexercised by the e2e suites; used by operators/barbican/internal/controller/reconcile_deployment.go:219 (reconcileDeployment) to delete poddisruptionbudgets.
 // +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;patch;delete
 // Unexercised by the e2e suites; used by operators/barbican/internal/controller/reconcile_hpa.go:26 (reconcileHPA) to create and patch horizontalpodautoscalers.
 // +kubebuilder:rbac:groups=autoscaling,resources=horizontalpodautoscalers,verbs=get;list;watch;create;patch;delete
@@ -414,6 +424,12 @@ var BarbicanRemoteChildKinds = []schema.GroupVersionKind{
 // Required so the operator can observe the Accepted condition set by the
 // upstream Gateway controller and reflect it in HTTPRouteReady.
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=httproutes/status,verbs=get
+// Required so a Gateway verifies the API when it refuses clear text.
+// Unexercised by the e2e suites of this operator; used by internal/common/gateway/backendtls.go:98 (EnsureBackendTLSPolicies) to create, patch and delete backendtlspolicies.
+// +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=backendtlspolicies,verbs=get;list;watch;create;patch;delete
+// Required so the operator can observe the Accepted and ResolvedRefs conditions
+// the Gateway controller sets, before the API refuses clear text.
+// +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=backendtlspolicies/status,verbs=get
 // Required for the webhook to validate that spec.priorityClassName references
 // an existing PriorityClass at admission time.
 // +kubebuilder:rbac:groups=scheduling.k8s.io,resources=priorityclasses,verbs=get
@@ -450,11 +466,12 @@ func (r *BarbicanReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 }
 
 // pipelineOutputs carries the values reconcileService reads back once the
-// pipeline ran: the secret-store projection and the config Secret name the
-// config step returned.
+// pipeline ran: the secret-store projection, the config Secret name the config
+// step returned and the decision of the listener step.
 type pipelineOutputs struct {
 	projection       secretStoreProjection
 	configSecretName string
+	listener         listenertls.Result
 }
 
 // reconcileService runs the sub-reconciler pipeline for a live, unsuspended
@@ -473,7 +490,7 @@ func (r *BarbicanReconciler) reconcileService(ctx context.Context, children clie
 	}
 	result = healthcheck.ScheduleReprobe(result, err, &r.healthProbeCache,
 		client.ObjectKeyFromObject(barbican))
-	return result, err
+	return commonreconcile.ShortestRequeue(result, out.listener.Recheck), err
 }
 
 // pipelineSteps returns the ordered sub-reconciler pipeline for one Barbican.
@@ -502,6 +519,13 @@ func (r *BarbicanReconciler) pipelineSteps(children client.Client, barbican *bar
 		{Name: "Secrets", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
 			res, authtokenDigest, trust, err = r.reconcileSecrets(ctx, children, barbican)
 			return res, err
+		}},
+		// reconcileListenerTLS decides which protocols the API serves. The steps
+		// behind it render that decision into the pods and the URLs. A wait for the
+		// Gateway or a rollout does not stop the pipeline.
+		{Name: "ListenerTLS", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
+			out.listener, err = r.reconcileListenerTLS(ctx, children, barbican)
+			return out.listener.Stop, err
 		}},
 		// reconcileDatabaseTLS resolves how Barbican connects to its database into
 		// status.databaseTLS and issues the client certificate. It runs after
@@ -541,7 +565,7 @@ func (r *BarbicanReconciler) pipelineSteps(children client.Client, barbican *bar
 		// SecretsReady=False on failure via markConfigFailed, so the wrapper only
 		// threads the result.
 		{Name: "Config", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
-			res, out.configSecretName, err = r.reconcileConfig(ctx, children, barbican, out.projection)
+			res, out.configSecretName, err = r.reconcileConfig(ctx, children, barbican, out.projection, out.listener.Listeners[0].PublishedScheme())
 			return res, err
 		}},
 		// reconcileDBClean projects the recurring clean-up CronJob. It runs BEFORE
@@ -567,26 +591,28 @@ func (r *BarbicanReconciler) pipelineSteps(children client.Client, barbican *bar
 		// the schema they query exists, and creates nothing while the secret-store
 		// projection is invalid.
 		{Name: "Deployment", Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcileDeployment(ctx, children, barbican, out.projection, out.configSecretName, dsnDigest, authtokenDigest, trust)
+			return r.reconcileDeployment(ctx, children, barbican, out.projection, out.configSecretName, dsnDigest, authtokenDigest, trust,
+				out.listener.Listeners[0])
 		}},
 		// Once the Deployment/Service outputs are in place, HTTPRoute, HealthCheck,
 		// HPA, and VPA have no inter-dependency and run concurrently.
 		// Each member sets exactly one condition type; the group self-instruments
 		// its members, so this step carries no sub_reconciler name.
 		{Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcileParallelGroup(ctx, barbican, r.parallelSteps(children))
+			return r.reconcileParallelGroup(ctx, barbican, r.parallelSteps(children, out))
 		}},
 	}
 }
 
 // parallelSteps returns the members of the post-deployment parallel group. Each
 // member sets exactly one condition type and receives its own copy of the CR, so
-// none of them reads a value another one produces.
+// none of them reads a value another one produces. out carries the outputs the
+// earlier steps produced in the same pass.
 //
 // It is a method rather than a literal inside pipelineSteps so the drift guard
 // can enumerate the member names and their condition types without running a
 // reconcile.
-func (r *BarbicanReconciler) parallelSteps(children client.Client) []commonreconcile.ParallelStep[*barbicanv1alpha1.Barbican] {
+func (r *BarbicanReconciler) parallelSteps(children client.Client, out *pipelineOutputs) []commonreconcile.ParallelStep[*barbicanv1alpha1.Barbican] {
 	return []commonreconcile.ParallelStep[*barbicanv1alpha1.Barbican]{
 		{
 			Name:          "HTTPRoute",
@@ -599,7 +625,7 @@ func (r *BarbicanReconciler) parallelSteps(children client.Client) []commonrecon
 			Name:          "HealthCheck",
 			ConditionType: conditionTypeBarbicanAPIReady,
 			Fn: func(ctx context.Context, b *barbicanv1alpha1.Barbican) (ctrl.Result, error) {
-				return r.reconcileHealthCheck(ctx, b)
+				return r.reconcileHealthCheck(ctx, b, out.listener.Listeners[0])
 			},
 		},
 		{
@@ -685,6 +711,11 @@ func (r *BarbicanReconciler) SetupWithManager(mgr mcmanager.Manager) error {
 		setupLog.Info("Gateway API not installed; HTTPRoute watch disabled, spec.gateway will be rejected via HTTPRouteReady condition")
 	}
 
+	r.backendTLSPolicyAvailable, err = gateway.ProbeBackendTLSPolicy(local.GetRESTMapper(), setupLog)
+	if err != nil {
+		return err
+	}
+
 	r.vpaAvailable, err = vpawatch.ProbeLocal(local.GetRESTMapper(), setupLog)
 	if err != nil {
 		return err
@@ -704,8 +735,8 @@ func (r *BarbicanReconciler) SetupWithManager(mgr mcmanager.Manager) error {
 	}
 
 	// Detect cert-manager: the operator issues a certificate only for a MariaDB
-	// that names a client issuer, so it must run on clusters without it, where an
-	// unconditional watch would fail the controller at Start.
+	// that names a client issuer and for spec.tls, so it must run on clusters
+	// without it, where an unconditional watch would fail the controller at Start.
 	r.certManagerAvailable, err = gateway.IsGVKAvailable(local.GetRESTMapper(), database.CertificateGVK)
 	if err != nil {
 		return err
@@ -713,7 +744,7 @@ func (r *BarbicanReconciler) SetupWithManager(mgr mcmanager.Manager) error {
 	if r.certManagerAvailable {
 		setupLog.Info("cert-manager detected; enabling the Certificate watch")
 	} else {
-		setupLog.Info("cert-manager not installed; Certificate watch disabled, no database client certificate can be issued")
+		setupLog.Info("cert-manager not installed; Certificate watch disabled, no database client certificate and no listener certificate can be issued")
 	}
 
 	// Register the Barbican field indexer before Watches so
@@ -773,6 +804,10 @@ func (r *BarbicanReconciler) SetupWithManager(mgr mcmanager.Manager) error {
 
 	if r.gatewayAPIAvailable {
 		b = b.Owns(&gatewayv1.HTTPRoute{}, engageLocal, engageNoProviders)
+	}
+
+	if r.backendTLSPolicyAvailable {
+		b = b.Owns(&gatewayv1.BackendTLSPolicy{}, engageLocal, engageNoProviders)
 	}
 
 	if r.certManagerAvailable {

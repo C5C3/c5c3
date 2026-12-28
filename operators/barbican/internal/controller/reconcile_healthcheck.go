@@ -11,6 +11,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/c5c3/cobaltcore/internal/common/healthcheck"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	barbicanv1alpha1 "github.com/c5c3/cobaltcore/operators/barbican/api/v1alpha1"
 )
@@ -30,8 +31,9 @@ const (
 // means the WSGI app is serving requests without needing a token or a database
 // round trip. The probe target is always the in-cluster Service URL, independent
 // of spec.gateway: it verifies API readiness, not the ingress/DNS/cert/Gateway
-// path status.endpoint may advertise externally.
-func (r *BarbicanReconciler) reconcileHealthCheck(ctx context.Context, barbican *barbicanv1alpha1.Barbican) (ctrl.Result, error) {
+// path status.endpoint may advertise externally. The probe uses HTTPS as soon as
+// listener serves it.
+func (r *BarbicanReconciler) reconcileHealthCheck(ctx context.Context, barbican *barbicanv1alpha1.Barbican, listener listenertls.Rendering) (ctrl.Result, error) {
 	doer, err := commonreconcile.HealthProbeDoer(ctx, commonreconcile.ProbeTransport{
 		Injected:             r.HTTPClient,
 		Resolver:             r.Resolver,
@@ -40,6 +42,8 @@ func (r *BarbicanReconciler) reconcileHealthCheck(ctx context.Context, barbican 
 		Reader:               r.Client,
 		Key:                  client.ObjectKeyFromObject(barbican),
 		TrustBundleSecretRef: barbican.Spec.TrustBundleSecretRef,
+		TLS:                  listener.ServesTLS(),
+		CertificateSecret:    listenertls.CertificateSecretName(subResourceName(barbican)),
 	})
 	if err != nil {
 		return commonreconcile.WaitForTrustBundle(&barbican.Status.Conditions, barbican.Generation, conditionTypeBarbicanAPIReady, err)
@@ -52,7 +56,7 @@ func (r *BarbicanReconciler) reconcileHealthCheck(ctx context.Context, barbican 
 		UID:                barbican.UID,
 		Subject:            "Barbican API",
 		EndpointConfigured: barbican.Status.Endpoint != "",
-		ProbeEndpoint:      internalBarbicanURL(barbican) + barbicanHealthcheckPath,
+		ProbeEndpoint:      internalBarbicanURL(barbican, listener.RequestScheme()) + barbicanHealthcheckPath,
 		Conditions:         &barbican.Status.Conditions,
 		Generation:         barbican.Generation,
 		ConditionType:      conditionTypeBarbicanAPIReady,
