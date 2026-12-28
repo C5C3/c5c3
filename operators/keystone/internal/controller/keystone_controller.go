@@ -736,7 +736,13 @@ func (r *KeystoneReconciler) reconcileService(ctx context.Context, children clie
 		// CredentialKeys/NetworkPolicy group above (issue #361). PasswordRotation
 		// stays sequential after the group because it depends on Bootstrap having
 		// seeded the initial admin credential.
+		//
+		// The group merges conditions and drops every other status field a member
+		// sets on its copy, so status.bootstrapEndpoints is taken over here, whatever
+		// the other members return.
 		{Fn: func(ctx context.Context) (ctrl.Result, error) {
+			endpoints := keystone.Status.BootstrapEndpoints
+			defer func() { keystone.Status.BootstrapEndpoints = endpoints }()
 			return r.reconcileParallelGroup(ctx, keystone, []commonreconcile.ParallelStep[*keystonev1alpha1.Keystone]{
 				{
 					Name:          "HTTPRoute",
@@ -770,7 +776,8 @@ func (r *KeystoneReconciler) reconcileService(ctx context.Context, children clie
 					Name:          "Bootstrap",
 					ConditionType: "BootstrapReady",
 					Fn: func(ctx context.Context, ks *keystonev1alpha1.Keystone) (ctrl.Result, error) {
-						return r.reconcileBootstrap(ctx, children, ks, configMapName, domainsSecretName)
+						defer func() { endpoints = ks.Status.BootstrapEndpoints }()
+						return r.reconcileBootstrap(ctx, children, ks, configMapName, domainsSecretName, listener.Listeners[0])
 					},
 				},
 				{

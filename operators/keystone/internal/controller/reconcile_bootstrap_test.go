@@ -10,6 +10,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
 
 	. "github.com/onsi/gomega"
@@ -23,6 +28,7 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -30,8 +36,12 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/job"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
+	mctestutil "github.com/c5c3/cobaltcore/internal/common/testutil/multicluster"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
+	"github.com/c5c3/cobaltcore/operators/keystone/internal/identity"
+	identityfake "github.com/c5c3/cobaltcore/operators/keystone/internal/identity/fake"
 )
 
 func bootstrapTestScheme() *runtime.Scheme {
@@ -107,7 +117,7 @@ func newBootstrapTestReconciler(s *runtime.Scheme, objs ...client.Object) *Keyst
 // re-run key. The bootstrap Job's re-run key is the admin-password digest (NOT
 // the pod-template hash), so a release upgrade does not re-trigger it.
 func completedBootstrapJob(ks *keystonev1alpha1.Keystone) *batchv1.Job {
-	desired := buildBootstrapJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", bootstrapAdminPasswordHash())
+	desired := buildBootstrapJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", bootstrapAdminPasswordHash(), "http")
 	now := metav1.Now()
 	j := desired.DeepCopy()
 	j.Annotations = map[string]string{
@@ -126,7 +136,7 @@ func completedBootstrapJob(ks *keystonev1alpha1.Keystone) *batchv1.Job {
 
 // failedBootstrapJob returns a bootstrap Job that is marked as permanently failed.
 func failedBootstrapJob(ks *keystonev1alpha1.Keystone) *batchv1.Job {
-	j := buildBootstrapJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", bootstrapAdminPasswordHash()).DeepCopy()
+	j := buildBootstrapJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", bootstrapAdminPasswordHash(), "http").DeepCopy()
 	j.Annotations = map[string]string{
 		job.PodSpecHashAnnotation: bootstrapAdminPasswordHash(),
 	}
@@ -142,7 +152,7 @@ func failedBootstrapJob(ks *keystonev1alpha1.Keystone) *batchv1.Job {
 
 // runningBootstrapJob returns a bootstrap Job that exists but is still running.
 func runningBootstrapJob(ks *keystonev1alpha1.Keystone) *batchv1.Job {
-	j := buildBootstrapJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", bootstrapAdminPasswordHash()).DeepCopy()
+	j := buildBootstrapJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", bootstrapAdminPasswordHash(), "http").DeepCopy()
 	j.Annotations = map[string]string{
 		job.PodSpecHashAnnotation: bootstrapAdminPasswordHash(),
 	}
@@ -156,7 +166,7 @@ func TestReconcileBootstrap_JobCreated(t *testing.T) {
 
 	r := newBootstrapTestReconciler(s, ks, bootstrapAdminSecret(ks))
 
-	result, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "")
+	result, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "", listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(Equal(RequeueBootstrapWait))
 
@@ -241,7 +251,7 @@ func TestReconcileBootstrap_JobComplete(t *testing.T) {
 
 	r := newBootstrapTestReconciler(s, ks, completedBootstrapJob(ks), bootstrapAdminSecret(ks))
 
-	result, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "")
+	result, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "", listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(BeZero())
 
@@ -264,11 +274,11 @@ func TestReconcileBootstrap_SteadyPassEmitsNoEvent(t *testing.T) {
 
 	r := newBootstrapTestReconciler(s, ks, completedBootstrapJob(ks), bootstrapAdminSecret(ks))
 
-	_, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "")
+	_, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "", listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	expectEvent(g, r, "Normal BootstrapComplete")
 
-	result, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "")
+	result, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "", listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(BeZero())
 
@@ -297,7 +307,7 @@ func TestReconcileBootstrap_RotationRerunEmitsBootstrapComplete(t *testing.T) {
 
 	r := newBootstrapTestReconciler(s, ks, stale, bootstrapAdminSecret(ks))
 
-	_, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "")
+	_, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "", listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	cond := meta.FindStatusCondition(ks.Status.Conditions, "BootstrapReady")
 	g.Expect(cond).NotTo(BeNil())
@@ -318,7 +328,7 @@ func TestReconcileBootstrap_RotationRerunEmitsBootstrapComplete(t *testing.T) {
 	}
 	g.Expect(r.Client.Status().Update(context.Background(), &created)).To(Succeed())
 
-	_, err = r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "")
+	_, err = r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "", listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	cond = meta.FindStatusCondition(ks.Status.Conditions, "BootstrapReady")
 	g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
@@ -334,7 +344,7 @@ func TestReconcileBootstrap_JobRunning(t *testing.T) {
 
 	r := newBootstrapTestReconciler(s, ks, runningBootstrapJob(ks), bootstrapAdminSecret(ks))
 
-	result, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "")
+	result, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "", listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(Equal(RequeueBootstrapWait))
 
@@ -354,7 +364,7 @@ func TestReconcileBootstrap_JobFailed(t *testing.T) {
 
 	r := newBootstrapTestReconciler(s, ks, failedBootstrapJob(ks), bootstrapAdminSecret(ks))
 
-	_, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "")
+	_, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "", listenertls.Rendering{})
 	g.Expect(err).To(HaveOccurred())
 	g.Expect(errors.Is(err, job.ErrJobFailed)).To(BeTrue())
 
@@ -377,7 +387,7 @@ func TestReconcileBootstrap_StaleJobDetection(t *testing.T) {
 
 	r := newBootstrapTestReconciler(s, ks, staleJob, bootstrapAdminSecret(ks))
 
-	result, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "")
+	result, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "", listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(Equal(RequeueBootstrapWait))
 
@@ -409,7 +419,7 @@ func TestReconcileBootstrap_JobFailed_PasswordRotated_Recreates(t *testing.T) {
 
 	r := newBootstrapTestReconciler(s, ks, failed, bootstrapAdminSecret(ks))
 
-	result, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "")
+	result, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "", listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred(), "a rotated admin password must re-run the failed bootstrap Job, not surface ErrJobFailed")
 	g.Expect(result.RequeueAfter).To(Equal(RequeueBootstrapWait))
 
@@ -434,7 +444,7 @@ func TestReconcileBootstrap_JobFailed_ConditionMessage(t *testing.T) {
 
 	r := newBootstrapTestReconciler(s, ks, failedBootstrapJob(ks), bootstrapAdminSecret(ks))
 
-	_, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "")
+	_, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "", listenertls.Rendering{})
 	g.Expect(err).To(HaveOccurred())
 
 	cond := meta.FindStatusCondition(ks.Status.Conditions, "BootstrapReady")
@@ -452,7 +462,7 @@ func TestReconcileBootstrap_JobComplete_ConditionMessageAndGeneration(t *testing
 
 	r := newBootstrapTestReconciler(s, ks, completedBootstrapJob(ks), bootstrapAdminSecret(ks))
 
-	result, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "")
+	result, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "", listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(BeZero())
 
@@ -473,7 +483,7 @@ func TestBuildBootstrapJob_SecurityContext(t *testing.T) {
 	g := NewGomegaWithT(t)
 	ks := bootstrapKeystone()
 
-	job := buildBootstrapJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", bootstrapAdminPasswordHash())
+	job := buildBootstrapJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", bootstrapAdminPasswordHash(), "http")
 
 	container := findContainerByName(job.Spec.Template.Spec.Containers, "bootstrap")
 	expectRestrictedSecurityContext(g, container)
@@ -491,7 +501,7 @@ func TestReconcileBootstrap_PublicEndpoint(t *testing.T) {
 
 	r := newBootstrapTestReconciler(s, ks, bootstrapAdminSecret(ks))
 
-	_, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "")
+	_, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "", listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 
 	var createdJob batchv1.Job
@@ -522,7 +532,7 @@ func TestReconcileBootstrap_JobSpec_TTLAndBackoff(t *testing.T) {
 
 	r := newBootstrapTestReconciler(s, ks, bootstrapAdminSecret(ks))
 
-	_, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "")
+	_, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "", listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 
 	var createdJob batchv1.Job
@@ -560,7 +570,7 @@ func TestReconcileBootstrap_ConditionObservedGeneration(t *testing.T) {
 
 	r := newBootstrapTestReconciler(s, ks, runningBootstrapJob(ks), bootstrapAdminSecret(ks))
 
-	_, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "")
+	_, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "", listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 
 	cond := meta.FindStatusCondition(ks.Status.Conditions, "BootstrapReady")
@@ -573,7 +583,7 @@ func TestReconcileBootstrap_ConditionObservedGeneration(t *testing.T) {
 
 	r2 := newBootstrapTestReconciler(s, ks2, completedBootstrapJob(ks2), bootstrapAdminSecret(ks2))
 
-	_, err = r2.reconcileBootstrap(context.Background(), r2.Client, ks2, "keystone-config-abc123", "")
+	_, err = r2.reconcileBootstrap(context.Background(), r2.Client, ks2, "keystone-config-abc123", "", listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 
 	cond2 := meta.FindStatusCondition(ks2.Status.Conditions, "BootstrapReady")
@@ -586,7 +596,7 @@ func TestReconcileBootstrap_ConditionObservedGeneration(t *testing.T) {
 
 	r3 := newBootstrapTestReconciler(s, ks3, failedBootstrapJob(ks3), bootstrapAdminSecret(ks3))
 
-	_, err = r3.reconcileBootstrap(context.Background(), r3.Client, ks3, "keystone-config-abc123", "")
+	_, err = r3.reconcileBootstrap(context.Background(), r3.Client, ks3, "keystone-config-abc123", "", listenertls.Rendering{})
 	g.Expect(err).To(HaveOccurred())
 
 	cond3 := meta.FindStatusCondition(ks3.Status.Conditions, "BootstrapReady")
@@ -602,7 +612,7 @@ func TestBuildBootstrapJob_PriorityClassNameSet(t *testing.T) {
 	pcn := "system-cluster-critical"
 	ks.Spec.Deployment.PriorityClassName = &pcn
 
-	job := buildBootstrapJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", bootstrapAdminPasswordHash())
+	job := buildBootstrapJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", bootstrapAdminPasswordHash(), "http")
 
 	g.Expect(job.Spec.Template.Spec.PriorityClassName).To(Equal("system-cluster-critical"))
 }
@@ -613,7 +623,7 @@ func TestBuildBootstrapJob_PriorityClassNameNil(t *testing.T) {
 	g := NewGomegaWithT(t)
 	ks := bootstrapKeystone()
 
-	job := buildBootstrapJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", bootstrapAdminPasswordHash())
+	job := buildBootstrapJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", bootstrapAdminPasswordHash(), "http")
 
 	g.Expect(job.Spec.Template.Spec.PriorityClassName).To(BeEmpty())
 }
@@ -634,7 +644,7 @@ func TestBuildBootstrapJob_PreInsertScriptReadsDBConnectionEnvVar(t *testing.T) 
 	g := NewGomegaWithT(t)
 	ks := bootstrapKeystone()
 
-	job := buildBootstrapJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", bootstrapAdminPasswordHash())
+	job := buildBootstrapJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", bootstrapAdminPasswordHash(), "http")
 
 	container := findContainerByName(job.Spec.Template.Spec.Containers, "bootstrap")
 	g.Expect(container).NotTo(BeNil())
@@ -659,7 +669,7 @@ func TestBootstrapServiceURL_ComposesViaHelper(t *testing.T) {
 	ks.Name = "keystone"
 	ks.Namespace = "openstack"
 
-	url := bootstrapServiceURL(ks)
+	url := bootstrapServiceURL(ks, "http")
 
 	g.Expect(url).To(Equal("http://keystone.openstack.svc.cluster.local:5000/v3"),
 		"bootstrapServiceURL must produce host == subResourceName(ks)")
@@ -676,7 +686,7 @@ func TestBootstrapServiceURL_NoApiLiteral(t *testing.T) {
 	ks.Name = "keystone"
 	ks.Namespace = "openstack"
 
-	url := bootstrapServiceURL(ks)
+	url := bootstrapServiceURL(ks, "http")
 
 	g.Expect(url).NotTo(ContainSubstring("-api."),
 		"bootstrapServiceURL must not contain the legacy '-api.' suffix")
@@ -694,12 +704,12 @@ func TestBuildBootstrapJob_AdminInternalURLsUseBareName(t *testing.T) {
 	g := NewGomegaWithT(t)
 	ks := bootstrapKeystone()
 
-	job := buildBootstrapJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", bootstrapAdminPasswordHash())
+	job := buildBootstrapJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", bootstrapAdminPasswordHash(), "http")
 
 	g.Expect(job.Spec.Template.Spec.Containers).To(HaveLen(1))
 	container := job.Spec.Template.Spec.Containers[0]
 
-	expectedURL := bootstrapServiceURL(ks)
+	expectedURL := bootstrapServiceURL(ks, "http")
 	envByName := make(map[string]string, len(container.Env))
 	for _, e := range container.Env {
 		envByName[e.Name] = e.Value
@@ -748,7 +758,7 @@ func TestBuildBootstrapJob_DBTLSDisabled_NoDBTLSVolume(t *testing.T) {
 	ks := bootstrapKeystone()
 	// TLS is nil — the default produced by bootstrapKeystone.
 
-	job := buildBootstrapJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", bootstrapAdminPasswordHash())
+	job := buildBootstrapJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", bootstrapAdminPasswordHash(), "http")
 
 	container := findContainerByName(job.Spec.Template.Spec.Containers, "bootstrap")
 	g.Expect(container).NotTo(BeNil())
@@ -772,7 +782,7 @@ func TestBuildBootstrapJob_DBTLSDisabledExplicit_NoDBTLSVolume(t *testing.T) {
 	}
 	ks.Status.DatabaseTLS = database.DeclaredTLS(&ks.Spec.Database)
 
-	job := buildBootstrapJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", bootstrapAdminPasswordHash())
+	job := buildBootstrapJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", bootstrapAdminPasswordHash(), "http")
 
 	container := findContainerByName(job.Spec.Template.Spec.Containers, "bootstrap")
 	g.Expect(container).NotTo(BeNil())
@@ -795,7 +805,7 @@ func TestBuildBootstrapJob_DBTLSEnabled_MountsClientSecret(t *testing.T) {
 	}
 	ks.Status.DatabaseTLS = database.DeclaredTLS(&ks.Spec.Database)
 
-	job := buildBootstrapJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", bootstrapAdminPasswordHash())
+	job := buildBootstrapJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", bootstrapAdminPasswordHash(), "http")
 
 	container := findContainerByName(job.Spec.Template.Spec.Containers, "bootstrap")
 	g.Expect(container).NotTo(BeNil())
@@ -831,7 +841,7 @@ func TestBuildBootstrapJob_DBTLSEnabled_BrownfieldUsesUserSuppliedSecretNames(t 
 	}
 	ks.Status.DatabaseTLS = database.DeclaredTLS(&ks.Spec.Database)
 
-	job := buildBootstrapJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", bootstrapAdminPasswordHash())
+	job := buildBootstrapJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", bootstrapAdminPasswordHash(), "http")
 
 	vol := findVolumeByName(job.Spec.Template.Spec.Volumes, "db-tls")
 	g.Expect(vol).NotTo(BeNil(),
@@ -850,7 +860,7 @@ func TestBuildBootstrapJob_PreInsertScript_ParsesSSLDSNParams(t *testing.T) {
 	g := NewGomegaWithT(t)
 	ks := bootstrapKeystone()
 
-	job := buildBootstrapJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", bootstrapAdminPasswordHash())
+	job := buildBootstrapJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", bootstrapAdminPasswordHash(), "http")
 
 	container := findContainerByName(job.Spec.Template.Spec.Containers, "bootstrap")
 	g.Expect(container).NotTo(BeNil())
@@ -902,7 +912,7 @@ func TestBuildBootstrapJob_AdminPasswordHashAnnotation(t *testing.T) {
 	g := NewGomegaWithT(t)
 	ks := bootstrapKeystone()
 
-	job := buildBootstrapJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", bootstrapAdminPasswordHash())
+	job := buildBootstrapJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", bootstrapAdminPasswordHash(), "http")
 
 	g.Expect(job.Spec.Template.ObjectMeta.Annotations).To(HaveKeyWithValue(
 		"cobaltcore.c5c3.io/admin-password-hash", bootstrapAdminPasswordHash(),
@@ -935,7 +945,7 @@ func TestReconcileBootstrap_PasswordChangeRecreatesJob(t *testing.T) {
 	// Build an OLD completed bootstrap Job stamped with a DIFFERENT password's
 	// re-run key. The bootstrap re-run key is the admin-password digest, NOT the
 	// pod-template hash, so the image plays no part.
-	oldDesired := buildBootstrapJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", hashOf("old-password"))
+	oldDesired := buildBootstrapJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", hashOf("old-password"), "http")
 	oldHash := hashOf("old-password")
 	oldJob := oldDesired.DeepCopy()
 	oldJob.Annotations = map[string]string{job.PodSpecHashAnnotation: oldHash}
@@ -949,7 +959,7 @@ func TestReconcileBootstrap_PasswordChangeRecreatesJob(t *testing.T) {
 	// The admin Secret holds the CURRENT password ("admin-password").
 	r := newBootstrapTestReconciler(s, ks, bootstrapAdminSecret(ks), oldJob)
 
-	result, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "")
+	result, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "", listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(Equal(RequeueBootstrapWait),
 		"stale Job recreation must requeue while the new Job runs")
@@ -990,7 +1000,7 @@ func TestReconcileBootstrap_UnchangedPasswordRetainsJob(t *testing.T) {
 
 	r := newBootstrapTestReconciler(s, ks, bootstrapAdminSecret(ks), completed)
 
-	result, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "")
+	result, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "", listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(BeZero(),
 		"unchanged password must not requeue — bootstrap is complete")
@@ -1022,7 +1032,7 @@ func TestReconcileBootstrap_CutoverConditionTransitions(t *testing.T) {
 	// Start with ONLY the admin Secret — no Job yet.
 	r := newBootstrapTestReconciler(s, ks, bootstrapAdminSecret(ks))
 
-	result, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "")
+	result, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "", listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(Equal(RequeueBootstrapWait))
 
@@ -1046,7 +1056,7 @@ func TestReconcileBootstrap_CutoverConditionTransitions(t *testing.T) {
 	g.Expect(r.Client.Status().Update(context.Background(), &created)).To(Succeed())
 
 	// Second reconcile sees the completed Job — BootstrapReady should flip True.
-	result, err = r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "")
+	result, err = r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "", listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(BeZero())
 
@@ -1076,7 +1086,7 @@ func TestReconcileBootstrap_MissingPasswordKeyCleanError(t *testing.T) {
 
 	r := newBootstrapTestReconciler(s, ks, adminSecret)
 
-	_, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "")
+	_, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "", listenertls.Rendering{})
 	g.Expect(err).To(HaveOccurred(),
 		"a missing password key must return an error")
 
@@ -1117,7 +1127,7 @@ func TestReconcileBootstrap_EmptyPasswordCleanError(t *testing.T) {
 
 	r := newBootstrapTestReconciler(s, ks, adminSecret)
 
-	_, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "")
+	_, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "", listenertls.Rendering{})
 	g.Expect(err).To(HaveOccurred(),
 		"an empty password value must return an error")
 
@@ -1161,7 +1171,7 @@ func TestReconcileBootstrap_RecreatedRotationJob_HasNoTTL(t *testing.T) {
 	// Build an OLD completed bootstrap Job stamped with a DIFFERENT password's
 	// re-run key. The bootstrap re-run key is the admin-password digest, NOT the
 	// pod-template hash, so the image plays no part.
-	oldDesired := buildBootstrapJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", hashOf("old-password"))
+	oldDesired := buildBootstrapJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", hashOf("old-password"), "http")
 	oldHash := hashOf("old-password")
 	oldJob := oldDesired.DeepCopy()
 	oldJob.Annotations = map[string]string{job.PodSpecHashAnnotation: oldHash}
@@ -1175,7 +1185,7 @@ func TestReconcileBootstrap_RecreatedRotationJob_HasNoTTL(t *testing.T) {
 	// The admin Secret holds the CURRENT password ("admin-password").
 	r := newBootstrapTestReconciler(s, ks, bootstrapAdminSecret(ks), oldJob)
 
-	_, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "")
+	_, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "", listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 
 	// The recreated Job must exist and carry the CURRENT admin-password-hash.
@@ -1217,7 +1227,7 @@ func TestReconcileBootstrap_CompletedSameHash_NotRecreated_NoTTL(t *testing.T) {
 
 	r := newBootstrapTestReconciler(s, ks, bootstrapAdminSecret(ks), completed)
 
-	result, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "")
+	result, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "", listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(BeZero(),
 		"steady-state bootstrap must not requeue — no churn (#415)")
@@ -1266,7 +1276,7 @@ func TestReconcileBootstrap_ImageChangeRetainsJob(t *testing.T) {
 	ks.Spec.Image.Tag = "2026.2"
 	r := newBootstrapTestReconciler(s, ks, bootstrapAdminSecret(ks), completed)
 
-	result, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "")
+	result, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "", listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(BeZero(),
 		"an image-only change must not re-run the bootstrap Job")
@@ -1318,7 +1328,7 @@ func TestReconcileBootstrap_AdoptedSkipped(t *testing.T) {
 			r := &KeystoneReconciler{Client: c, Scheme: s, Recorder: record.NewFakeRecorder(10)}
 
 			for pass := 0; pass < 2; pass++ {
-				result, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "")
+				result, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "", listenertls.Rendering{})
 				g.Expect(err).NotTo(HaveOccurred())
 				g.Expect(result.IsZero()).To(BeTrue())
 				g.Expect(adminReads).To(BeZero(), "the admin password Secret is not read for an adopted Keystone")
@@ -1455,7 +1465,7 @@ func TestBuildAdminPasswordJob_Shape(t *testing.T) {
 // the bootstrap Job, the one the admin password Job shares.
 func bootstrapJobSecurityContextForTest() *corev1.SecurityContext {
 	return buildBootstrapJob(bootstrapKeystone(), "keystone-config-abc123", "", "test-keystone-fernet-keys",
-		bootstrapAdminPasswordHash()).Spec.Template.Spec.Containers[0].SecurityContext
+		bootstrapAdminPasswordHash(), "http").Spec.Template.Spec.Containers[0].SecurityContext
 }
 
 // TestReconcileBootstrap_AdoptedReleased_AppliesAdminPassword drives the admin
@@ -1469,7 +1479,7 @@ func TestReconcileBootstrap_AdoptedReleased_AppliesAdminPassword(t *testing.T) {
 	r := newBootstrapTestReconciler(s, ks, bootstrapAdminSecret(ks))
 	ctx := context.Background()
 
-	result, err := r.reconcileBootstrap(ctx, r.Client, ks, "keystone-config-abc123", "")
+	result, err := r.reconcileBootstrap(ctx, r.Client, ks, "keystone-config-abc123", "", listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(Equal(RequeueBootstrapWait))
 	cond := meta.FindStatusCondition(ks.Status.Conditions, "BootstrapReady")
@@ -1489,7 +1499,7 @@ func TestReconcileBootstrap_AdoptedReleased_AppliesAdminPassword(t *testing.T) {
 
 	setAdminPasswordJobCondition(g, r.Client, ks, batchv1.JobComplete)
 	for pass := 0; pass < 2; pass++ {
-		result, err = r.reconcileBootstrap(ctx, r.Client, ks, "keystone-config-abc123", "")
+		result, err = r.reconcileBootstrap(ctx, r.Client, ks, "keystone-config-abc123", "", listenertls.Rendering{})
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(result.IsZero()).To(BeTrue())
 		cond = meta.FindStatusCondition(ks.Status.Conditions, "BootstrapReady")
@@ -1513,10 +1523,10 @@ func TestReconcileBootstrap_AdoptedReleased_RerunsOnPasswordChange(t *testing.T)
 	r := newBootstrapTestReconciler(s, ks, bootstrapAdminSecret(ks))
 	ctx := context.Background()
 
-	_, err := r.reconcileBootstrap(ctx, r.Client, ks, "keystone-config-abc123", "")
+	_, err := r.reconcileBootstrap(ctx, r.Client, ks, "keystone-config-abc123", "", listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	setAdminPasswordJobCondition(g, r.Client, ks, batchv1.JobComplete)
-	_, err = r.reconcileBootstrap(ctx, r.Client, ks, "keystone-config-abc123", "")
+	_, err = r.reconcileBootstrap(ctx, r.Client, ks, "keystone-config-abc123", "", listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	first := &batchv1.Job{}
 	g.Expect(r.Get(ctx, client.ObjectKey{Namespace: "default", Name: "test-keystone-admin-password"}, first)).To(Succeed())
@@ -1526,7 +1536,7 @@ func TestReconcileBootstrap_AdoptedReleased_RerunsOnPasswordChange(t *testing.T)
 	admin.Data["password"] = []byte("rotated-password")
 	g.Expect(r.Update(ctx, admin)).To(Succeed())
 
-	result, err := r.reconcileBootstrap(ctx, r.Client, ks, "keystone-config-abc123", "")
+	result, err := r.reconcileBootstrap(ctx, r.Client, ks, "keystone-config-abc123", "", listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(Equal(RequeueBootstrapWait))
 	g.Expect(meta.FindStatusCondition(ks.Status.Conditions, "BootstrapReady").Reason).To(Equal("AdminPasswordJobInProgress"))
@@ -1548,11 +1558,11 @@ func TestReconcileBootstrap_AdoptedReleased_JobFailed(t *testing.T) {
 	r := newBootstrapTestReconciler(s, ks, bootstrapAdminSecret(ks))
 	ctx := context.Background()
 
-	_, err := r.reconcileBootstrap(ctx, r.Client, ks, "keystone-config-abc123", "")
+	_, err := r.reconcileBootstrap(ctx, r.Client, ks, "keystone-config-abc123", "", listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	setAdminPasswordJobCondition(g, r.Client, ks, batchv1.JobFailed)
 
-	_, err = r.reconcileBootstrap(ctx, r.Client, ks, "keystone-config-abc123", "")
+	_, err = r.reconcileBootstrap(ctx, r.Client, ks, "keystone-config-abc123", "", listenertls.Rendering{})
 	g.Expect(err).To(HaveOccurred())
 	g.Expect(errors.Is(err, job.ErrJobFailed)).To(BeTrue())
 	cond := meta.FindStatusCondition(ks.Status.Conditions, "BootstrapReady")
@@ -1571,11 +1581,365 @@ func TestReconcileBootstrap_AdoptedReleased_AdminSecretInvalid(t *testing.T) {
 	ks := releasedAdoptedKeystone()
 	r := newBootstrapTestReconciler(s, ks)
 
-	_, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "")
+	_, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "", listenertls.Rendering{})
 	g.Expect(err).To(HaveOccurred())
 	cond := meta.FindStatusCondition(ks.Status.Conditions, "BootstrapReady")
 	g.Expect(cond.Reason).To(Equal("AdminSecretInvalid"))
 	err = r.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "test-keystone-admin-password"}, &batchv1.Job{})
 	g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
 	expectEvent(g, r, "Warning AdminSecretInvalid")
+}
+
+// catalogDoer answers the health probe itself and hands every other request to the fake
+// identity server, whatever host it names.
+type catalogDoer struct {
+	server *identityfake.Server
+
+	mu   sync.Mutex
+	urls []string
+}
+
+func (d *catalogDoer) Do(req *http.Request) (*http.Response, error) {
+	if req.Method == http.MethodGet && req.URL.Path == "/v3" {
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	}
+	d.mu.Lock()
+	d.urls = append(d.urls, req.Method+" "+req.URL.String())
+	d.mu.Unlock()
+	return (&rewritingDoer{inner: http.DefaultClient, target: strings.TrimSuffix(d.server.Endpoint(), "/v3")}).Do(req)
+}
+
+// requests returns the method and the URL of each request to the identity server.
+func (d *catalogDoer) requests() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.urls)
+}
+
+const (
+	bootstrapTestInternalURL = "http://test-keystone.default.svc.cluster.local:5000/v3"
+	bootstrapTestPublicURL   = "https://keystone.example.com/v3"
+)
+
+// newBootstrapCatalog returns the fake identity server after a bootstrap Job that wrote
+// internalURL and publicURL for RegionOne. A second region and a second service hold
+// endpoints the operator never touches.
+func newBootstrapCatalog(t testing.TB, internalURL, publicURL string) *catalogDoer {
+	t.Helper()
+	server := identityfake.NewServer(bootstrapTestAdminPassword)
+	t.Cleanup(server.Close)
+	image := server.SeedService("image")
+	service := server.SeedService("identity")
+	server.SeedEndpoint(service, "RegionOne", "admin", internalURL)
+	server.SeedEndpoint(service, "RegionOne", "internal", internalURL)
+	server.SeedEndpoint(service, "RegionOne", "public", publicURL)
+	server.SeedEndpoint(service, "RegionTwo", "internal", internalURL)
+	server.SeedEndpoint(image, "RegionOne", "internal", internalURL)
+	return &catalogDoer{server: server}
+}
+
+// Equal URLs send no request, so an endpoint somebody edited by hand stays.
+func TestReconcileBootstrap_EqualEndpointsSendNoRequest(t *testing.T) {
+	recorded := keystonev1alpha1.BootstrapEndpointsStatus{Internal: bootstrapTestInternalURL, Public: bootstrapTestPublicURL}
+	for name, status := range map[string]*keystonev1alpha1.BootstrapEndpointsStatus{
+		"before the first record, read from the Job": nil,
+		"recorded": &recorded,
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			ks := bootstrapKeystone()
+			ks.Spec.Bootstrap.PublicEndpoint = bootstrapTestPublicURL
+			ks.Status.BootstrapEndpoints = status
+			r := newBootstrapTestReconciler(bootstrapTestScheme(), ks, completedBootstrapJob(ks), bootstrapAdminSecret(ks))
+			catalog := newBootstrapCatalog(t, "http://edited.example.com/v3", bootstrapTestPublicURL)
+			r.HTTPClient = catalog
+
+			result, err := r.reconcileBootstrap(t.Context(), r.Client, ks, "keystone-config-abc123", "", listenertls.Rendering{})
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(result.IsZero()).To(BeTrue())
+
+			g.Expect(catalog.requests()).To(BeEmpty())
+			g.Expect(ks.Status.BootstrapEndpoints).To(HaveValue(Equal(recorded)))
+			expectEvent(g, r, "Normal BootstrapComplete")
+			expectNoEvent(g, r)
+		})
+	}
+}
+
+// The endpoints follow the URLs without a second run of the Job.
+func TestReconcileBootstrap_MovesTheEndpointsInPlace(t *testing.T) {
+	const wantedInternal = "https://test-keystone.default.svc:5000/v3"
+	untouched := []string{"RegionTwo internal " + bootstrapTestInternalURL, "RegionOne internal " + bootstrapTestInternalURL}
+	for name, tc := range map[string]struct {
+		internalEndpoint, publicEndpoint string
+		listener                         listenertls.Rendering
+		// rows are the admin, the internal and the public URL before the pass.
+		rows      []string
+		want      []string
+		recorded  keystonev1alpha1.BootstrapEndpointsStatus
+		wantEvent string
+	}{
+		"a changed internal URL": {
+			internalEndpoint: wantedInternal, publicEndpoint: bootstrapTestPublicURL,
+			rows:     []string{bootstrapTestInternalURL, bootstrapTestInternalURL, bootstrapTestPublicURL},
+			want:     []string{wantedInternal, wantedInternal, bootstrapTestPublicURL},
+			recorded: keystonev1alpha1.BootstrapEndpointsStatus{Internal: wantedInternal, Public: bootstrapTestPublicURL},
+		},
+		"an internal URL without a public one": {
+			internalEndpoint: wantedInternal,
+			rows:             []string{bootstrapTestInternalURL, bootstrapTestInternalURL, bootstrapTestInternalURL},
+			want:             []string{wantedInternal, wantedInternal, wantedInternal},
+			recorded:         keystonev1alpha1.BootstrapEndpointsStatus{Internal: wantedInternal, Public: wantedInternal},
+		},
+		"the listener serves TLS": {
+			listener: listenertls.Rendering{Mode: listenertls.ModeTLS}, publicEndpoint: bootstrapTestPublicURL,
+			rows: []string{bootstrapTestInternalURL, bootstrapTestInternalURL, bootstrapTestPublicURL},
+			want: []string{
+				"https://test-keystone.default.svc.cluster.local:5000/v3",
+				"https://test-keystone.default.svc.cluster.local:5000/v3", bootstrapTestPublicURL,
+			},
+			recorded: keystonev1alpha1.BootstrapEndpointsStatus{
+				Internal: "https://test-keystone.default.svc.cluster.local:5000/v3", Public: bootstrapTestPublicURL,
+			},
+		},
+		"an endpoint that already moved, one somebody edited": {
+			internalEndpoint: wantedInternal, publicEndpoint: bootstrapTestPublicURL,
+			rows:      []string{wantedInternal, "http://edited.example.com/v3", bootstrapTestPublicURL},
+			want:      []string{wantedInternal, "http://edited.example.com/v3", bootstrapTestPublicURL},
+			recorded:  keystonev1alpha1.BootstrapEndpointsStatus{Internal: wantedInternal, Public: bootstrapTestPublicURL},
+			wantEvent: "Warning EndpointKept Identity endpoints with a URL this operator did not write keep it: internal http://edited.example.com/v3",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			ks := bootstrapKeystone()
+			ks.Spec.Bootstrap.PublicEndpoint = tc.publicEndpoint
+			finished := completedBootstrapJob(ks)
+			finished.UID = "first-run"
+			ks.Spec.Bootstrap.InternalEndpoint = tc.internalEndpoint
+			r := newBootstrapTestReconciler(bootstrapTestScheme(), ks, finished, bootstrapAdminSecret(ks))
+
+			server := identityfake.NewServer(bootstrapTestAdminPassword)
+			t.Cleanup(server.Close)
+			service, image := server.SeedService("identity"), server.SeedService("image")
+			for i, iface := range []string{"admin", "internal", "public"} {
+				server.SeedEndpoint(service, "RegionOne", iface, tc.rows[i])
+			}
+			server.SeedEndpoint(service, "RegionTwo", "internal", bootstrapTestInternalURL)
+			server.SeedEndpoint(image, "RegionOne", "internal", bootstrapTestInternalURL)
+			catalog := &catalogDoer{server: server}
+			r.HTTPClient = catalog
+
+			result, err := r.reconcileBootstrap(t.Context(), r.Client, ks, "keystone-config-abc123", "", tc.listener)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(result.IsZero()).To(BeTrue())
+
+			g.Expect(server.Endpoints()).To(Equal(append([]string{
+				"RegionOne admin " + tc.want[0], "RegionOne internal " + tc.want[1], "RegionOne public " + tc.want[2],
+			}, untouched...)))
+			g.Expect(ks.Status.BootstrapEndpoints).To(HaveValue(Equal(tc.recorded)))
+			if tc.wantEvent != "" {
+				expectEvent(g, r, tc.wantEvent)
+			}
+			expectEvent(g, r, "Normal BootstrapComplete")
+
+			var after batchv1.Job
+			g.Expect(r.Get(t.Context(), client.ObjectKeyFromObject(finished), &after)).To(Succeed())
+			g.Expect(after.UID).To(Equal(finished.UID), "a changed URL runs no second Job")
+
+			// The recorded URLs are the wanted ones now.
+			sent := len(catalog.requests())
+			_, err = r.reconcileBootstrap(t.Context(), r.Client, ks, "keystone-config-abc123", "", tc.listener)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(catalog.requests()).To(HaveLen(sent))
+			expectNoEvent(g, r)
+		})
+	}
+}
+
+// A failed call keeps the recorded URLs, so the retry still finds the endpoints that
+// have not moved.
+func TestReconcileBootstrap_AFailedEndpointUpdateIsRetried(t *testing.T) {
+	wanted := keystonev1alpha1.BootstrapEndpointsStatus{
+		Internal: "https://test-keystone.default.svc:5000/v3", Public: bootstrapTestPublicURL,
+	}
+	recorded := keystonev1alpha1.BootstrapEndpointsStatus{Internal: bootstrapTestInternalURL, Public: bootstrapTestPublicURL}
+	for name, tc := range map[string]struct {
+		fault     identityfake.Fault
+		noService bool
+		want      string
+		// cause is the part of the message that names the answer of the API.
+		cause string
+	}{
+		"no identity service": {
+			noService: true,
+			want:      `looking up the identity service: not found: service of type "identity"`,
+		},
+		"a policy that forbids the update": {
+			fault: identityfake.Fault{Method: http.MethodPatch, Path: "/v3/endpoints/", Status: http.StatusForbidden},
+			want:  "updating the admin identity endpoint: " + identity.ErrForbidden.Error(),
+		},
+		"an unavailable API": {
+			fault: identityfake.Fault{Path: "/v3/endpoints", Status: http.StatusServiceUnavailable},
+			want:  "listing the identity endpoints: ",
+			cause: "503",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			ks := bootstrapKeystone()
+			ks.Spec.Bootstrap.PublicEndpoint = bootstrapTestPublicURL
+			finished := completedBootstrapJob(ks)
+			ks.Spec.Bootstrap.InternalEndpoint = wanted.Internal
+			ks.Status.BootstrapEndpoints = recorded.DeepCopy()
+			r := newBootstrapTestReconciler(bootstrapTestScheme(), ks, finished, bootstrapAdminSecret(ks))
+			catalog := newBootstrapCatalog(t, bootstrapTestInternalURL, bootstrapTestPublicURL)
+			if tc.noService {
+				empty := identityfake.NewServer(bootstrapTestAdminPassword)
+				t.Cleanup(empty.Close)
+				catalog = &catalogDoer{server: empty}
+			} else {
+				catalog.server.InjectFault(tc.fault)
+			}
+			r.HTTPClient = catalog
+
+			result, err := r.reconcileBootstrap(t.Context(), r.Client, ks, "keystone-config-abc123", "", listenertls.Rendering{})
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(result).To(Equal(ctrl.Result{RequeueAfter: RequeueBootstrapWait}))
+			cond := meta.FindStatusCondition(ks.Status.Conditions, "BootstrapReady")
+			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(cond.Reason).To(Equal("EndpointUpdateFailed"))
+			g.Expect(cond.Message).To(HavePrefix("Updating the identity endpoints in the catalog failed: " + tc.want))
+			g.Expect(cond.Message).To(ContainSubstring(tc.cause))
+			g.Expect(ks.Status.BootstrapEndpoints).To(HaveValue(Equal(recorded)))
+			expectNoEvent(g, r)
+
+			if tc.noService {
+				r.HTTPClient = newBootstrapCatalog(t, bootstrapTestInternalURL, bootstrapTestPublicURL)
+			} else {
+				catalog.server.ClearFaults()
+			}
+			_, err = r.reconcileBootstrap(t.Context(), r.Client, ks, "keystone-config-abc123", "", listenertls.Rendering{})
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(meta.IsStatusConditionTrue(ks.Status.Conditions, "BootstrapReady")).To(BeTrue())
+			g.Expect(ks.Status.BootstrapEndpoints).To(HaveValue(Equal(wanted)))
+		})
+	}
+}
+
+// The endpoints of an adopted Keystone name addresses of the old installation.
+func TestReconcileBootstrap_AdoptedKeepsItsEndpoints(t *testing.T) {
+	paused := releasedAdoptedKeystone()
+	paused.Spec.Adoption.KeyRotation = keystonev1alpha1.AdoptionKeyRotationPaused
+	for name, ks := range map[string]*keystonev1alpha1.Keystone{"paused": paused, "released": releasedAdoptedKeystone()} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			ks.Spec.Bootstrap.InternalEndpoint = "https://test-keystone.default.svc:5000/v3"
+			r := newBootstrapTestReconciler(bootstrapTestScheme(), ks, bootstrapAdminSecret(ks))
+			catalog := newBootstrapCatalog(t, bootstrapTestInternalURL, bootstrapTestPublicURL)
+			r.HTTPClient = catalog
+
+			_, err := r.reconcileBootstrap(t.Context(), r.Client, ks, "keystone-config-abc123", "", listenertls.Rendering{})
+			g.Expect(err).NotTo(HaveOccurred())
+			if ks.Spec.Adoption.KeyRotation == keystonev1alpha1.AdoptionKeyRotationReleased {
+				setAdminPasswordJobCondition(g, r.Client, ks, batchv1.JobComplete)
+				_, err = r.reconcileBootstrap(t.Context(), r.Client, ks, "keystone-config-abc123", "", listenertls.Rendering{})
+				g.Expect(err).NotTo(HaveOccurred())
+			}
+			g.Expect(meta.IsStatusConditionTrue(ks.Status.Conditions, "BootstrapReady")).To(BeTrue())
+			g.Expect(catalog.requests()).To(BeEmpty())
+			g.Expect(ks.Status.BootstrapEndpoints).To(BeNil())
+		})
+	}
+}
+
+// The role of a target cluster grants no PATCH through the service proxy, so the operator
+// reaches a placed Keystone through a port-forward whether or not it serves TLS.
+func TestReconcileBootstrap_MovesTheEndpointsOfAPlacedKeystone(t *testing.T) {
+	const internalURL = "https://keystone.example.com/internal/v3"
+	for name, mode := range map[string]listenertls.Mode{"clear text": listenertls.ModeClearText, "TLS": listenertls.ModeTLS} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			ks := bootstrapKeystone()
+			ks.Spec.TargetClusterRef = &commonv1.TargetClusterRefSpec{Name: "remote-a"}
+			finished := completedBootstrapJob(ks)
+			ks.Spec.Bootstrap.InternalEndpoint = internalURL
+
+			catalog := newBootstrapCatalog(t, bootstrapTestInternalURL, bootstrapTestInternalURL)
+			handler := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				proxied := req.Clone(req.Context())
+				proxied.RequestURI = ""
+				resp, err := (&rewritingDoer{
+					inner: http.DefaultClient, target: strings.TrimSuffix(catalog.server.Endpoint(), "/v3"),
+				}).Do(proxied)
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusBadGateway)
+					return
+				}
+				defer func() { _ = resp.Body.Close() }()
+				w.Header().Set("X-Subject-Token", resp.Header.Get("X-Subject-Token"))
+				w.WriteHeader(resp.StatusCode)
+				_, _ = io.Copy(w, resp.Body)
+			})
+			key := client.ObjectKeyFromObject(ks)
+			placed := mctestutil.NewPlacedService(t, key, 5000, handler)
+			if mode == listenertls.ModeTLS {
+				placed = mctestutil.NewPlacedTLSService(t, key, 5000, handler, "test-keystone.default.svc.cluster.local")
+			}
+			target := fake.NewClientBuilder().WithScheme(bootstrapTestScheme()).
+				WithObjects(placed.Objects...).
+				WithObjects(finished, bootstrapAdminSecret(ks), &corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{Namespace: ks.Namespace, Name: listenertls.CertificateSecretName(ks.Name)},
+					Data:       map[string][]byte{"ca.crt": placed.CA},
+				}).Build()
+			r := newBootstrapTestReconciler(bootstrapTestScheme(), ks)
+			r.Resolver = mctestutil.ResolverFor(mctestutil.TargetCluster{Config: placed.Config, Client: target})
+
+			_, err := r.reconcileBootstrap(t.Context(), target, ks, "keystone-config-abc123", "", listenertls.Rendering{Mode: mode})
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(meta.FindStatusCondition(ks.Status.Conditions, "BootstrapReady").Message).
+				To(Equal("Keystone bootstrap completed successfully"))
+			g.Expect(catalog.server.Endpoints()).To(ContainElements(
+				"RegionOne admin "+internalURL, "RegionOne internal "+internalURL, "RegionOne public "+internalURL))
+			g.Expect(placed.Paths()).NotTo(BeEmpty())
+			g.Expect(placed.Paths()).To(HaveEach("/api/v1/namespaces/default/pods/test-keystone-0/portforward"))
+		})
+	}
+}
+
+// The parallel group stores no status field but conditions, so a full pass shows that the
+// recorded URLs reach the API server, also when another member of the group is waiting.
+func TestReconcile_StoresTheBootstrapEndpoints(t *testing.T) {
+	const wantedInternal = "http://test-keystone.default.svc:5000/v3"
+	for name, withGateway := range map[string]bool{"converged": false, "HTTPRouteReady False": true} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			ks := testKeystone()
+			ks.Spec.Bootstrap.InternalEndpoint = wantedInternal
+			if withGateway {
+				ks.Spec.Gateway = &commonv1.GatewaySpec{
+					ParentRef: commonv1.GatewayParentRefSpec{Name: "openstack-gw"}, Hostname: "keystone.example.com",
+				}
+			}
+			configMapName := testComputeConfigMapName(t)
+			r := newTestReconciler(append([]runtime.Object{
+				ks, testCompletedDBSyncJob(configMapName), testCompletedSchemaCheckJob(configMapName),
+				testCompletedBootstrapJob(configMapName), testDBCredentialsSecret(), testAdminCredentialsSecret(),
+				testReadyKeystoneDeployment(), testFernetKeysSecret(), testCredentialKeysSecret(),
+			}, testReadyExternalSecrets()...)...)
+			r.gatewayAPIAvailable = true
+			catalog := newBootstrapCatalog(t, bootstrapServiceURL(ks, "http"), bootstrapServiceURL(ks, "http"))
+			r.HTTPClient = catalog
+
+			_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ks)})
+			g.Expect(err).NotTo(HaveOccurred())
+
+			var stored keystonev1alpha1.Keystone
+			g.Expect(r.Get(t.Context(), client.ObjectKeyFromObject(ks), &stored)).To(Succeed())
+			g.Expect(meta.IsStatusConditionFalse(stored.Status.Conditions, conditionTypeHTTPRouteReady)).To(Equal(withGateway))
+			g.Expect(stored.Status.BootstrapEndpoints).To(HaveValue(Equal(
+				keystonev1alpha1.BootstrapEndpointsStatus{Internal: wantedInternal, Public: wantedInternal})))
+			g.Expect(catalog.server.Endpoints()).To(ContainElement("RegionOne internal " + wantedInternal))
+		})
+	}
 }

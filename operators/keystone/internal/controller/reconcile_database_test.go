@@ -3876,7 +3876,7 @@ func TestKeystoneJobs_PodSettings(t *testing.T) {
 			"db-expand":               buildExpandJob(ks, cm, domains, "2026.1").Spec.Template.Spec,
 			"db-migrate":              buildMigrateJob(ks, cm, domains, "2026.1").Spec.Template.Spec,
 			"db-contract":             buildContractJob(ks, cm, domains, "2026.1").Spec.Template.Spec,
-			"bootstrap":               buildBootstrapJob(ks, cm, domains, "keystone-fernet-keys", "hash").Spec.Template.Spec,
+			"bootstrap":               buildBootstrapJob(ks, cm, domains, "keystone-fernet-keys", "hash", "http").Spec.Template.Spec,
 			"policy-validation":       buildPolicyValidationJob(ks, cm, domains).Spec.Template.Spec,
 			"fernet-rotate":           cronPod(fernetRotationCronJob(ks, cm, "keystone-scripts", domains)),
 			"credential-rotate":       cronPod(credentialRotationCronJob(ks, cm, "keystone-scripts", domains)),

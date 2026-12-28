@@ -96,10 +96,24 @@ type Domain struct {
 	Enabled     *bool  `json:"enabled,omitempty"`
 }
 
+// Service is the minimal representation of a catalog service.
+type Service struct {
+	ID   string `json:"id"`
+	Type string `json:"type"`
+}
+
+// Endpoint is the minimal representation of a catalog endpoint.
+type Endpoint struct {
+	ID        string `json:"id"`
+	Interface string `json:"interface"`
+	URL       string `json:"url"`
+}
+
 // Client is the identity-API surface the KeystoneIdentityBackend controller
 // consumes: domain CRUD (Phase 1) plus the federation-object CRUD the OIDC
 // backends need (identity providers, protocols, mappings, groups, roles, role
-// assignments). The interface is defined here (producer side) because the
+// assignments). The bootstrap step of the Keystone controller uses the catalog
+// methods. The interface is defined here (producer side) because the
 // fake test double in identity/fake and the controller both bind to it.
 type Client interface {
 	// GetDomainByName resolves a domain by exact name, returning ErrNotFound
@@ -114,6 +128,14 @@ type Client interface {
 	// DeleteDomain deletes the domain with the given ID. Keystone requires
 	// the domain to be disabled first (ErrForbidden otherwise).
 	DeleteDomain(ctx context.Context, id string) error
+
+	// FindService returns the first service of the catalog with the given type, and
+	// ErrNotFound (wrapped) without one.
+	FindService(ctx context.Context, serviceType string) (*Service, error)
+	// ListEndpoints returns the endpoints of a service in a region.
+	ListEndpoints(ctx context.Context, serviceID, regionID string) ([]Endpoint, error)
+	// UpdateEndpoint patches the URL of the endpoint with the given ID.
+	UpdateEndpoint(ctx context.Context, id, url string) error
 
 	// GetIdentityProvider fetches one identity provider by ID.
 	GetIdentityProvider(ctx context.Context, id string) (*IdentityProvider, error)
@@ -389,5 +411,48 @@ func (c *httpClient) UpdateDomain(ctx context.Context, id string, enabled *bool,
 // DeleteDomain implements Client via DELETE /v3/domains/<id>.
 func (c *httpClient) DeleteDomain(ctx context.Context, id string) error {
 	_, err := c.do(ctx, http.MethodDelete, "/domains/"+url.PathEscape(id), nil)
+	return err
+}
+
+// FindService implements Client via GET /v3/services?type=<type>.
+func (c *httpClient) FindService(ctx context.Context, serviceType string) (*Service, error) {
+	payload, err := c.do(ctx, http.MethodGet, "/services?type="+url.QueryEscape(serviceType), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	var out struct {
+		Services []Service `json:"services"`
+	}
+	if err := json.Unmarshal(payload, &out); err != nil {
+		return nil, fmt.Errorf("decoding service list: %w", err)
+	}
+	if len(out.Services) == 0 {
+		return nil, fmt.Errorf("%w: service of type %q", ErrNotFound, serviceType)
+	}
+	return &out.Services[0], nil
+}
+
+// ListEndpoints implements Client via GET /v3/endpoints?region_id=<id>&service_id=<id>.
+func (c *httpClient) ListEndpoints(ctx context.Context, serviceID, regionID string) ([]Endpoint, error) {
+	query := url.Values{"service_id": {serviceID}, "region_id": {regionID}}
+	payload, err := c.do(ctx, http.MethodGet, "/endpoints?"+query.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	var out struct {
+		Endpoints []Endpoint `json:"endpoints"`
+	}
+	if err := json.Unmarshal(payload, &out); err != nil {
+		return nil, fmt.Errorf("decoding endpoint list: %w", err)
+	}
+	return out.Endpoints, nil
+}
+
+// UpdateEndpoint implements Client via PATCH /v3/endpoints/<id>.
+func (c *httpClient) UpdateEndpoint(ctx context.Context, id, newURL string) error {
+	_, err := c.do(ctx, http.MethodPatch, "/endpoints/"+url.PathEscape(id),
+		map[string]any{"endpoint": map[string]string{"url": newURL}})
 	return err
 }

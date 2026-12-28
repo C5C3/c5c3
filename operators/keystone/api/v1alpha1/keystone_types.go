@@ -627,6 +627,26 @@ type BootstrapSpec struct {
 	// +optional
 	// +kubebuilder:validation:Pattern=`^https?://`
 	PublicEndpoint string `json:"publicEndpoint,omitempty"`
+
+	// InternalEndpoint is the URL of the internal and the admin identity endpoint
+	// in the catalog, and of the public one while PublicEndpoint is unset. When
+	// unset, it is the cluster-local service DNS name with the scheme the API
+	// serves. A changed URL does not run the bootstrap again: the operator
+	// updates the endpoints that still carry the URL from
+	// status.bootstrapEndpoints and leaves every other one alone.
+	// +optional
+	// +kubebuilder:validation:Pattern=`^https?://`
+	InternalEndpoint string `json:"internalEndpoint,omitempty"`
+}
+
+// BootstrapEndpointsStatus holds the URLs of the identity endpoints the bootstrap
+// wrote into the catalog.
+type BootstrapEndpointsStatus struct {
+	// Internal is the URL of the internal and the admin endpoint.
+	Internal string `json:"internal"`
+
+	// Public is the URL of the public endpoint.
+	Public string `json:"public"`
 }
 
 // GatewaySpec and GatewayParentRefSpec are aliased to the shared commonv1
@@ -678,6 +698,12 @@ type KeystoneStatus struct {
 	// them refuse it.
 	// +optional
 	TLS *commonv1.ListenerTLSStatus `json:"tls,omitempty"`
+
+	// BootstrapEndpoints holds the URLs the identity endpoints of the catalog
+	// carry since the bootstrap or the last change of spec.bootstrap. It is empty
+	// before the bootstrap is complete, and for an adopted Keystone.
+	// +optional
+	BootstrapEndpoints *BootstrapEndpointsStatus `json:"bootstrapEndpoints,omitempty"`
 
 	// Endpoint is the Keystone API endpoint URL.
 	Endpoint string `json:"endpoint,omitempty"`

@@ -227,6 +227,41 @@ func TestUpdateDomain_PatchesEnabledAndDescription(t *testing.T) {
 	g.Expect(d.Description).To(Equal("newer"))
 }
 
+func TestCatalog_FindsAServiceAndMovesOneOfItsEndpoints(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := t.Context()
+	c, srv := newClient(t)
+
+	_, err := c.FindService(ctx, "identity")
+	g.Expect(err).To(MatchError(identity.ErrNotFound))
+	g.Expect(err).To(MatchError(ContainSubstring(`service of type "identity"`)))
+
+	srv.SeedService("image")
+	first := srv.SeedService("identity")
+	second := srv.SeedService("identity")
+	srv.SeedEndpoint(first, "RegionOne", "internal", "http://keystone:5000/v3")
+	srv.SeedEndpoint(first, "Region Two", "internal", "http://two:5000/v3")
+	srv.SeedEndpoint(second, "RegionOne", "internal", "http://second:5000/v3")
+
+	service, err := c.FindService(ctx, "identity")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(service).To(HaveValue(Equal(identity.Service{ID: first, Type: "identity"})))
+
+	endpoints, err := c.ListEndpoints(ctx, first, "Region Two")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(endpoints).To(HaveLen(1))
+	g.Expect(endpoints[0].Interface).To(Equal("internal"))
+	g.Expect(endpoints[0].URL).To(Equal("http://two:5000/v3"))
+
+	g.Expect(c.UpdateEndpoint(ctx, endpoints[0].ID, "https://two:5000/v3")).To(Succeed())
+	g.Expect(srv.Endpoints()).To(Equal([]string{
+		"RegionOne internal http://keystone:5000/v3",
+		"Region Two internal https://two:5000/v3",
+		"RegionOne internal http://second:5000/v3",
+	}))
+	g.Expect(c.UpdateEndpoint(ctx, "gone", "https://two:5000/v3")).To(MatchError(identity.ErrNotFound))
+}
+
 func TestDeleteDomain_ForbiddenWhileEnabled(t *testing.T) {
 	g := NewGomegaWithT(t)
 	c, srv := newClient(t)

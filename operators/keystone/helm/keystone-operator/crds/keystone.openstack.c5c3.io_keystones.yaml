@@ -417,6 +417,16 @@ spec:
                     x-kubernetes-validations:
                     - message: bootstrap.adminUser is immutable
                       rule: self == oldSelf
+                  internalEndpoint:
+                    description: |-
+                      InternalEndpoint is the URL of the internal and the admin identity endpoint
+                      in the catalog, and of the public one while PublicEndpoint is unset. When
+                      unset, it is the cluster-local service DNS name with the scheme the API
+                      serves. A changed URL does not run the bootstrap again: the operator
+                      updates the endpoints that still carry the URL from
+                      status.bootstrapEndpoints and leaves every other one alone.
+                    pattern: ^https?://
+                    type: string
                   publicEndpoint:
                     description: |-
                       PublicEndpoint is the externally routable Keystone endpoint URL used for
@@ -4380,6 +4390,23 @@ spec:
                   spec.database differs from it. Empty for a Keystone without
                   spec.adoption.
                 type: string
+              bootstrapEndpoints:
+                description: |-
+                  BootstrapEndpoints holds the URLs the identity endpoints of the catalog
+                  carry since the bootstrap or the last change of spec.bootstrap. It is empty
+                  before the bootstrap is complete, and for an adopted Keystone.
+                properties:
+                  internal:
+                    description: Internal is the URL of the internal and the admin
+                      endpoint.
+                    type: string
+                  public:
+                    description: Public is the URL of the public endpoint.
+                    type: string
+                required:
+                - internal
+                - public
+                type: object
               conditions:
                 description: |-
                   Conditions represent the latest available observations of the Keystone

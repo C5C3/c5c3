@@ -4,8 +4,8 @@
 
 // Package fake provides an httptest-backed in-memory double of the Keystone
 // identity API surface the operator's minimal identity client consumes: the
-// password-method token endpoint, domain CRUD, and the federation-object
-// surface (identity providers, protocols, mappings, groups, roles, role
+// password-method token endpoint, domain CRUD, the catalog's services and
+// endpoints, and the federation-object surface (identity providers, protocols, mappings, groups, roles, role
 // assignments). It records every request so tests can assert interaction
 // contracts — "adopt never mutates", "disable before delete", "drift-only
 // writes", and "teardown order" — from the request log rather than from
@@ -43,6 +43,22 @@ type Domain struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
 	Enabled     bool   `json:"enabled"`
+}
+
+// Service mirrors identity.Service (import-cycle-free).
+type Service struct {
+	ID   string `json:"id"`
+	Type string `json:"type"`
+}
+
+// Endpoint mirrors identity.Endpoint (import-cycle-free), with the fields the
+// server filters by.
+type Endpoint struct {
+	ID        string `json:"id"`
+	ServiceID string `json:"service_id"`
+	RegionID  string `json:"region_id"`
+	Interface string `json:"interface"`
+	URL       string `json:"url"`
 }
 
 // IdentityProvider mirrors identity.IdentityProvider (import-cycle-free).
@@ -99,6 +115,9 @@ type Server struct {
 
 	domains map[string]*Domain // keyed by ID
 	nextID  int
+
+	services  []Service   // in the order they were seeded
+	endpoints []*Endpoint // in the order they were seeded
 
 	idps      map[string]*IdentityProvider    // keyed by ID
 	protocols map[string]map[string]*Protocol // idp ID -> protocol ID
@@ -202,6 +221,9 @@ func NewServer(password string) *Server {
 	mux.HandleFunc("/v3/auth/tokens", s.handleAuth)
 	mux.HandleFunc("/v3/domains", s.handleDomains)
 	mux.HandleFunc("/v3/domains/", s.handleDomainByID)
+	mux.HandleFunc("/v3/services", s.handleServices)
+	mux.HandleFunc("/v3/endpoints", s.handleEndpoints)
+	mux.HandleFunc("/v3/endpoints/", s.handleEndpointByID)
 	mux.HandleFunc("/v3/OS-FEDERATION/identity_providers/", s.handleIdentityProviders)
 	mux.HandleFunc("/v3/OS-FEDERATION/mappings/", s.handleMappings)
 	mux.HandleFunc("/v3/groups", s.handleGroups)
@@ -923,6 +945,111 @@ func (s *Server) handleRoleAssignment(w http.ResponseWriter, r *http.Request, sc
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
+}
+
+// handleServices serves GET /v3/services?type=.
+func (s *Server) handleServices(w http.ResponseWriter, r *http.Request) {
+	if !s.authorized(w, r) {
+		return
+	}
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	serviceType := r.URL.Query().Get("type")
+	s.mu.Lock()
+	matches := []Service{}
+	for _, service := range s.services {
+		if serviceType == "" || service.Type == serviceType {
+			matches = append(matches, service)
+		}
+	}
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"services": matches})
+}
+
+// handleEndpoints serves GET /v3/endpoints?service_id=&region_id=.
+func (s *Server) handleEndpoints(w http.ResponseWriter, r *http.Request) {
+	if !s.authorized(w, r) {
+		return
+	}
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	serviceID, regionID := r.URL.Query().Get("service_id"), r.URL.Query().Get("region_id")
+	s.mu.Lock()
+	matches := []Endpoint{}
+	for _, endpoint := range s.endpoints {
+		if (serviceID == "" || endpoint.ServiceID == serviceID) && (regionID == "" || endpoint.RegionID == regionID) {
+			matches = append(matches, *endpoint)
+		}
+	}
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"endpoints": matches})
+}
+
+// handleEndpointByID serves PATCH /v3/endpoints/{id} for the URL.
+func (s *Server) handleEndpointByID(w http.ResponseWriter, r *http.Request) {
+	if !s.authorized(w, r) {
+		return
+	}
+	if r.Method != http.MethodPatch {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		Endpoint struct {
+			URL string `json:"url"`
+		} `json:"endpoint"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Endpoint.URL == "" {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	id := strings.TrimPrefix(r.URL.Path, "/v3/endpoints/")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, endpoint := range s.endpoints {
+		if endpoint.ID == id {
+			endpoint.URL = body.Endpoint.URL
+			writeJSON(w, http.StatusOK, map[string]any{"endpoint": endpoint})
+			return
+		}
+	}
+	w.WriteHeader(http.StatusNotFound)
+}
+
+// SeedService pre-creates a catalog service and returns its assigned ID.
+func (s *Server) SeedService(serviceType string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.nextID++
+	id := fmt.Sprintf("service-%04d", s.nextID)
+	s.services = append(s.services, Service{ID: id, Type: serviceType})
+	return id
+}
+
+// SeedEndpoint pre-creates an endpoint of a service in a region.
+func (s *Server) SeedEndpoint(serviceID, regionID, iface, url string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.nextID++
+	s.endpoints = append(s.endpoints, &Endpoint{
+		ID: fmt.Sprintf("endpoint-%04d", s.nextID), ServiceID: serviceID, RegionID: regionID, Interface: iface, URL: url,
+	})
+}
+
+// Endpoints returns "{region} {interface} {url}" for every endpoint, in the order they
+// were seeded.
+func (s *Server) Endpoints() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]string, 0, len(s.endpoints))
+	for _, endpoint := range s.endpoints {
+		out = append(out, endpoint.RegionID+" "+endpoint.Interface+" "+endpoint.URL)
+	}
+	return out
 }
 
 // SeedRole pre-creates a role and returns its assigned ID.
