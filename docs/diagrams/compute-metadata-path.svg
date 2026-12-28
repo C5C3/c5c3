@@ -59,7 +59,7 @@
 <polygon points="1430,958 1415,965.2 1415,950.8" fill="#2457C5"/>
 <circle cx="1064" cy="493" r="18" fill="#17202B"/>
 <text x="1064" y="500.2" font-size="20" font-weight="700" fill="#FDFCF9" text-anchor="middle">5</text>
-<text x="1104" y="947.2" font-size="20" font-weight="400" fill="#2B3440">http to port 8775, signed</text>
+<text x="1104" y="947.2" font-size="20" font-weight="400" fill="#2B3440">https to port 8775, signed</text>
 <text x="1080" y="985.2" font-size="20" font-weight="400" fill="#55606E">X-Instance-ID-Signature: an HMAC</text>
 <text x="1080" y="1011.2" font-size="20" font-weight="400" fill="#55606E">keyed with the shared secret</text>
 <rect x="1508" y="1068" width="236" height="48" rx="20" fill="#2B3440"/>
