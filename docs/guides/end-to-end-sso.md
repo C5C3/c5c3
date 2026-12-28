@@ -254,7 +254,15 @@ filled head a call between servers.
 7. The browser submits that form to the origin,
    `https://horizon.example.com/auth/websso/`.
 8. Horizon validates the token against `OPENSTACK_KEYSTONE_URL`, the
-   cluster-local Service URL of Keystone, and starts the session.
+   cluster-local Service URL of Keystone, and starts the session. The call uses
+   HTTPS, and Horizon verifies Keystone with the trust bundle of the ControlPlane.
+
+The Gateway verifies the certificates of Keystone and Horizon too, with the
+`BackendTLSPolicy` that each operator writes for its service
+([`spec.apiTLS`](../reference/c5c3/controlplane-crd.md#apitlsspec)). The public names of
+hops 1 to 4 and 7, and with them the redirect URI at the identity provider, stay the
+same while an existing ControlPlane
+[moves to HTTPS](./day-2-operations.md#operator-upgrade-api-tls).
 
 Hops 1 to 4 and 7 use names the browser resolves, which is why Step 1
 publishes both services. Hops 5 and 8 use names a pod resolves. A SAML backend

@@ -219,7 +219,7 @@ kubectl get secret workflow-credentials -n workflow \
 clouds:
   "admin":
     auth:
-      auth_url: "http://controlplane-keystone.openstack.svc:5000/v3"
+      auth_url: "https://controlplane-keystone.openstack.svc:5000/v3"
       username: "workflow"
       password: "<generated>"
       project_name: "service-workflow"
@@ -241,6 +241,9 @@ clouds:
 - **A `password` key sits beside `clouds.yaml`** in the same Secret, for a
   service that fills in its own `[keystone_authtoken]` configuration instead of
   reading a `clouds.yaml`.
+- **The key `ca.crt` verifies the auth URL** and the internal addresses of the catalog. It
+  holds the CA certificates of the ControlPlane and the public roots. A service with
+  its own `[keystone_authtoken]` section names the file in `cafile`.
 
 A workload consumes it by mounting the Secret and pointing the OpenStack client
 at it:
@@ -249,6 +252,8 @@ at it:
 env:
   - name: OS_CLIENT_CONFIG_FILE
     value: /etc/openstack/clouds.yaml
+  - name: OS_CACERT
+    value: /etc/openstack/ca.crt
 volumeMounts:
   - name: clouds
     mountPath: /etc/openstack
@@ -286,6 +291,8 @@ spec:
           env:
             - name: OS_CLIENT_CONFIG_FILE
               value: /etc/openstack/clouds.yaml
+            - name: OS_CACERT
+              value: /etc/openstack/ca.crt
           command: ["/bin/sh", "-c"]
           args:
             - |

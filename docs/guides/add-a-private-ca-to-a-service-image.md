@@ -90,6 +90,9 @@ bundle:
 
 `httplib2` reads the `certifi` store under a ControlPlane too, so a CA of the
 trust bundle does not reach it, and the image is the only place for such a CA.
+The service APIs of a ControlPlane, whose certificates its CA signs, are not
+affected: no service calls another one through `httplib2`. In the service images
+only the Google backup driver of Cinder and the tool `glance-cache-manage` use it.
 With the CA in the system bundle alone, `urllib` connects, and `requests` and
 `keystoneauth1` fail with `CERTIFICATE_VERIFY_FAILED`. With the CA in both
 stores and both variables unset, every client of the table connects. The suite

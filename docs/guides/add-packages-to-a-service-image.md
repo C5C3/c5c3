@@ -271,8 +271,11 @@ out=$(kubectl get secret controlplane-keystone-admin-credentials -n openstack -o
 echo "$out"
 ```
 
-`firewall.py` signs in as `admin` and sends its requests to the API in the
-same pod, at `127.0.0.1:9696`. It creates a network, a subnet and a router
+`firewall.py` signs in as `admin` at the Keystone URL in the `neutron.conf` of
+the pod. It sends its requests to the Service of the API, at
+`controlplane-neutron.openstack.svc:9696`, on the scheme of that URL. With
+`https`, Python verifies the certificate with the trust bundle `SSL_CERT_FILE`
+names in the pod. The script creates a network, a subnet and a router
 named `fwaas-demo`, connects the router to the subnet, and creates a rule that
 allows tcp/22, a policy with that rule and a group that applies the policy to
 the traffic entering the router port:

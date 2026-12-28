@@ -499,6 +499,213 @@ on a control plane you can lose.
 
 ---
 
+## Operator upgrade: API TLS
+
+The c5c3-operator moves the APIs of the services, the metadata API of Nova and the
+console proxy to HTTPS, with certificates from the CA of the ControlPlane. A
+ControlPlane created after the upgrade serves HTTPS from the start. An existing one
+moves in steps and keeps every port: while clients move, a listener takes HTTP and HTTPS
+on the same port.
+
+The upgrade changes a running control plane as follows:
+
+- The API pods of each service roll up to three times: when they get a certificate, when
+  they change to the new addresses, and when they stop taking HTTP.
+- Consoles that are open end each time the console proxy rolls.
+- The Secret of every order gets the key `ca.crt`, which makes it about 180 KB larger.
+- The catalog rows of Keystone itself change from `.svc.cluster.local` to `.svc` in the
+  internal address.
+- `APITLSReady` reports the move. It does not count into the `Ready` of the ControlPlane.
+
+### Before the upgrade
+
+1. Check your own service images. An image needs a uWSGI with OpenSSL and the patch of
+   CobaltCore OpenStack for two protocols on one port
+   ([TLS in uWSGI](../reference/ci-cd/container-images.md#uwsgi-tls)). Without them the
+   new pods exit with `unrecognized option '--https'`, the old pods keep serving, and
+   `APITLSReady` stays at `CertificateRollout`. Rebuild the image
+   ([Run a Custom Service Image](./run-a-custom-service-image.md)), or set
+   `spec.apiTLS.mode: disabled`.
+2. On every target cluster, install the new access chart before the operators. It grants
+   the `BackendTLSPolicy` and the port-forward to the API pods
+   ([Target Clusters](../reference/target-clusters.md)).
+3. Check the cluster that runs your Gateway. `kubectl get crd
+   backendtlspolicies.gateway.networking.k8s.io` has to find the kind, and the Gateway
+   controller has to support it. If it does not, plan for
+   [`clearText: Accept`](#a-gateway-without-backendtlspolicy).
+4. Look for clients that the operators do not know: a monitoring probe, a script, an
+   HTTPRoute that you wrote. They can use HTTPS from the first phase on, and lose HTTP
+   in the last one.
+
+Then upgrade the service-operator charts with their CRDs, and the c5c3-operator last, in
+the same [order](#order) as for every other upgrade.
+
+### Follow the API TLS phases
+
+```bash
+kubectl get controlplane controlplane -n openstack -o json | jq \
+  '.status.apiTLS, (.status.conditions[] | select(.type == "APITLSReady"))'
+```
+
+| Phase | What happens | What ends it |
+| --- | --- | --- |
+| `CertificateRollout` | Every listener gets a certificate and takes HTTPS beside HTTP. The orders get `ca.crt`. | The rollouts of the services. |
+| `WaitingForServices` | The services, the compute contract and K-ORC change to `https://` addresses. | The rollouts of the services, and the new credentials of K-ORC. |
+| `WaitingForRelease` | Clients exist whose trust in the CA the operator cannot check. | You set `spec.apiTLS.clearText` to `Refuse` or `Accept`, or no such client is left. |
+| `CatalogRollout` | The rows of the service catalog change to `https://`. | Every row is in place. |
+| `WaitingForClients` | The orders change to `https://`. Running operations finish with the old catalog. | Every compute pool restarted with the new contract, every metadata agent asks over HTTPS, and 49 hours have passed. |
+| `EnforcementRollout` | The listeners stop taking HTTP, and the Gateway encrypts its connections to them. | The rollouts of the services. |
+| `Enforced` | HTTPS alone. | Nothing. This is the end. |
+| `ClearTextAccepted` | HTTPS, and HTTP beside it. | Nothing. This is the end with `clearText: Accept`. |
+| `ClearTextRollout`, `ClearTextClientRollout`, `Disabled` | The way back. | See [Return to HTTP](#return-to-http). |
+
+A rollout that lasts longer than 30 minutes says so in the message of the condition.
+
+### Release the catalog
+
+The phase waits with the catalog while one of these clients exists. The message of
+`APITLSReady` names up to five of them.
+
+- **An order with the in-cluster Keystone URL.** Mount `ca.crt` of its Secret in the
+  consumer and name the file in `OS_CACERT`
+  ([Order Resources from a ControlPlane](./order-resources-from-a-controlplane.md)). The
+  key is there from the first phase on, so the consumer can prepare before anything
+  changes.
+- **The hypervisor operator.** Give it the `ca.crt` of its auth Secret as `OS_CACERT`
+  ([Connect a Compute Cluster](./nova/connect-a-compute-cluster.md)).
+- **A proxy of your own**, which a `publicEndpoint` without a `gateway` points to, or
+  which still fronts an adopted Keystone. Point it at `https://` and let it verify the
+  certificate with the Secret `<controlplane>-trust-bundle`.
+
+Then release the switch:
+
+```bash
+kubectl patch controlplane controlplane -n openstack --type merge -p \
+  '{"spec":{"apiTLS":{"clearText":"Refuse"}}}'
+```
+
+Two more things are yours to change after that, and `WaitingForClients` holds until both
+are done. A compute pool with `spec.updateStrategy.type: OnDelete` takes the new contract
+only when somebody deletes its pods. A `NeutronMetadataAgent` whose
+`spec.novaMetadata.host` is the Service `controlplane-nova-metadata` names the protocol
+itself, so set `spec.novaMetadata.protocol` to `https`.
+
+### The wait of 49 hours
+
+A server build or a volume copy can run for hours with a token from before the switch, and
+that token carries the old catalog. Keystone accepts such a token for one hour, and in a
+request of a service for 48 hours more. The listeners take HTTP for that time. The end of
+the first hour is in the status:
+
+```bash
+kubectl get controlplane controlplane -n openstack \
+  -o jsonpath='{.status.apiTLS.oldTokensExpireAt}{"\n"}'
+```
+
+Two options of Keystone set the length: `[token] expiration` and
+`[token] allow_expired_window` in `spec.services.keystone.extraConfig`.
+
+Use the time to look for clients that remember an address longer than a token lives:
+
+- Restart programs that read the catalog once at their start. Programs written in Go with
+  gophercloud do, among them openstack-hypervisor-operator and many consumers of an order.
+- Rewrite full Barbican secret references that a client stored. Barbican accepts a
+  container only if each `secret_ref` in it starts with the current address, so the
+  scheme has to be `https`. Nova and Cinder store the UUID and need no change.
+- Move your monitoring probes and scripts to `https://`.
+- If Keystone has no `gateway` and signs users in through OIDC or SAML, register the
+  `https://` form of the redirect URI at the identity provider. Keystone changes to it
+  when it stops taking HTTP
+  ([OIDC Federation](./keystone/oidc-federation.md#security-considerations)).
+
+### A Gateway without BackendTLSPolicy
+
+Behind a listener that refuses HTTP, the Gateway has to open a TLS connection to the
+service. The service operator creates the `BackendTLSPolicy` that says so. If the
+cluster does not serve the kind, or the Gateway does not accept the policy, the
+listener of that service keeps both protocols, and `ListenerTLSReady` of the service
+says why. Settle for HTTP beside HTTPS in that case:
+
+```bash
+kubectl patch controlplane controlplane -n openstack --type merge -p \
+  '{"spec":{"apiTLS":{"clearText":"Accept"}}}'
+```
+
+The internal clients still use HTTPS. The Gateway and a client you connected by hand can
+use HTTP.
+
+The policy of the operator covers the whole Service, also for an HTTPRoute that you wrote.
+A service without a `gateway` in the ControlPlane has no such policy. If you published it
+with an HTTPRoute of your own, write the policy before `EnforcementRollout`. For Placement:
+
+```bash
+kubectl get secret controlplane-trust-bundle -n openstack -o jsonpath='{.data.ca\.crt}' |
+  base64 -d >ca.crt
+kubectl create configmap placement-gateway-ca -n openstack --from-file=ca.crt
+kubectl apply -f - <<'EOF'
+apiVersion: gateway.networking.k8s.io/v1
+kind: BackendTLSPolicy
+metadata:
+  name: placement-own-route
+  namespace: openstack
+spec:
+  targetRefs:
+  - group: ""
+    kind: Service
+    name: controlplane-placement
+  validation:
+    hostname: controlplane-placement.openstack.svc
+    caCertificateRefs:
+    - group: ""
+      kind: ConfigMap
+      name: placement-gateway-ca
+EOF
+```
+
+You keep that ConfigMap up to date when the CA changes
+([Use Your Own Certificate Authority](./use-your-own-certificate-authority.md)).
+
+### Return to HTTP
+
+```bash
+kubectl patch controlplane controlplane -n openstack --type merge -p \
+  '{"spec":{"apiTLS":{"mode":"disabled"}}}'
+kubectl wait controlplane/controlplane -n openstack --timeout=60h \
+  --for=jsonpath='{.status.apiTLS.phase}'=Disabled
+```
+
+The listeners take HTTP again first. Then the services, the catalog and the orders
+change back to `http://controlplane-keystone.openstack.svc:5000/v3` and its siblings, and
+the wait for old tokens applies once more. In that time, set
+`spec.novaMetadata.protocol: http` on every `NeutronMetadataAgent` and move your own
+clients back. Then the listeners stop taking HTTPS, and the orders lose `ca.crt`. During
+the move, `mode: verify-full` turns around at any point.
+
+A Keystone that you created yourself has no ControlPlane that keeps this order. Set its
+`spec.bootstrap.internalEndpoint` to the `http://` URL and its `spec.tls.clearText` to
+`Accept`, move the clients, and remove `spec.tls` last
+([Listener TLS](../reference/keystone/keystone-crd.md#listenertlsspec)).
+
+### Downgrade: API TLS
+
+Go back to HTTP before you install the older charts, and wait for the phase `Disabled`. An
+older c5c3-operator writes the services without `spec.tls`, and the service CRDs refuse to
+remove that block from a listener that takes HTTPS alone. No test suite covers this order,
+so try it on a control plane you can lose.
+
+1. Set `spec.apiTLS.mode: disabled` and wait, as above.
+2. Check that no service serves TLS. The command may not print anything:
+
+   ```bash
+   kubectl get keystones,horizons,glances,placements,barbicans,neutrons,cinders,novas -A \
+     -o jsonpath='{range .items[?(@.status.tls)]}{.kind}/{.metadata.name}{"\n"}{end}'
+   ```
+
+3. Downgrade the service operators and the c5c3-operator together, and the access charts
+   of the target clusters last.
+
+---
+
 ## Operator upgrade: uWSGI thread default
 
 The service operators render four uWSGI threads per process for every API front
@@ -973,12 +1180,13 @@ projects this CR, so nothing else writes the field.
 Scale, release upgrade (Keystone and Horizon, and all eight children through the
 ControlPlane), image upgrade, zero-downtime rollout, manual Fernet rotation,
 suspension, the release floor, the thread counts and `max_connections` after
-an operator upgrade, and the way of a message bus to TLS are each asserted on the
-CI e2e kind cluster by these chainsaw suites:
+an operator upgrade, and the ways of a message bus and of the service APIs to TLS are
+each asserted on the CI e2e kind cluster by these chainsaw suites:
 
 ```bash
 chainsaw test --test-dir tests/e2e/c5c3/full-controlplane-keystone
 chainsaw test --test-dir tests/e2e/c5c3/messaging-tls
+chainsaw test --test-dir tests/e2e/c5c3/api-tls
 chainsaw test --test-dir tests/e2e/keystone/release-upgrade
 chainsaw test --test-dir tests/e2e/horizon/release-upgrade
 chainsaw test --test-dir tests/e2e/keystone/image-upgrade
@@ -992,7 +1200,7 @@ chainsaw test --test-dir tests/e2e-operator-upgrade/c5c3-helm-upgrade
 chainsaw test --test-dir tests/e2e-autoscaling
 ```
 
-The first two suites need the stack the `e2e-controlplane` job brings up; see
+The first three suites need the stack the `e2e-controlplane` job brings up; see
 [ControlPlane E2E Test Suites](../reference/testing/controlplane-e2e-tests.md#running-the-tests).
 The upgrade suites run in the `e2e-operator-upgrade` job against a released
 baseline operator (see

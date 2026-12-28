@@ -64,7 +64,7 @@ kubectl get cinder controlplane-cinder -n openstack \
 ```json
 {
   "type": "Barbican",
-  "barbican": { "endpoint": "http://controlplane-barbican.openstack.svc:9311" }
+  "barbican": { "endpoint": "https://controlplane-barbican.openstack.svc:9311" }
 }
 ```
 

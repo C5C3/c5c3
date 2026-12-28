@@ -17,7 +17,7 @@ that runs its own CA can name it instead, and can add the CA certificates of
 servers that others operate, such as an LDAP server or an S3 store.
 
 The MariaDB and the RabbitMQ of the ControlPlane take their certificates from the
-same CA.
+same CA, and so do the service APIs, the metadata API of Nova and the console proxy.
 
 This guide reads the state of the internal CA, switches the ControlPlane to a CA
 of your own, and adds a private CA bundle. Both settings live in
@@ -43,6 +43,13 @@ examples below is one that devstack produces.
 Steps 2 and 4 use `openssl` and `jq` on your workstation. A changed bundle
 restarts the pods of every service one after another, so on a production
 ControlPlane plan steps 2 to 4 like an image update.
+
+A changed issuer also gives every API a new certificate. A pod that has not restarted yet
+does not know the new CA, so a request between two services can fail until all of them have
+the new bundle. K-ORC keeps a client with the old bundle for half the lifetime of a Keystone
+token, 30 minutes by default, and its requests to Keystone can fail in that time. To avoid
+both, add the CA certificate of the new issuer to the bundle with step 4. Wait until the
+services are `Ready` again and those 30 minutes have passed, and name the issuer after that.
 
 ---
 
@@ -172,7 +179,17 @@ for pod in $(kubectl get pods -n openstack -l app.kubernetes.io/name=openstack-r
 done
 ```
 
-If a node still shows the old CA after five minutes, restart the nodes one at a time
+The APIs read their certificate at the start of a pod, so the operators restart the pods
+when cert-manager has renewed it. This lists the certificates of the APIs and the issuer
+each one comes from:
+
+```bash
+kubectl get certificates -A -o json | jq -r '.items[]
+  | select(.metadata.name | endswith("-listener-tls"))
+  | [.metadata.namespace, .metadata.name, .spec.issuerRef.name] | @tsv'
+```
+
+If a RabbitMQ node still shows the old CA after five minutes, restart the nodes one at a time
 before the overlap ends:
 
 ```bash
@@ -352,6 +369,8 @@ changes.
   connections to the MariaDB and the phases of a change
 - [Operator upgrade: message bus TLS](./day-2-operations.md#operator-upgrade-message-bus-tls):
   how an existing RabbitMQ gets its certificates
+- [Operator upgrade: API TLS](./day-2-operations.md#operator-upgrade-api-tls): how the
+  APIs of an existing ControlPlane move to HTTPS
 - [The certificate authority on a target cluster](../reference/target-clusters.md#the-certificate-authority-on-a-target-cluster)
 - [Add a Private CA to an OpenStack Service Image](./add-a-private-ca-to-a-service-image.md):
   for a service resource that names no trust bundle

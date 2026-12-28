@@ -160,10 +160,10 @@ same path there first.
 
 <<< ../../../tests/e2e-brownfield-kolla/kolla/haproxy-override.sh#haproxy-override
 
-The managed Keystone answers in plain HTTP on the NodePort. When HAProxy reaches
-the Kolla-Ansible Keystone over TLS (`kolla_enable_tls_backend`), the move would
-send passwords and tokens unencrypted from the controllers to the cluster, so the
-script fails. Add `COBALTCORE_PLAINTEXT=yes` to the command only when you trust
+The managed Keystone takes HTTP and HTTPS on the NodePort, and the scripts of this
+guide use HTTP. When HAProxy reaches the Kolla-Ansible Keystone over TLS
+(`kolla_enable_tls_backend`), the move would send passwords and tokens unencrypted
+from the controllers to the cluster, so the script fails. Add `COBALTCORE_PLAINTEXT=yes` to the command only when you trust
 the network between them.
 
 With more than one MariaDB node, the managed Keystone and the replication of step
@@ -464,7 +464,7 @@ Keystone resource of the ControlPlane:
 kubectl apply -f tests/e2e-brownfield-kolla/10-keystone-nodeport.yaml
 ```
 
-The port 30500 is now open on every node, for every source and in plain HTTP.
+The port 30500 is now open on every node, for every source, and takes plain HTTP.
 Limit it to the controllers with a firewall rule.
 
 Run `curl -f http://<node>:30500/healthcheck` on every controller. Continue when
@@ -807,6 +807,37 @@ case. The old `keystone` database stays as a copy until you drop it.
 
 **Way back.** Without the Fernet volume there is none. It would not help either,
 since step 7 ended the way back to the Kolla-Ansible Keystone.
+
+#### Encrypt the way from HAProxy to Keystone {#haproxy-https}
+
+`APITLSReady` of the ControlPlane stays `False` with reason `WaitingForRelease`,
+because HAProxy still sends HTTP. The internal clients of the ControlPlane already use
+HTTPS. The suite does not cover the steps to finish the move:
+
+1. Copy the CA certificates of the ControlPlane to every controller, into a directory
+   that the container `haproxy` mounts:
+
+   ```bash
+   kubectl get secret controlplane-kolla-trust-bundle -n brownfield-kolla \
+     -o jsonpath='{.data.ca\.crt}' | base64 -d >cobaltcore-ca.crt
+   ```
+
+2. Let HAProxy open a TLS connection to the server `cobaltcore`, in
+   `/etc/kolla/config/haproxy-config/keystone.cfg` on the deployment host. The
+   certificate carries the name of the Service, so name that one for the check:
+
+   ```ini
+   server cobaltcore <node>:30500 check ssl verify required ca-file <path>/cobaltcore-ca.crt verifyhost controlplane-kolla-keystone.brownfield-kolla.svc
+   ```
+
+3. Apply the file with `kolla-ansible reconfigure -i <inventory> --tags loadbalancer`,
+   which restarts HAProxy, and request a token at the VIP.
+4. Set `spec.apiTLS.clearText: Refuse` on the ControlPlane.
+   [Operator upgrade: API TLS](../day-2-operations.md#operator-upgrade-api-tls) describes
+   the phases that follow and the way back.
+
+If you move the address with step 12 and a `gateway`, the Gateway takes the place of
+HAProxy, and these steps are not needed.
 
 ### 12. Move the VIP or the DNS name
 

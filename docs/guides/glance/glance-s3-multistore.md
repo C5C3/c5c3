@@ -171,33 +171,18 @@ kubectl get glance controlplane-glance -n openstack \
 
 Confirm it from the data path. The Quick Start exposes the projected Glance API
 through a Gateway; this probe uses its in-cluster Service instead. Issue a token
-on the host and run a one-shot in-cluster client, the pattern the
-[Extended Quick Start](../../quick-start-extended.md) uses to reach an API Service,
-against `GET /v2/info/stores`.
-The probe keeps its pod until it reads the logs, so a fast response is still
-available if `kubectl run -i` misses the attach window.
-If a previous probe left `glance-stores-probe` behind, delete that pod before
-running the command again.
+on the host and send `GET /v2/info/stores` from the Glance pod. Its
+`SSL_CERT_FILE` names the trust bundle of the ControlPlane, with which Python
+verifies the certificate of the Service:
 
 ```bash
-POD=glance-stores-probe
 openstack --insecure token issue -f value -c id \
-  | kubectl run "$POD" -n openstack -i --restart=Never \
-      --image=ghcr.io/c5c3/glance:2026.1 \
-      --command -- python3 -c '
+  | kubectl exec -i -n openstack deploy/controlplane-glance -- python3 -c '
 import json, sys, urllib.request
 req = urllib.request.Request(
-    "http://controlplane-glance.openstack.svc.cluster.local:9292/v2/info/stores",
+    "https://controlplane-glance.openstack.svc:9292/v2/info/stores",
     headers={"X-Auth-Token": sys.stdin.read().strip()})
-print(json.dumps(json.load(urllib.request.urlopen(req, timeout=30)), indent=2))' >/dev/null
-kubectl logs "$POD" -n openstack
-```
-
-If the pod is still starting, repeat the logs command. After reading the
-result, remove the probe:
-
-```bash
-kubectl delete pod "$POD" -n openstack
+print(json.dumps(json.load(urllib.request.urlopen(req, timeout=30)), indent=2))'
 ```
 
 Both store ids appear, with the default flagged:

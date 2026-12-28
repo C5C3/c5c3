@@ -673,7 +673,7 @@ the one before it. The others belong to steps that all run on every pass, so
 several of them can be `False` at once, and each waits only for what the figure
 draws an arrow from.
 
-![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another: SizingReady, NamespacesReady, CertificateAuthorityReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. A step that requeues or fails ends the prefix and skips the tail group. CertificateAuthorityReady comes before every step that projects a child, because each child names the trust bundle it distributes. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the sixteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady, the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and, on an adopting ControlPlane in Managed mode, AdoptionReady. Each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate. DatabaseMoveReady has no condition gate and reads the Keystone child itself. DatabaseTLSReady and MessagingTLSReady belong to neither group: their steps run one after the other on every pass after both groups, wait for CertificateAuthorityReady, and do not count into Ready. With a NovaCompute, MessagingTLSReady also waits for NovaReady.](./diagrams/controlplane-gate-graph.svg)
+![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another: SizingReady, NamespacesReady, CertificateAuthorityReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. A step that requeues or fails ends the prefix and skips the tail group. CertificateAuthorityReady comes before every step that projects a child, because each child names the trust bundle it distributes. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the sixteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady, the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and, on an adopting ControlPlane in Managed mode, AdoptionReady. Each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate. DatabaseMoveReady has no condition gate and reads the Keystone child itself. DatabaseTLSReady, MessagingTLSReady and APITLSReady belong to neither group: their steps run one after the other on every pass after both groups, wait for CertificateAuthorityReady, and do not count into Ready. With a NovaCompute, MessagingTLSReady also waits for NovaReady.](./diagrams/controlplane-gate-graph.svg)
 
 The conditions in call order, with what each waits for on this devstack:
 
@@ -704,9 +704,9 @@ The conditions in call order, with what each waits for on this devstack:
 | `RegistrationTenantStoresReady` | Nothing. Reads `True/NoRegistrationNamespaces` here: no other namespace registers a service against this ControlPlane |
 | `NamespaceAssignmentsReady` | Nothing. Reads `True/NoNamespaceAssignments` here: no namespace is assigned to a service owner |
 
-Two more conditions do not count into `Ready`: `DatabaseTLSReady` reports on the
-TLS of the managed MariaDB, and `MessagingTLSReady` on that of the managed
-RabbitMQ.
+Three more conditions do not count into `Ready`: `DatabaseTLSReady` reports on the
+TLS of the managed MariaDB, `MessagingTLSReady` on that of the managed RabbitMQ, and
+`APITLSReady` on that of the service APIs.
 
 Each projected service has a `KeystoneService` registration, and its service
 condition waits for that registration's `AccountReady`. Nova's
@@ -870,7 +870,7 @@ openstack --insecure catalog list
 ```
 
 A `placement` row proves the ControlPlane registered both endpoints: the
-in-cluster one at `http://controlplane-placement.openstack.svc:8778` and the
+in-cluster one at `https://controlplane-placement.openstack.svc:8778` and the
 public one at `https://placement.127-0-0-1.nip.io:8443`, the `publicEndpoint`
 from Step 4. Then ask the API for its resource classes:
 
@@ -896,7 +896,7 @@ openstack --insecure catalog list
 ```
 
 A `key-manager` row proves the ControlPlane registered both endpoints: the
-in-cluster one at `http://controlplane-barbican.openstack.svc:9311` and the
+in-cluster one at `https://controlplane-barbican.openstack.svc:9311` and the
 public one at `https://barbican.127-0-0-1.nip.io:8443`, the `publicEndpoint`
 from Step 4. Store a secret through that public endpoint, read the payload back,
 and delete it again:
@@ -945,7 +945,7 @@ openstack --insecure catalog list
 ```
 
 A `network` row proves the ControlPlane registered both endpoints: the
-in-cluster one at `http://controlplane-neutron.openstack.svc:9696` and the
+in-cluster one at `https://controlplane-neutron.openstack.svc:9696` and the
 public one at `https://neutron.127-0-0-1.nip.io:8443`, the `publicEndpoint`
 from Step 4. Create a network, put a subnet on it, and read the network's
 status back:
@@ -980,7 +980,7 @@ openstack --insecure catalog list
 ```
 
 A `block-storage` row proves the ControlPlane registered both endpoints: the
-in-cluster one at `http://controlplane-cinder.openstack.svc:8776/v3` and the
+in-cluster one at `https://controlplane-cinder.openstack.svc:8776/v3` and the
 public one at `https://cinder.127-0-0-1.nip.io:8443/v3`, the `publicEndpoint`
 from Step 4 with the `/v3` the registration appends. Create a 1 GiB volume and
 read its status back:
@@ -1019,7 +1019,7 @@ openstack --insecure catalog list
 ```
 
 A `compute` row proves the ControlPlane registered both endpoints: the
-in-cluster one at `http://controlplane-nova.openstack.svc:8774/v2.1` and the
+in-cluster one at `https://controlplane-nova.openstack.svc:8774/v2.1` and the
 public one at `https://nova.127-0-0-1.nip.io:8443/v2.1`, the `publicEndpoint`
 from Step 4 with the `/v2.1` the registration appends. Then list the compute
 services the control plane runs:
