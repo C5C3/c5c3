@@ -121,10 +121,10 @@ func TestHorizonStatusEndpoint(t *testing.T) {
 	g := NewGomegaWithT(t)
 	h := testHorizon()
 
-	g.Expect(horizonStatusEndpoint(h)).To(Equal("http://test-horizon.default.svc.cluster.local:8080/"))
+	g.Expect(horizonStatusEndpoint(h, "http")).To(Equal("http://test-horizon.default.svc.cluster.local:8080/"))
 
 	h.Spec.Gateway = gatewaySpec()
-	g.Expect(horizonStatusEndpoint(h)).To(Equal("https://horizon.127-0-0-1.nip.io/"))
+	g.Expect(horizonStatusEndpoint(h, "http")).To(Equal("https://horizon.127-0-0-1.nip.io/"))
 }
 
 // --- Remote children: the Gateway API answer comes from the target cluster ---

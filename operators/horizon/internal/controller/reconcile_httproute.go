@@ -36,11 +36,11 @@ const requeueHTTPRouteAccepted = commonreconcile.RequeueDeploymentPolling
 // When spec.gateway is set, https://{hostname}/ (implicit port 443, the
 // Gateway listener terminates TLS). Otherwise the cluster-local Service DNS
 // URL so CRs without external exposure still report a usable address.
-func horizonStatusEndpoint(horizon *horizonv1alpha1.Horizon) string {
+func horizonStatusEndpoint(horizon *horizonv1alpha1.Horizon, scheme string) string {
 	if horizon.Spec.Gateway != nil {
 		return fmt.Sprintf("https://%s/", horizon.Spec.Gateway.Hostname)
 	}
-	return internalDashboardURL(horizon)
+	return internalDashboardURL(horizon, scheme)
 }
 
 // internalDashboardURL returns the cluster-local dashboard URL used by the
@@ -48,8 +48,8 @@ func horizonStatusEndpoint(horizon *horizonv1alpha1.Horizon) string {
 // on spec.gateway: the operator must verify dashboard readiness without
 // relying on external DNS, TLS trust for Gateway-terminated certs, or the
 // Gateway data plane being healthy.
-func internalDashboardURL(horizon *horizonv1alpha1.Horizon) string {
-	return fmt.Sprintf("http://%s.%s.svc.cluster.local:%d/", subResourceName(horizon), horizon.Namespace, horizonAPIPort)
+func internalDashboardURL(horizon *horizonv1alpha1.Horizon, scheme string) string {
+	return fmt.Sprintf("%s://%s.%s.svc.cluster.local:%d/", scheme, subResourceName(horizon), horizon.Namespace, horizonAPIPort)
 }
 
 // reconcileHTTPRoute ensures the HTTPRoute that exposes the dashboard through a

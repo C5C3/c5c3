@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	esov1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
@@ -88,6 +89,9 @@ func setupEnvTestWithController(t testing.TB, opts ...func(*HorizonReconciler)) 
 				// The fake VerticalPodAutoscaler CRD loads into every envtest too,
 				// so the VPA latch is true as it would be at startup.
 				vpaAvailable: true,
+				// The cert-manager and BackendTLSPolicy CRDs load into every envtest as well.
+				certManagerAvailable:      true,
+				backendTLSPolicyAvailable: true,
 			}
 			for _, opt := range opts {
 				opt(r)
@@ -108,6 +112,8 @@ func setupEnvTestWithController(t testing.TB, opts ...func(*HorizonReconciler)) 
 				Owns(&vpav1.VerticalPodAutoscaler{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 				Owns(&networkingv1.NetworkPolicy{}).
 				Owns(&gatewayv1.HTTPRoute{}).
+				Owns(&gatewayv1.BackendTLSPolicy{}).
+				Owns(&certmanagerv1.Certificate{}).
 				Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(
 					secretToHorizonMapper(mgr.GetClient()),
 				)).
@@ -460,4 +466,25 @@ func TestIntegrationHorizon_NamespacedSecretStoreGate(t *testing.T) {
 	// Bring the namespaced store up → SecretsReady flips True.
 	ensureReadySecretStore(t, ctx, c, "openbao-tenant-store", ns)
 	waitForCondition(t, ctx, c, key, "SecretsReady", metav1.ConditionTrue, eventuallyTimeout)
+}
+
+func TestIntegration_ListenerTLS_WalksToHTTPSAndBack(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+
+	c, ctx, _ := setupEnvTestWithController(t)
+	ns := createTestNamespace(t, ctx, c)
+	createPrerequisites(t, ctx, c, ns)
+	horizon := integrationHorizon("horizon", ns)
+	horizon.Spec.Gateway = &commonv1.GatewaySpec{
+		ParentRef: commonv1.GatewayParentRefSpec{Name: commontestutil.ListenerTLSGateway}, Hostname: "horizon.example.com",
+	}
+	g.Expect(c.Create(ctx, horizon)).To(Succeed(), "create Horizon CR")
+
+	commontestutil.ListenerTLSWalk{
+		Client: c, CR: horizon,
+		Listeners: []commontestutil.WalkedListener{
+			{Name: "horizon", Container: "horizon", Bind: ":8080", Route: "horizon"},
+		},
+	}.Run(t, ctx)
 }

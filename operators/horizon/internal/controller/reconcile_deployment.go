@@ -21,6 +21,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/errortracking"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
@@ -31,6 +32,9 @@ import (
 
 // horizonAPIPort is the container/Service port the dashboard listens on.
 const horizonAPIPort int32 = 8080
+
+// horizonContainerName is the container that runs the dashboard.
+const horizonContainerName = "horizon"
 
 // dashboardLoginPath is the login-page path used by the readiness/startup
 // probes and the HealthCheck sub-reconciler. Rendering it exercises Django
@@ -85,8 +89,9 @@ func selectorLabels(horizon *horizonv1alpha1.Horizon) map[string]string {
 // exist with the correct spec. It sets the DeploymentReady condition and the
 // status endpoint once the Deployment is available and its rollout has
 // converged on the current pod template.
-func (r *HorizonReconciler) reconcileDeployment(ctx context.Context, children client.Client, horizon *horizonv1alpha1.Horizon, configMapName, secretKeyHash string, trust *commontls.TrustBundle) (ctrl.Result, error) {
-	deploy := buildHorizonDeployment(horizon, configMapName, secretKeyHash, trust)
+func (r *HorizonReconciler) reconcileDeployment(ctx context.Context, children client.Client, horizon *horizonv1alpha1.Horizon, configMapName, secretKeyHash string, trust *commontls.TrustBundle, listener listenertls.Rendering) (ctrl.Result, error) {
+	deploy := buildHorizonDeployment(horizon, configMapName, secretKeyHash, trust, listener.UWSGI())
+	listener.ApplyTo(&deploy.Spec.Template, horizonContainerName)
 	if err := errortracking.StampDSNHash(ctx, children, horizon.Namespace, horizon.Spec.ErrorTracking,
 		errorTrackingDSNHashAnnotation, &deploy.Spec.Template); err != nil {
 		return ctrl.Result{}, err
@@ -178,7 +183,7 @@ func (r *HorizonReconciler) reconcileDeployment(ctx context.Context, children cl
 	// Status.Endpoint derivation is delegated to horizonStatusEndpoint so
 	// that the gateway-aware public URL is used when spec.gateway is set, and
 	// the cluster-local URL otherwise.
-	horizon.Status.Endpoint = horizonStatusEndpoint(horizon)
+	horizon.Status.Endpoint = horizonStatusEndpoint(horizon, listener.PublishedScheme())
 	conditions.SetCondition(&horizon.Status.Conditions, metav1.Condition{
 		Type:               "DeploymentReady",
 		Status:             metav1.ConditionTrue,
@@ -194,8 +199,9 @@ func (r *HorizonReconciler) reconcileDeployment(ctx context.Context, children cl
 // (the image symlinks the packaged local_settings.py there), and the Django
 // SECRET_KEY is injected via the HORIZON_SECRET_KEY env var so key material
 // never enters the ConfigMap. The container mounts trust, and its hash on the
-// pod template restarts the pods when the bundle changes.
-func buildHorizonDeployment(horizon *horizonv1alpha1.Horizon, configMapName, secretKeyHash string, trust *commontls.TrustBundle) *appsv1.Deployment {
+// pod template restarts the pods when the bundle changes. tls is the certificate of the
+// uWSGI socket, nil for HTTP.
+func buildHorizonDeployment(horizon *horizonv1alpha1.Horizon, configMapName, secretKeyHash string, trust *commontls.TrustBundle, tls *deployment.UWSGITLSParams) *appsv1.Deployment {
 	selector := selectorLabels(horizon)
 	labels := naming.ComponentLabels(horizonv1alpha1.AppName, horizon.Name, naming.ComponentAPI)
 	// Roll the Deployment when the SECRET_KEY rotates: the key is consumed
@@ -216,10 +222,10 @@ func buildHorizonDeployment(horizon *horizonv1alpha1.Horizon, configMapName, sec
 		Autoscaling:    horizon.Spec.Autoscaling,
 		DefaultMemory:  commonv1.MemoryForProcesses(commonv1.DefaultMemoryPerProcess(), processes, threads),
 		Container: deployment.ContainerParams{
-			Name:            "horizon",
+			Name:            horizonContainerName,
 			Image:           horizon.Spec.Image.Reference(),
 			ImagePullPolicy: horizon.Spec.Image.EffectivePullPolicy(),
-			Command:         uwsgiCommand(processes, threads),
+			Command:         uwsgiCommand(processes, threads, tls),
 			Env: append([]corev1.EnvVar{{
 				Name: secretKeyEnvVarName,
 				ValueFrom: &corev1.EnvVarSource{
@@ -345,12 +351,11 @@ func horizonUWSGIConcurrency(horizon *horizonv1alpha1.Horizon) (processes, threa
 // outgrows uWSGI's default of 4096 bytes once the catalog grows. uWSGI bounds
 // its open-files limit with the --max-fd of the API operators
 // (deployment.UWSGIMaxFDArgs, directly before --master), so its HTTP router
-// starts within the pod's memory limit on a node that hands out a huge limit.
-func uwsgiCommand(processes, threads int32) []string {
-	cmd := []string{
-		"uwsgi",
-		"--http", fmt.Sprintf(":%d", horizonAPIPort), "--http-keepalive",
-	}
+// starts within the pod's memory limit on a node that hands out a huge limit. tls makes
+// the socket serve HTTPS, and nil keeps it on HTTP.
+func uwsgiCommand(processes, threads int32, tls *deployment.UWSGITLSParams) []string {
+	cmd := append([]string{"uwsgi"}, deployment.UWSGISocketArgs(fmt.Sprintf(":%d", horizonAPIPort), tls)...)
+	cmd = append(cmd, "--http-keepalive")
 	cmd = append(cmd, deployment.UWSGIBufferSizeArgs()...)
 	cmd = append(cmd, "--module", "openstack_dashboard.wsgi")
 	cmd = append(cmd, deployment.UWSGIMaxFDArgs()...)

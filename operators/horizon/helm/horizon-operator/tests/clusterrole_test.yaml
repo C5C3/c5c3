@@ -68,7 +68,7 @@ tests:
               - list
               - watch
 
-  - it: should grant read-only get on httproutes/status
+  - it: should grant read-only get on the status of httproutes and backendtlspolicies
     asserts:
       - contains:
           path: rules
@@ -76,9 +76,48 @@ tests:
             apiGroups:
               - gateway.networking.k8s.io
             resources:
+              - backendtlspolicies/status
               - httproutes/status
             verbs:
               - get
+
+  # The operator requests the certificate of spec.tls and deletes it with the block.
+  - it: should grant write access on certificates without patch
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups:
+              - cert-manager.io
+            resources:
+              - certificates
+            verbs:
+              - create
+              - delete
+              - get
+              - list
+              - update
+              - watch
+
+  # The operator writes one BackendTLSPolicy per route when spec.tls refuses clear
+  # text.
+  - it: should grant write access on httproutes and backendtlspolicies
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups:
+              - gateway.networking.k8s.io
+            resources:
+              - backendtlspolicies
+              - httproutes
+            verbs:
+              - create
+              - delete
+              - get
+              - list
+              - patch
+              - watch
 
   - it: should grant read-only on priorityclasses
     asserts:

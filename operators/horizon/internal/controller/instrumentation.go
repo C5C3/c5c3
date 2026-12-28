@@ -9,6 +9,7 @@ import (
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	"github.com/c5c3/cobaltcore/internal/common/instrumentation"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 )
 
 // subReconcilerConditionTypes maps a sub_reconciler label value to the
@@ -21,11 +22,15 @@ import (
 // falls back to instrumentation.ConditionTypeUnknown ("UNKNOWN") rather than
 // an empty label so the drift surfaces in alerts.
 //
+// ListenerTLSReady is the one value outside subConditionTypes: a dashboard that waits for a Gateway
+// still serves its clients, so it must not hold Ready.
+//
 // sub-reconciler and condition names, not credentials.
 //
 //nolint:gosec // G101 false positive: "Secrets"/"SecretsReady" are symbolic
 var subReconcilerConditionTypes = map[string]string{
 	"Secrets":       "SecretsReady",
+	"ListenerTLS":   listenertls.ConditionType,
 	"Config":        conditionTypeConfigReady,
 	"Deployment":    "DeploymentReady",
 	"HTTPRoute":     conditionTypeHTTPRouteReady,
