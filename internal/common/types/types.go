@@ -561,6 +561,53 @@ type IssuerRefSpec struct {
 	Kind string `json:"kind,omitempty"`
 }
 
+// ListenerClearTextPolicy says what a listener with a certificate does with a
+// clear-text request.
+type ListenerClearTextPolicy string
+
+const (
+	// ListenerClearTextRefuse makes the listener serve HTTPS alone.
+	ListenerClearTextRefuse ListenerClearTextPolicy = "Refuse"
+	// ListenerClearTextAccept makes the listener serve HTTP and HTTPS on its one
+	// port.
+	ListenerClearTextAccept ListenerClearTextPolicy = "Accept"
+)
+
+// ListenerTLSSpec makes every listener of a service serve HTTPS with a
+// certificate cert-manager issues. Each listener keeps its port and its Service.
+type ListenerTLSSpec struct {
+	// IssuerRef names the cert-manager issuer of the listener certificates.
+	IssuerRef IssuerRefSpec `json:"issuerRef"`
+
+	// ClearText says what a listener does with a clear-text request. Refuse
+	// serves HTTPS alone. Accept serves both protocols on the one port, for the
+	// time clients move to HTTPS or for a Gateway that cannot reach a backend over
+	// TLS.
+	//
+	// The block can be removed only while it says Accept: a listener that refuses
+	// clear text takes both protocols before it goes back to HTTP.
+	// +optional
+	// +kubebuilder:default=Refuse
+	// +kubebuilder:validation:Enum=Refuse;Accept
+	ClearText ListenerClearTextPolicy `json:"clearText,omitempty"`
+}
+
+// AcceptsClearText reports whether the block asks for both protocols. A nil
+// receiver does not. A block stored without a policy counts as Refuse, the
+// default of the CRD.
+func (t *ListenerTLSSpec) AcceptsClearText() bool {
+	return t != nil && t.ClearText == ListenerClearTextAccept
+}
+
+// ListenerTLSStatus reports what the running pods of a service do. It is nil
+// until every listener of the resource has rolled out with TLS, so a set status
+// says that a client may use HTTPS.
+type ListenerTLSStatus struct {
+	// ClearText is Refuse once every pod of every listener refuses clear text,
+	// and Accept before that.
+	ClearText ListenerClearTextPolicy `json:"clearText"`
+}
+
 // SecretStoreRefKind names the External Secrets store scope a
 // SecretStoreRefSpec selects: the cluster-scoped ClusterSecretStore or the
 // namespaced SecretStore.
