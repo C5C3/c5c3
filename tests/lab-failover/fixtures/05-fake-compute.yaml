@@ -168,6 +168,13 @@ spec:
                 secretKeyRef:
                   name: cp-ha-nova-compute-config
                   key: password
+            # The APIs serve HTTPS with certificates of the ControlPlane's CA. The
+            # contract carries that CA together with the public roots. requests
+            # reads REQUESTS_CA_BUNDLE, everything else SSL_CERT_FILE.
+            - name: SSL_CERT_FILE
+              value: /etc/nova/compute-config/trust-bundle.crt
+            - name: REQUESTS_CA_BUNDLE
+              value: /etc/nova/compute-config/trust-bundle.crt
           resources:
             requests:
               cpu: 50m

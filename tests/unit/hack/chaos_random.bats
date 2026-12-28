@@ -666,6 +666,9 @@ vm_series() {
   assert_eq "the Job runs on the tempest image with no token, the K-ORC Secret and a 300 s deadline" \
     "ghcr.io/c5c3/tempest:2026.1 false k-orc-clouds-yaml 300 admin true" \
     "$( (in_cr "$tmp" CHAOS_RANDOM_ENV=ci; cr_stuck_job) | jq -r '.spec as $s | $s.template.spec | "\(.containers[0].image) \(.automountServiceAccountToken) \(.volumes[0].secret.secretName) \($s.activeDeadlineSeconds) \(.containers[0].env[0].value) \(.securityContext.runAsNonRoot)"')"
+  assert_eq "it verifies the APIs with the CA certificates of that Secret" "/etc/openstack/cacert clouds.yaml,cacert" \
+    "$( (in_cr "$tmp" CHAOS_RANDOM_ENV=ci; cr_stuck_job) | jq -r '.spec.template.spec |
+      (.containers[0].env[] | select(.name == "OS_CACERT") | .value) + " " + (.volumes[0].secret.items | map(.path) | join(","))')"
   # The listing, against an openstack CLI that answers from OS_FIXTURE.
   stub_script openstack <<'STUB'
 case "$1 $2" in

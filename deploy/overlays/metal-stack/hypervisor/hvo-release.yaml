@@ -18,9 +18,10 @@
 #   - fullnameOverride is hypervisor-operator, the prefix of every object the
 #     chart renders. The default is the release name, which the chart cuts in
 #     the metrics Service's name to stay within 63 characters.
-#   - osAuthUrl is the in-cluster Keystone URL. The auth Secret carries the
-#     public https://keystone.<suffix>/v3 of the Gateway, whose certificate
-#     the lab CA signs, which the pod does not trust; under
+#   - osAuthUrl is the in-cluster Keystone URL, whose certificate the CA of
+#     the ControlPlane signs. The auth Secret carries the public
+#     https://keystone.<suffix>/v3 of the Gateway, whose certificate the lab
+#     CA signs, which the pod does not trust; under
 #     EXTERNAL_LOADBALANCER=false the name resolves to the pod itself. The
 #     URL is
 #     `kubectl get nova controlplane-nova -n openstack -o jsonpath='{.spec.keystoneEndpoint}'`.
@@ -55,10 +56,19 @@
 # hvo takes the compute, placement, image, network and block-storage endpoints
 # from the catalog interface OS_INTERFACE names (patch 0003 of the image), and
 # the chart has no value for the variable, so the post-renderer sets internal.
-# The internal endpoints are the in-cluster Service URLs over plain HTTP, so
-# the pod needs neither a host alias nor the lab CA. hvo builds all five
-# clients at its start and exits when the catalog lacks one of the services,
-# so the ControlPlane has to run Cinder too.
+# The internal endpoints are the in-cluster Service URLs, so the pod needs
+# neither a host alias nor the lab CA. Their certificates and Keystone's come
+# from the CA of the ControlPlane: the post-renderer mounts ca.crt of the
+# Secret controlplane-trust-bundle, the CA with the public roots, and names it
+# in OS_CACERT. hvo builds all five clients at its start and exits when the
+# catalog lacks one of the services, so the ControlPlane has to run Cinder
+# too.
+#
+# hvo reads the endpoints and the bundle once, at its start. On a lab whose
+# ControlPlane still moves to HTTPS (status.apiTLS.phase), the pod restarts
+# until Keystone serves TLS, and it needs one restart after the phase
+# CatalogRollout to call the other services over https:
+#   kubectl rollout restart deployment/hypervisor-operator-controller-manager -n openstack
 #
 # The post-renderer also sets imagePullPolicy Always, which the chart has no
 # value for either: build-images.yaml moves the tag sha-<commit> to every
@@ -132,7 +142,7 @@ spec:
         image:
           repository: ghcr.io/c5c3/openstack-hypervisor-operator
         env:
-          osAuthUrl: http://controlplane-keystone.openstack.svc:5000/v3
+          osAuthUrl: https://controlplane-keystone.openstack.svc:5000/v3
           certificateNamespace: hypervisor-system
           agentNamespaces: openstack
           onboardingTimeout: "0"
@@ -165,6 +175,19 @@ spec:
                         env:
                           - name: OS_INTERFACE
                             value: internal
+                          - name: OS_CACERT
+                            value: /etc/openstack-ca/ca.crt
+                        volumeMounts:
+                          - name: openstack-ca
+                            mountPath: /etc/openstack-ca
+                            readOnly: true
+                    volumes:
+                      - name: openstack-ca
+                        secret:
+                          secretName: controlplane-trust-bundle
+                          items:
+                            - key: ca.crt
+                              path: ca.crt
           # The chart has no value for this flag of patch 0002, so the
           # argument is appended to the list it renders.
           - target:

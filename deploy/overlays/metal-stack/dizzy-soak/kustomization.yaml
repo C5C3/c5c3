@@ -32,7 +32,8 @@
 # CobaltCore OpenStack service kinds with get and list, and no Secret. The
 # Keystone user holds admin on its project, because the Legacy persona's
 # migration pre-check needs it; its password lives in a Secret and reaches
-# Keystone over plain HTTP inside the cluster.
+# Keystone over HTTPS, which dizzy verifies with the CA bundle of the
+# ControlPlane.
 #
 # The teardown, `EXTERNAL_CLUSTER=true make teardown-infra`, deletes the Job
 # and the reader pod first, which ends a running soak with its report, then

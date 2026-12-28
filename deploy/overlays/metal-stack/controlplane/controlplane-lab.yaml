@@ -6,11 +6,12 @@
 # Step 4): the data of the first `# controlplane.yaml` block without its
 # publicEndpoint fields, plus the spec.services.cinder of the page's optional
 # `# block-storage.yaml` fragment with the lab's Ceph backends in place of its
-# NFS ones, plus three keys the lab adds: spec.services.neutron.extraConfig,
-# spec.services.nova.consoleProxy and spec.services.nova.hypervisorOperator.
-# The comments above those three keys, above the Cinder backends and above
+# NFS ones, plus four keys the lab adds: spec.apiTLS,
+# spec.services.neutron.extraConfig, spec.services.nova.consoleProxy and
+# spec.services.nova.hypervisorOperator.
+# The comments above those four keys, above the Cinder backends and above
 # spec.sizing give the reasons. tests/unit/deploy/metal_stack_controlplane.bats
-# fails when this file, minus cinder and the three keys, and the first block
+# fails when this file, minus cinder and the four keys, and the first block
 # without its publicEndpoint fields drift apart, and when cinder without its
 # backends and the fragment without its own do.
 #
@@ -36,6 +37,13 @@ metadata:
   namespace: openstack
 spec:
   openStackRelease: "2026.1"
+  # Lab setting. A ControlPlane from before HTTPS on the service APIs waits
+  # with the service catalog until somebody releases it, because the
+  # hypervisor operator below may not trust the CA of the ControlPlane yet.
+  # ../hypervisor/hvo-release.yaml gives it that CA, so the lab releases the
+  # switch.
+  apiTLS:
+    clearText: Refuse
   infrastructure:
     # The shared message bus. The webhook fills clusterRef.name with
     # openstack-rabbitmq, the RabbitmqCluster this ControlPlane then owns.

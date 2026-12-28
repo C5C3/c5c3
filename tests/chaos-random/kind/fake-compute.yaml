@@ -164,6 +164,10 @@ spec:
                 secretKeyRef:
                   name: controlplane-nova-compute-config
                   key: password
+            - name: SSL_CERT_FILE
+              value: /etc/nova/compute-config/trust-bundle.crt
+            - name: REQUESTS_CA_BUNDLE
+              value: /etc/nova/compute-config/trust-bundle.crt
           resources:
             requests:
               cpu: 50m

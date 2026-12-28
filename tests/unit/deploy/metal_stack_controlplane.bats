@@ -201,6 +201,11 @@ controlplane/controlplane-lab.yaml controlplane-nfs/kustomization.yaml'
     "$(val ControlPlane controlplane '.spec.services.nova.hypervisorOperator | tag')"
   assert_eq "nova hypervisorOperator is empty" "0" \
     "$(val ControlPlane controlplane '.spec.services.nova.hypervisorOperator | length')"
+  # The hypervisor operator would hold the service catalog on http.
+  assert_eq "the switch to HTTPS is released" "Refuse" \
+    "$(val ControlPlane controlplane '.spec.apiTLS.clearText')"
+  assert_eq "spec.apiTLS sets nothing else" "1" \
+    "$(val ControlPlane controlplane '.spec.apiTLS | length')"
   assert_eq "the sizing profile is Minimal" "Minimal" \
     "$(val ControlPlane controlplane '.spec.sizing.profile')"
   assert_eq "no SizingProfile is referenced" "false" \
@@ -239,7 +244,7 @@ controlplane/controlplane-lab.yaml controlplane-nfs/kustomization.yaml'
   local tmp="$BATS_TEST_TMPDIR"
 
   compare_block "$tmp" '# controlplane.yaml' "$CONTROLPLANE_DIR/controlplane-lab.yaml" \
-    'del(.spec.services.neutron.mtu) | del(.spec.services.nova.hypervisorOperator) | del(.spec.services.nova.consoleProxy) | del(.spec.services.cinder)' \
+    'del(.spec.apiTLS) | del(.spec.services.neutron.mtu) | del(.spec.services.nova.hypervisorOperator) | del(.spec.services.nova.consoleProxy) | del(.spec.services.cinder)' \
     'del(.spec.services[].publicEndpoint)'
   compare_block "$tmp" '# block-storage.yaml' "$CONTROLPLANE_DIR/controlplane-lab.yaml" \
     '{"cinder": .spec.services.cinder} | del(.cinder.backends) | del(.cinder.backupBackend)' \
