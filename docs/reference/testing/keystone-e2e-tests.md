@@ -137,7 +137,7 @@ Deployment rollout, bootstrap Job).
 | configmap-no-secrets | `keystone-cc0080` | No secrets leak into the ConfigMap: placeholder URL in `keystone.conf`, real DSN only in the derived `<name>-db-connection` Secret |
 | credential-rotation | `keystone-credential` | Credential-key CronJob schedule, manual rotation changes Secret data, the manual Job's `credential-rotate` log holds `Credential keys staging Secret updated successfully` and no `key_repository is world readable`, `credential_migrate` step, a refused staging PATCH retried without a second rotation while a credential stored before it keeps its blob; after the rotation the keystone-operator release exports the `keystone_operator_key_rotation_age_seconds{key_type="credential"}` sample |
 | [database-tls](#database-tls) | `keystone-dbtls`, `keystone-dbtls-clear` | A CR without a `tls` block takes mode, CA and client certificate from the MariaDB; every enabled mode opens an encrypted connection; the server refuses clear text; a CR on a MariaDB without TLS stops at `DatabaseServesNoTLS` until it says `mode: disabled`; a manual Job from each of `keystone-dbtls-trust-flush` and `keystone-dbtls-credential-rotate` completes over TLS, and the rotation's log holds `Credential keys staging Secret updated successfully` |
-| [db-expand-failure](#db-expand-failure) | `keystone-db-expand-failure` | A 2026.1 → 2026.2 upgrade whose expand Job is OOM-killed until `BackoffLimitExceeded`: `DatabaseReady=False/ExpandFailed` naming the failed Job while `upgradePhase` stays `Expanding`, a Warning `ExpandFailed` event, the `keystone_operator_db_sync_total{result="failed"}` sample, and the Deployment still on 2026.1 |
+| [db-expand-failure](#db-expand-failure) | `keystone-db-expand-failure` | A 2026.1 → 2026.2 upgrade whose expand Job exits 1 until `BackoffLimitExceeded`: `DatabaseReady=False/ExpandFailed` naming the failed Job while `upgradePhase` stays `Expanding`, a Warning `ExpandFailed` event, the `keystone_operator_db_sync_total{result="failed"}` sample, and the Deployment still on 2026.1 |
 | env-key-material | — (operator-level) | The keystone-operator pod in `keystone-system` reads no Secret into env, and its manager's process environment, read from an ephemeral container on the `keystone:2026.1` image by `tests/e2e/lib/assert-operator-env-clean.sh`, holds no variable named like key material and no value such as a PEM block; a finding names the variable, never its value |
 | [error-tracking](#error-tracking) | `keystone-error-tracking` | `spec.errorTracking` against a GlitchTip of the suite: `WaitingForErrorTrackingDSN` until the DSN Secret exists, then Ready; an error of an API pod is stored with the environment of the CR, one of an ignored logger is not, and the exception that ends a trust-flush Job is |
 | [error-tracking (operator-level)](#error-tracking-operator-level) | `keystone-reported` | A second, namespace-scoped keystone-operator release with `errorTracking` and `reportAfter: 60s` against a GlitchTip of the suite: a failure that ends before that leaves no event, one that lasts leaves a single event with the environment, the release and the resource |
@@ -1143,11 +1143,13 @@ Deployment/Job/CronJob is identifiable. This follows the catch-block shape from
 **File:** `tests/e2e/keystone/db-expand-failure/chainsaw-test.yaml`
 
 **Purpose:** Drives a release upgrade into the failure branch of the expand phase. The
-patch that moves `spec.image.tag` from 2026.1 to 2026.2 also sets a 16Mi memory limit in
-`spec.jobs.resources`. The expand Job runs the real 2026.2 image, the kernel OOM-kills its
-container on all five attempts, and the Job ends `Failed/BackoffLimitExceeded`.
-`upgrade-flow` covers a successful upgrade only, and `upgrade-abort` wedges its expand Job
-in `ImagePullBackOff`, which never exhausts the backoff limit.
+patch that moves `spec.image.tag` from 2026.1 to 2026.2 also sets
+`[database] max_pool_size` to `invalid` in `spec.extraConfig`. The expand Job runs the
+real 2026.2 image. `keystone-manage` refuses the value before it connects to the database
+and exits 1 on all five attempts, and the Job ends `Failed/BackoffLimitExceeded`. The Job
+controller waits 150 s in total between the attempts, so the failure takes about three
+minutes. `upgrade-flow` covers a successful upgrade only, and `upgrade-abort` wedges its
+expand Job in `ImagePullBackOff`, which never exhausts the backoff limit.
 
 **Steps:**
 
@@ -1155,7 +1157,7 @@ in `ImagePullBackOff`, which never exhausts the backoff limit.
 | --- | --- | --- | --- |
 | 1 | Apply Keystone CR with initial release 2026.1 | `apply` | `00-keystone-cr.yaml` — Keystone CR `keystone-db-expand-failure` at tag `"2026.1"` |
 | 2 | Assert Ready and installedRelease set | `assert` (8m) | `installedRelease: "2026.1"`, `Ready=True/AllReady` |
-| 3 | Patch the tag and a 16Mi Job memory limit | `patch` | `01-patch-expand-failure.yaml` sets tag `"2026.2"` and `spec.jobs.resources.limits.memory: 16Mi` |
+| 3 | Patch the tag and an invalid `[database]` option | `patch` | `01-patch-expand-failure.yaml` sets tag `"2026.2"` and `spec.extraConfig.database.max_pool_size: "invalid"` |
 | 4 | Assert the expand phase failed for good | `assert` (8m) + `script` | `installedRelease: "2026.1"`, `targetRelease: "2026.2"`, `upgradePhase: Expanding`, `DatabaseReady=False/ExpandFailed`; Job `keystone-db-expand-failure-db-expand` has `Failed=True/BackoffLimitExceeded`; the `DatabaseReady` message contains `Expand job keystone-db-expand-failure-db-expand failed: job has permanently failed`. The script also prints how each Job pod terminated |
 | 5 | Assert the Warning ExpandFailed event | `script` (90s) | Polls `kubectl get events` on the CR's UID with `reason=ExpandFailed,type=Warning` |
 | 6 | Assert the failed phase Job is counted | `script` (120s) | `tests/e2e/lib/assert-operator-metric-families.sh` against the `keystone-operator` release, with the `keystone_operator_db_sync_total{result="failed"}` sample of `keystone-db-expand-failure` |
@@ -1591,7 +1593,7 @@ tests/e2e/keystone/
 ├── db-expand-failure/
 │   ├── chainsaw-test.yaml              Expand phase fails with ExpandFailed
 │   ├── 00-keystone-cr.yaml             Keystone CR at release 2026.1
-│   └── 01-patch-expand-failure.yaml    Tag 2026.2 with a 16Mi Job memory limit
+│   └── 01-patch-expand-failure.yaml    Tag 2026.2 with an invalid [database] option
 ├── db-sync-partial-schema/
 │   ├── chainsaw-test.yaml              db-sync pre-step drops a half-built schema
 │   └── 00-keystone-cr.yaml             Keystone CR on the seeded database
