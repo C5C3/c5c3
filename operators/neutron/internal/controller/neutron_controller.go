@@ -42,6 +42,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/gateway"
 	"github.com/c5c3/cobaltcore/internal/common/healthcheck"
 	"github.com/c5c3/cobaltcore/internal/common/lifecycle"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
@@ -285,10 +286,23 @@ type NeutronReconciler struct {
 
 	// certManagerAvailable is set during SetupWithManager from the management
 	// cluster's RESTMapper and reports whether it serves the cert-manager
-	// Certificate kind. It gates the local Certificate watch, and it tells
-	// reconcileDatabaseTLS whether a client certificate can exist there. Only a
-	// MariaDB that names a client issuer needs one.
+	// Certificate kind. It gates the local Certificate watch, and it tells the
+	// steps DatabaseTLS and ListenerTLS whether a certificate can exist there. Only
+	// a MariaDB that names a client issuer and spec.tls need one.
 	certManagerAvailable bool
+
+	// backendTLSPolicyAvailable is set during SetupWithManager from the management
+	// cluster's RESTMapper and reports whether it serves the
+	// gateway.networking.k8s.io/v1 BackendTLSPolicy kind. It gates the local watch,
+	// and it tells the step ListenerTLS whether a Gateway can reach a local API that
+	// refuses clear text.
+	backendTLSPolicyAvailable bool
+
+	// apiReader is the management cluster's direct, uncached reader, set during
+	// SetupWithManager from mgr.GetAPIReader(). The step ListenerTLS reads the CA a
+	// Gateway trusts through it. Nil in unit tests that construct the reconciler
+	// without a manager; those read through the children client.
+	apiReader client.Reader
 
 	// healthProbeCache memoizes the last successful Neutron API probe per CR
 	// (shared TTL probe cache) so a steady-state reconcile does not fire a
@@ -318,6 +332,7 @@ var NeutronRemoteChildKinds = []schema.GroupVersionKind{
 	deployment.VPAGVK,
 	networkingv1.SchemeGroupVersion.WithKind("NetworkPolicy"),
 	httpRouteGVK,
+	gateway.BackendTLSPolicyGVK,
 	database.CertificateGVK,
 	mariadbv1alpha1.GroupVersion.WithKind("Database"),
 	mariadbv1alpha1.GroupVersion.WithKind("User"),
@@ -326,7 +341,7 @@ var NeutronRemoteChildKinds = []schema.GroupVersionKind{
 
 // +kubebuilder:rbac:groups=neutron.openstack.c5c3.io,resources=neutrons,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=neutron.openstack.c5c3.io,resources=neutrons/status,verbs=get;update
-// Unexercised by the e2e suites; used by operators/neutron/internal/controller/reconcile_deployment.go:157 (reconcileDeployment) to update neutrons/finalizers.
+// Unexercised by the e2e suites; used by operators/neutron/internal/controller/reconcile_deployment.go:161 (reconcileDeployment) to update neutrons/finalizers.
 // +kubebuilder:rbac:groups=neutron.openstack.c5c3.io,resources=neutrons/finalizers,verbs=update
 // Unexercised by the e2e suites; used by internal/common/lifecycle/lifecycle.go:125 (Reconcile) to update neutronmetadataagents.
 // +kubebuilder:rbac:groups=neutron.openstack.c5c3.io,resources=neutronmetadataagents,verbs=get;list;watch;update
@@ -338,7 +353,7 @@ var NeutronRemoteChildKinds = []schema.GroupVersionKind{
 // section needs; the agent chassis step reads the OVNChassis a
 // NeutronMetadataAgent runs beside. Neither is written.
 // +kubebuilder:rbac:groups=ovn.openstack.c5c3.io,resources=ovncentrals;ovnchassis,verbs=get;list;watch
-// Unexercised by the e2e suites; used by operators/neutron/internal/controller/reconcile_deployment.go:168 (reconcileDeployment) to delete services.
+// Unexercised by the e2e suites; used by operators/neutron/internal/controller/reconcile_deployment.go:174 (reconcileDeployment) to delete services.
 // +kubebuilder:rbac:groups=core,resources=services,verbs=get;list;watch;create;patch;delete
 // Unexercised by the e2e suites; used by operators/neutron/internal/controller/reconcile_config.go:212 (pruneConfigHistory) to delete configmaps.
 // +kubebuilder:rbac:groups=core,resources=configmaps,verbs=get;list;watch;create;delete
@@ -349,7 +364,7 @@ var NeutronRemoteChildKinds = []schema.GroupVersionKind{
 // deployments carry the Neutron API server, daemonsets the per-node metadata
 // agent.
 // Unexercised by the e2e suites; used by operators/neutron/internal/controller/reconcile_daemonset.go:155 (reconcileDaemonSet) to delete daemonsets.
-// Unexercised by the e2e suites; used by operators/neutron/internal/controller/reconcile_deployment.go:157 (reconcileDeployment) to delete deployments.
+// Unexercised by the e2e suites; used by operators/neutron/internal/controller/reconcile_deployment.go:161 (reconcileDeployment) to delete deployments.
 // +kubebuilder:rbac:groups=apps,resources=deployments;daemonsets,verbs=get;list;watch;create;patch;delete
 // jobs covers the db-sync Job that runs neutron-db-manage upgrade head;
 // cronjobs covers the recurring ovn-db-sync run.
@@ -364,8 +379,8 @@ var NeutronRemoteChildKinds = []schema.GroupVersionKind{
 // names (an uncached Get) and to re-render neutron.conf when the list changes.
 // +kubebuilder:rbac:groups=memcached.c5c3.io,resources=memcacheds,verbs=get;list;watch
 // Required so the operator can issue the client Certificate Neutron presents to a
-// MariaDB that names a client issuer, and delete it when the connection no
-// longer needs it.
+// MariaDB that names a client issuer and the certificate of spec.tls, and delete
+// each when nothing needs it any more.
 // Unexercised by the e2e suites; used by operators/neutron/internal/controller/reconcile_databasetls.go:28 (reconcileDatabaseTLS) to update and delete certificates.
 // +kubebuilder:rbac:groups=cert-manager.io,resources=certificates,verbs=get;list;watch;create;update;delete
 // In managed messaging mode the transport URL is derived from the named
@@ -383,7 +398,7 @@ var NeutronRemoteChildKinds = []schema.GroupVersionKind{
 // the shared cluster-scoped ClusterSecretStore (default) or a namespaced
 // SecretStore, so both kinds must be watchable.
 // +kubebuilder:rbac:groups=external-secrets.io,resources=clustersecretstores;secretstores,verbs=get;list;watch
-// Unexercised by the e2e suites; used by operators/neutron/internal/controller/reconcile_deployment.go:173 (reconcileDeployment) to delete poddisruptionbudgets.
+// Unexercised by the e2e suites; used by operators/neutron/internal/controller/reconcile_deployment.go:179 (reconcileDeployment) to delete poddisruptionbudgets.
 // +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;patch;delete
 // Unexercised by the e2e suites; used by operators/neutron/internal/controller/reconcile_hpa.go:30 (reconcileHPA) to create and patch horizontalpodautoscalers.
 // +kubebuilder:rbac:groups=autoscaling,resources=horizontalpodautoscalers,verbs=get;list;watch;create;patch;delete
@@ -397,6 +412,12 @@ var NeutronRemoteChildKinds = []schema.GroupVersionKind{
 // Required so the operator can observe the Accepted condition set by the
 // upstream Gateway controller and reflect it in HTTPRouteReady.
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=httproutes/status,verbs=get
+// Required so a Gateway verifies the API when it refuses clear text.
+// Unexercised by the e2e suites of this operator; used by internal/common/gateway/backendtls.go:98 (EnsureBackendTLSPolicies) to create, patch and delete backendtlspolicies.
+// +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=backendtlspolicies,verbs=get;list;watch;create;patch;delete
+// Required so the operator can observe the Accepted and ResolvedRefs conditions
+// the Gateway controller sets, before the API refuses clear text.
+// +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=backendtlspolicies/status,verbs=get
 // Required for the webhook to validate that spec.priorityClassName references
 // an existing PriorityClass at admission time.
 // Unexercised by the e2e suites; used by internal/common/validation/validation.go:312 (PriorityClassExists) to get priorityclasses.
@@ -451,8 +472,9 @@ func (r *NeutronReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 func (r *NeutronReconciler) reconcileService(ctx context.Context, children client.Client, neutron *neutronv1alpha1.Neutron) (ctrl.Result, error) {
 	var configMapName string
 	var messagingPoll ctrl.Result
+	var listener listenertls.Result
 	result, err := commonreconcile.RunPipeline(ctx, instrumenter.Instrument,
-		r.pipelineSteps(children, neutron, &configMapName, &messagingPoll))
+		r.pipelineSteps(children, neutron, &configMapName, &messagingPoll, &listener))
 	if err == nil && result.IsZero() {
 		if err = r.pruneConfigHistory(ctx, children, neutron, configMapName); err != nil {
 			markConfigFailed(neutron, err)
@@ -460,7 +482,7 @@ func (r *NeutronReconciler) reconcileService(ctx context.Context, children clien
 	}
 	result = healthcheck.ScheduleReprobe(result, err, &r.healthProbeCache,
 		client.ObjectKeyFromObject(neutron))
-	return commonreconcile.ShortestRequeue(result, messagingPoll), err
+	return commonreconcile.ShortestRequeue(result, messagingPoll, listener.Recheck), err
 }
 
 // pipelineSteps returns the ordered sub-reconciler pipeline for one Neutron.
@@ -469,12 +491,13 @@ func (r *NeutronReconciler) reconcileService(ctx context.Context, children clien
 // write. renderedConfig receives the name of the config ConfigMap the Config
 // step rendered, which reconcileService prunes the history against. messagingPoll
 // receives the recheck of a managed bus, which the step that resolves the bus cannot
-// return, because a non-zero result stops the pipeline.
+// return, because a non-zero result stops the pipeline. listener receives the
+// decision of the listener step.
 //
 // It is a method rather than a literal inside Reconcile so the drift guard can
 // enumerate the step names without running a reconcile.
 func (r *NeutronReconciler) pipelineSteps(children client.Client, neutron *neutronv1alpha1.Neutron,
-	renderedConfig *string, messagingPoll *ctrl.Result,
+	renderedConfig *string, messagingPoll *ctrl.Result, listener *listenertls.Result,
 ) []commonreconcile.Step {
 	// The values one sub-reconciler hands to a later one within a single
 	// reconcile pass, captured by the step closures. values carries the digests of
@@ -501,6 +524,13 @@ func (r *NeutronReconciler) pipelineSteps(children client.Client, neutron *neutr
 		{Name: "Secrets", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
 			res, values, err = r.reconcileSecrets(ctx, children, neutron)
 			return res, err
+		}},
+		// reconcileListenerTLS decides which protocols the API serves. The steps
+		// behind it render that decision into the pods and the URLs. A wait for the
+		// Gateway or a rollout does not stop the pipeline.
+		{Name: "ListenerTLS", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
+			*listener, err = r.reconcileListenerTLS(ctx, children, neutron)
+			return listener.Stop, err
 		}},
 		// reconcileDatabaseTLS resolves how Neutron connects to its database into
 		// status.databaseTLS and issues the client certificate. It runs after
@@ -581,7 +611,8 @@ func (r *NeutronReconciler) pipelineSteps(children client.Client, neutron *neutr
 		// the schema they query exists.
 		{Name: "Deployment", Fn: func(ctx context.Context) (ctrl.Result, error) {
 			return r.reconcileDeployment(ctx, children, neutron, configMapName,
-				dsnDigest, values.authTokenDigest, transportDigest, ovnClientDigest, values.novaNotifierDigest, values.trustBundle)
+				dsnDigest, values.authTokenDigest, transportDigest, ovnClientDigest, values.novaNotifierDigest, values.trustBundle,
+				listener.Listeners[0])
 		}},
 		// reconcileWorkers projects the two Deployments running the neutron
 		// processes that serve no HTTP. They read the same database, broker and OVN
@@ -611,7 +642,7 @@ func (r *NeutronReconciler) pipelineSteps(children client.Client, neutron *neutr
 		// its members, so this step carries no sub_reconciler name. It returns the
 		// shorter of its own requeue and the poll of BGPCleanup.
 		{Fn: func(ctx context.Context) (ctrl.Result, error) {
-			result, err := r.reconcileParallelGroup(ctx, neutron, r.parallelSteps(children))
+			result, err := r.reconcileParallelGroup(ctx, neutron, r.parallelSteps(children, listener))
 			return commonreconcile.ShortestRequeue(result, bgpCleanupPoll), err
 		}},
 	}
@@ -619,12 +650,13 @@ func (r *NeutronReconciler) pipelineSteps(children client.Client, neutron *neutr
 
 // parallelSteps returns the members of the post-deployment parallel group. Each
 // member sets exactly one condition type and receives its own copy of the CR, so
-// none of them reads a value another one produces.
+// none of them reads a value another one produces. listener is the decision of
+// the listener step of the same pass.
 //
 // It is a method rather than a literal inside pipelineSteps so the drift guard
 // can enumerate the member names and their condition types without running a
 // reconcile.
-func (r *NeutronReconciler) parallelSteps(children client.Client) []commonreconcile.ParallelStep[*neutronv1alpha1.Neutron] {
+func (r *NeutronReconciler) parallelSteps(children client.Client, listener *listenertls.Result) []commonreconcile.ParallelStep[*neutronv1alpha1.Neutron] {
 	return []commonreconcile.ParallelStep[*neutronv1alpha1.Neutron]{
 		{
 			Name:          "HTTPRoute",
@@ -637,7 +669,7 @@ func (r *NeutronReconciler) parallelSteps(children client.Client) []commonreconc
 			Name:          "HealthCheck",
 			ConditionType: conditionTypeNeutronAPIReady,
 			Fn: func(ctx context.Context, n *neutronv1alpha1.Neutron) (ctrl.Result, error) {
-				return r.reconcileHealthCheck(ctx, n)
+				return r.reconcileHealthCheck(ctx, n, listener.Listeners[0])
 			},
 		},
 		{
@@ -712,6 +744,7 @@ func (r *NeutronReconciler) SetupWithManager(mgr mcmanager.Manager) error {
 // copy of it that drifts the moment a leg is added here.
 func (r *NeutronReconciler) setupWithOptions(mgr mcmanager.Manager, opts crcontroller.TypedOptions[mcreconcile.Request]) error {
 	local := mgr.GetLocalManager()
+	r.apiReader = local.GetAPIReader()
 
 	// Detect whether the Gateway API CRD is installed. spec.gateway is optional,
 	// so the operator must run on clusters without Gateway API. Adding
@@ -727,6 +760,11 @@ func (r *NeutronReconciler) setupWithOptions(mgr mcmanager.Manager, opts crcontr
 		setupLog.Info("Gateway API detected; enabling HTTPRoute watch and reconciliation")
 	} else {
 		setupLog.Info("Gateway API not installed; HTTPRoute watch disabled, spec.gateway will be rejected via HTTPRouteReady condition")
+	}
+
+	r.backendTLSPolicyAvailable, err = gateway.ProbeBackendTLSPolicy(local.GetRESTMapper(), setupLog)
+	if err != nil {
+		return err
 	}
 
 	r.vpaAvailable, err = vpawatch.ProbeLocal(local.GetRESTMapper(), setupLog)
@@ -748,8 +786,8 @@ func (r *NeutronReconciler) setupWithOptions(mgr mcmanager.Manager, opts crcontr
 	}
 
 	// Detect cert-manager: the operator issues a certificate only for a MariaDB
-	// that names a client issuer, so it must run on clusters without it, where an
-	// unconditional watch would fail the controller at Start.
+	// that names a client issuer and for spec.tls, so it must run on clusters
+	// without it, where an unconditional watch would fail the controller at Start.
 	r.certManagerAvailable, err = gateway.IsGVKAvailable(local.GetRESTMapper(), database.CertificateGVK)
 	if err != nil {
 		return err
@@ -757,7 +795,7 @@ func (r *NeutronReconciler) setupWithOptions(mgr mcmanager.Manager, opts crcontr
 	if r.certManagerAvailable {
 		setupLog.Info("cert-manager detected; enabling the Certificate watch")
 	} else {
-		setupLog.Info("cert-manager not installed; Certificate watch disabled, no database client certificate can be issued")
+		setupLog.Info("cert-manager not installed; Certificate watch disabled, no database client certificate and no listener certificate can be issued")
 	}
 
 	// Register the Neutron field indexers before Watches so secretToNeutronMapper
@@ -807,6 +845,10 @@ func (r *NeutronReconciler) setupWithOptions(mgr mcmanager.Manager, opts crcontr
 
 	if r.gatewayAPIAvailable {
 		b = b.Owns(&gatewayv1.HTTPRoute{}, engageLocal, engageNoProviders)
+	}
+
+	if r.backendTLSPolicyAvailable {
+		b = b.Owns(&gatewayv1.BackendTLSPolicy{}, engageLocal, engageNoProviders)
 	}
 
 	if r.certManagerAvailable {

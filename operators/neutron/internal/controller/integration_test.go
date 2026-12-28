@@ -809,3 +809,32 @@ func TestIntegration_DatabaseTLS_FollowsTheMariaDB(t *testing.T) {
 
 	commontestutil.ExpectDatabaseTLSFollowsMariaDB(t, ctx, c, integrationNeutronCR("neutron", ns, "central", ns, nil), integrationMariaDBName)
 }
+
+func TestIntegration_ListenerTLS_WalksToHTTPSAndBack(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+
+	c, ctx, _ := setupEnvTestWithController(t)
+	ns := createTestNamespace(t, ctx, c)
+	createNeutronPrerequisites(t, ctx, c, ns)
+	publishCentral(t, ctx, c, c, integrationCentralName, ns, nil)
+	g.Expect(c.Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "external-bus", Namespace: ns},
+		Data:       map[string][]byte{commonv1.DefaultTransportURLSecretKey: []byte("rabbit://neutron:pw@bus.example.com:5672/")},
+	})).To(Succeed(), "create the transport-URL Secret")
+	neutron := integrationNeutronCR("neutron", ns, integrationCentralName, ns, nil)
+	neutron.Spec.Database.ClusterRef = nil
+	neutron.Spec.Database.Host = "db.example.com"
+	neutron.Spec.Messaging = commonv1.MessagingSpec{SecretRef: &commonv1.SecretRefSpec{Name: "external-bus"}}
+	neutron.Spec.Gateway = &commonv1.GatewaySpec{
+		ParentRef: commonv1.GatewayParentRefSpec{Name: commontestutil.ListenerTLSGateway}, Hostname: "neutron.example.com",
+	}
+	g.Expect(c.Create(ctx, neutron)).To(Succeed(), "create Neutron CR")
+
+	commontestutil.ListenerTLSWalk{
+		Client: c, CR: neutron,
+		Listeners: []commontestutil.WalkedListener{
+			{Name: "neutron", Container: "neutron-api", Bind: ":9696", Route: "neutron"},
+		},
+	}.Run(t, ctx)
+}

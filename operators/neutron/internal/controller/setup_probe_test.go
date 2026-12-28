@@ -12,6 +12,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/gateway"
 	mctestutil "github.com/c5c3/cobaltcore/internal/common/testutil/multicluster"
 )
 
@@ -28,7 +29,7 @@ func TestSetupWithManager_FailsWhenAProbeGetsNoAnswer(t *testing.T) {
 		{
 			name:   "Neutron",
 			setup:  func(mgr mcmanager.Manager) error { return (&NeutronReconciler{}).SetupWithManager(mgr) },
-			probed: []schema.GroupVersionKind{httpRouteGVK, deployment.VPAGVK, database.CertificateGVK},
+			probed: []schema.GroupVersionKind{httpRouteGVK, gateway.BackendTLSPolicyGVK, deployment.VPAGVK, database.CertificateGVK},
 		},
 		{
 			name:   "NeutronMetadataAgent",

@@ -15,6 +15,10 @@ dependencies:
 annotations:
   artifacthub.io/prerelease: "true"
   artifacthub.io/changes: |
+    - kind: added
+      description: "spec.tls makes the Neutron API serve HTTPS with a certificate of the cert-manager issuer it names. clearText: Refuse, the default, writes a BackendTLSPolicy for the Gateway of the resource, and clearText: Accept keeps HTTP on the same port. A resource without the block is served over HTTP as before. The ClusterRole grants backendtlspolicies"
+    - kind: changed
+      description: "spec.novaMetadata.protocol of a NeutronMetadataAgent created without one defaults to https. A stored agent keeps http. Set protocol: http for a new agent whose Nova serves its metadata API without TLS"
     - kind: changed
       description: "spec.messaging.clusterRef without a tls block takes TLS from the RabbitmqCluster and no longer connects in clear text. A RabbitmqCluster without spec.tls.secretName stops the resource with reason MessagingServesNoTLS until it serves TLS or spec.messaging.tls.mode is disabled. extraConfig refuses ssl, ssl_ca_file and ssl_enforce_hostname_verification of [oslo_messaging_rabbit] in a new value and no longer renders a stored one. With a tls block, a transport URL that sets one of these options in its query is refused with reason TransportURLRejected. Read docs/guides/day-2-operations.md first"
     - kind: added

@@ -297,7 +297,7 @@ func TestBuildNeutronNetworkPolicy_PodSelectorCoversEveryComponent(t *testing.T)
 	g.Expect(podSelector.MatchLabels).NotTo(HaveKey(naming.LabelKeyComponent))
 	selector := labels.SelectorFromSet(podSelector.MatchLabels)
 	covered := map[string]map[string]string{
-		"API": buildNeutronDeployment(neutron, deploymentConfigMapName, "", "", "", "", "", nil).Spec.Template.Labels,
+		"API": buildNeutronDeployment(neutron, deploymentConfigMapName, "", "", "", "", "", nil, nil).Spec.Template.Labels,
 		"periodic workers": buildWorkerDeployment(neutron, componentPeriodicWorkers, nil,
 			deploymentConfigMapName, "", "", "", "", "", nil).Spec.Template.Labels,
 		"OVN maintenance worker": buildWorkerDeployment(neutron, componentOVNMaintenanceWorker, nil,

@@ -192,10 +192,10 @@ func TestReconcileAgentConfig_NovaMetadataKeysFollowTheSpec(t *testing.T) {
 	// and only change the config's content. Its defaulting webhook reaches a
 	// stored agent at the first write of any kind after the upgrade, and a
 	// rendered key would roll the DaemonSet on every compute node right then.
-	t.Run("the default protocol keeps the key out", func(t *testing.T) {
+	t.Run("http keeps the key out", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 		cr := withNovaMetadata("shared_secret")
-		cr.Spec.NovaMetadata.Protocol = neutronv1alpha1.DefaultNovaMetadataProtocol
+		cr.Spec.NovaMetadata.Protocol = "http"
 		r, name := renderAgentConfig(t, cr)
 
 		conf := renderedAgentConfigMap(t, r, name).Data[metadataAgentConfigFile]
