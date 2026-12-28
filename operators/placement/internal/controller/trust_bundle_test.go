@@ -18,6 +18,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
@@ -52,9 +53,9 @@ func trustBundlePrerequisites() []client.Object {
 // runTrustBundleSteps runs the steps that carry the bundle to the Deployment.
 func runTrustBundleSteps(t *testing.T, r *PlacementReconciler, placement *placementv1alpha1.Placement) {
 	t.Helper()
-	configMapName := testConfigMapName
-	for _, step := range r.pipelineSteps(r.Client, placement, &configMapName) {
-		if slices.Contains([]string{"Secrets", "Deployment"}, step.Name) {
+	out := &pipelineOutputs{configMapName: testConfigMapName}
+	for _, step := range r.pipelineSteps(r.Client, placement, out) {
+		if slices.Contains([]string{"Secrets", "ListenerTLS", "Deployment"}, step.Name) {
 			if _, err := step.Fn(t.Context()); err != nil {
 				t.Fatalf("running step %s: %v", step.Name, err)
 			}
@@ -66,7 +67,7 @@ func runTrustBundleSteps(t *testing.T, r *PlacementReconciler, placement *placem
 // renders for placement.
 func placementPodTemplates(placement *placementv1alpha1.Placement, trust *commontls.TrustBundle) map[string]testutil.PodTemplate {
 	return map[string]testutil.PodTemplate{
-		"api":     {PodTemplateSpec: buildPlacementDeployment(placement, testConfigMapName, "dsn", "authtoken", trust).Spec.Template, Rolls: true},
+		"api":     {PodTemplateSpec: buildPlacementDeployment(placement, testConfigMapName, "dsn", "authtoken", trust, nil).Spec.Template, Rolls: true},
 		"db-sync": {PodTemplateSpec: database.SyncJob(placementJobSetParams(placement, testConfigMapName)).Spec.Template},
 	}
 }
@@ -229,7 +230,7 @@ func TestReconcileHealthCheck_WaitsForTheTrustBundle(t *testing.T) {
 	placement.Status.Endpoint = internalEndpoint
 	r := newPlacementTestReconciler(placement)
 
-	res, err := r.reconcileHealthCheck(t.Context(), placement)
+	res, err := r.reconcileHealthCheck(t.Context(), placement, listenertls.Rendering{})
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
@@ -242,7 +243,7 @@ func TestReconcileHealthCheck_WaitsForTheTrustBundle(t *testing.T) {
 	placement.Status.Endpoint = ""
 	_, bundle := testutil.TLSServer(t)
 	g.Expect(r.Create(t.Context(), trustBundleSecret(map[string][]byte{"ca.crt": bundle}))).To(Succeed())
-	_, err = r.reconcileHealthCheck(t.Context(), placement)
+	_, err = r.reconcileHealthCheck(t.Context(), placement, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	cond = conditions.GetCondition(placement.Status.Conditions, cond.Type)
 	g.Expect(cond.Reason).To(Equal(conditionReasonEndpointNotReady))

@@ -38,6 +38,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/gateway"
 	"github.com/c5c3/cobaltcore/internal/common/healthcheck"
 	"github.com/c5c3/cobaltcore/internal/common/lifecycle"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
@@ -243,10 +244,17 @@ type PlacementReconciler struct {
 
 	// certManagerAvailable is set during SetupWithManager from the management
 	// cluster's RESTMapper and reports whether it serves the cert-manager
-	// Certificate kind. It gates the local Certificate watch, and it tells
-	// reconcileDatabaseTLS whether a client certificate can exist there. Only a
-	// MariaDB that names a client issuer needs one.
+	// Certificate kind. It gates the local Certificate watch, and it tells the
+	// steps DatabaseTLS and ListenerTLS whether a certificate can exist there. Only
+	// a MariaDB that names a client issuer and spec.tls need one.
 	certManagerAvailable bool
+
+	// backendTLSPolicyAvailable is set during SetupWithManager from the management
+	// cluster's RESTMapper and reports whether it serves the
+	// gateway.networking.k8s.io/v1 BackendTLSPolicy kind. It gates the local watch,
+	// and it tells the step ListenerTLS whether a Gateway can reach a local API that
+	// refuses clear text.
+	backendTLSPolicyAvailable bool
 
 	// healthProbeCache memoizes the last successful Placement API probe per CR
 	// (shared TTL probe cache) so a steady-state reconcile does not fire a
@@ -277,6 +285,7 @@ var PlacementRemoteChildKinds = []schema.GroupVersionKind{
 	deployment.VPAGVK,
 	networkingv1.SchemeGroupVersion.WithKind("NetworkPolicy"),
 	httpRouteGVK,
+	gateway.BackendTLSPolicyGVK,
 	database.CertificateGVK,
 	mariadbv1alpha1.GroupVersion.WithKind("Database"),
 	mariadbv1alpha1.GroupVersion.WithKind("User"),
@@ -289,7 +298,7 @@ var PlacementRemoteChildKinds = []schema.GroupVersionKind{
 // +kubebuilder:rbac:groups=placement.openstack.c5c3.io,resources=placements/finalizers,verbs=update
 // Unexercised by the e2e suites; used by internal/common/deployment/deployment.go:54 (EnsureDeployment) to delete deployments.
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;patch;delete
-// Unexercised by the e2e suites; used by operators/placement/internal/controller/reconcile_deployment.go:176 (reconcileDeployment) to delete services.
+// Unexercised by the e2e suites; used by operators/placement/internal/controller/reconcile_deployment.go:184 (reconcileDeployment) to delete services.
 // +kubebuilder:rbac:groups=core,resources=services,verbs=get;list;watch;create;patch;delete
 // Unexercised by the e2e suites; used by internal/common/config/config.go:553 (pruneImmutableObjects) to delete configmaps.
 // +kubebuilder:rbac:groups=core,resources=configmaps,verbs=get;list;watch;create;delete
@@ -306,8 +315,8 @@ var PlacementRemoteChildKinds = []schema.GroupVersionKind{
 // names (an uncached Get) and to re-render placement.conf when the list changes.
 // +kubebuilder:rbac:groups=memcached.c5c3.io,resources=memcacheds,verbs=get;list;watch
 // Required so the operator can issue the client Certificate Placement presents to a
-// MariaDB that names a client issuer, and delete it when the connection no
-// longer needs it.
+// MariaDB that names a client issuer and the certificate of spec.tls, and delete
+// each when nothing needs it any more.
 // Unexercised by the e2e suites; used by operators/placement/internal/controller/reconcile_databasetls.go:28 (reconcileDatabaseTLS) to update and delete certificates.
 // +kubebuilder:rbac:groups=cert-manager.io,resources=certificates,verbs=get;list;watch;create;update;delete
 // The database and service-user credentials Secrets are ESO-managed; the
@@ -321,7 +330,7 @@ var PlacementRemoteChildKinds = []schema.GroupVersionKind{
 // (default) or a namespaced SecretStore via spec.secretStoreRef, so both kinds
 // must be watchable.
 // +kubebuilder:rbac:groups=external-secrets.io,resources=clustersecretstores;secretstores,verbs=get;list;watch
-// Unexercised by the e2e suites; used by operators/placement/internal/controller/reconcile_deployment.go:181 (reconcileDeployment) to delete poddisruptionbudgets.
+// Unexercised by the e2e suites; used by operators/placement/internal/controller/reconcile_deployment.go:189 (reconcileDeployment) to delete poddisruptionbudgets.
 // +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;patch;delete
 // Unexercised by the e2e suites; used by internal/common/deployment/deployment.go:174 (EnsureHPA) to create and patch horizontalpodautoscalers.
 // +kubebuilder:rbac:groups=autoscaling,resources=horizontalpodautoscalers,verbs=get;list;watch;create;patch;delete
@@ -335,6 +344,12 @@ var PlacementRemoteChildKinds = []schema.GroupVersionKind{
 // Required so the operator can observe the Accepted condition set by the
 // upstream Gateway controller and reflect it in HTTPRouteReady.
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=httproutes/status,verbs=get
+// Required so a Gateway verifies the API when it refuses clear text.
+// Unexercised by the e2e suites of this operator; used by internal/common/gateway/backendtls.go:98 (EnsureBackendTLSPolicies) to create, patch and delete backendtlspolicies.
+// +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=backendtlspolicies,verbs=get;list;watch;create;patch;delete
+// Required so the operator can observe the Accepted and ResolvedRefs conditions
+// the Gateway controller sets, before the API refuses clear text.
+// +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=backendtlspolicies/status,verbs=get
 // Required for the webhook to validate that spec.priorityClassName references
 // an existing PriorityClass at admission time.
 // Unexercised by the e2e suites; used by internal/common/validation/validation.go:312 (PriorityClassExists) to get priorityclasses.
@@ -370,21 +385,28 @@ func (r *PlacementReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	return driver.Reconcile(ctx, req, &placementv1alpha1.Placement{})
 }
 
+// pipelineOutputs carries the values reconcileService reads back once the pipeline ran:
+// the name of the rendered config ConfigMap, and what the step ListenerTLS decided.
+type pipelineOutputs struct {
+	configMapName string
+	listener      listenertls.Result
+}
+
 // reconcileService runs the sub-reconciler pipeline for a live, unsuspended
 // Placement whose finalizers are in place. The config history is pruned only
 // once the whole pipeline converged, so every revision the Deployment and the
 // db-sync Job may still mount survives an unfinished rollout.
 func (r *PlacementReconciler) reconcileService(ctx context.Context, children client.Client, placement *placementv1alpha1.Placement) (ctrl.Result, error) {
-	var configMapName string
-	result, err := commonreconcile.RunPipeline(ctx, instrumenter.Instrument, r.pipelineSteps(children, placement, &configMapName))
+	var out pipelineOutputs
+	result, err := commonreconcile.RunPipeline(ctx, instrumenter.Instrument, r.pipelineSteps(children, placement, &out))
 	if err == nil && result.IsZero() {
-		if err = r.pruneConfigHistory(ctx, children, placement, configMapName); err != nil {
+		if err = r.pruneConfigHistory(ctx, children, placement, out.configMapName); err != nil {
 			markConfigFailed(placement, err)
 		}
 	}
 	result = healthcheck.ScheduleReprobe(result, err, &r.healthProbeCache,
 		client.ObjectKeyFromObject(placement))
-	return result, err
+	return commonreconcile.ShortestRequeue(result, out.listener.Recheck), err
 }
 
 // pipelineSteps returns the ordered sub-reconciler pipeline for one Placement.
@@ -392,14 +414,15 @@ func (r *PlacementReconciler) reconcileService(ctx context.Context, children cli
 // an error short-circuits the chain and funnels through the lifecycle's status
 // write.
 //
-// configMapName receives the name of the rendered config ConfigMap produced by
-// reconcileConfig; the database step mounts it in the migration Job, the
-// deployment step mounts it in the API pods, and reconcileService keeps it when
-// it prunes the config history.
+// out receives the values reconcileService reads back after the pipeline.
+// out.configMapName names the rendered config ConfigMap: the database step mounts it
+// in the migration Job, the deployment step mounts it in the API pods, and
+// reconcileService keeps it when it prunes the config history. The recheck in
+// out.listener is no result of the step, because a non-zero result stops the pipeline.
 //
 // It is a method rather than a literal inside Reconcile so the drift guard can
 // enumerate the step names without running a reconcile.
-func (r *PlacementReconciler) pipelineSteps(children client.Client, placement *placementv1alpha1.Placement, configMapName *string) []commonreconcile.Step {
+func (r *PlacementReconciler) pipelineSteps(children client.Client, placement *placementv1alpha1.Placement, out *pipelineOutputs) []commonreconcile.Step {
 	// The values one sub-reconciler hands to a later one within a single
 	// reconcile pass, captured by the step closures. authtokenDigest and
 	// dsnDigest are the content digests of the service-user password and the
@@ -419,6 +442,13 @@ func (r *PlacementReconciler) pipelineSteps(children client.Client, placement *p
 		{Name: "Secrets", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
 			res, authtokenDigest, trust, err = r.reconcileSecrets(ctx, children, placement)
 			return res, err
+		}},
+		// reconcileListenerTLS decides which protocols the API serves. The Deployment
+		// step and every URL behind it follow that decision. A wait for the Gateway or
+		// a rollout does not stop the pipeline.
+		{Name: "ListenerTLS", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
+			out.listener, err = r.reconcileListenerTLS(ctx, children, placement)
+			return out.listener.Stop, err
 		}},
 		// reconcileDatabaseTLS resolves how Placement connects to its database into
 		// status.databaseTLS and issues the client certificate. It runs after
@@ -440,20 +470,20 @@ func (r *PlacementReconciler) pipelineSteps(children client.Client, placement *p
 		// self-marks SecretsReady=False on failure via markConfigFailed, so the
 		// wrapper only threads the result.
 		{Name: "Config", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
-			res, *configMapName, err = r.reconcileConfig(ctx, children, placement)
+			res, out.configMapName, err = r.reconcileConfig(ctx, children, placement)
 			return res, err
 		}},
 		// reconcileDatabase provisions the schema, gates the requested OpenStack
 		// release against the installed one, and runs the db-sync Job against the
 		// rendered config.
 		{Name: "Database", Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcileDatabase(ctx, children, placement, *configMapName)
+			return r.reconcileDatabase(ctx, children, placement, out.configMapName)
 		}},
 		// reconcileDeployment projects the API Deployment, its Service, and the
 		// PodDisruptionBudget. It runs after Database so the pods only start once
 		// the schema they query exists.
 		{Name: "Deployment", Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcileDeployment(ctx, children, placement, *configMapName, dsnDigest, authtokenDigest, trust)
+			return r.reconcileDeployment(ctx, children, placement, out.configMapName, dsnDigest, authtokenDigest, trust, out.listener.Listeners[0])
 		}},
 		// Once the Deployment/Service outputs are in place, HTTPRoute,
 		// HealthCheck, HPA, and VPA have no inter-dependency and run
@@ -461,15 +491,16 @@ func (r *PlacementReconciler) pipelineSteps(children client.Client, placement *p
 		// self-instruments its members, so this step carries no sub_reconciler
 		// name.
 		{Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcileParallelGroup(ctx, placement, r.parallelSteps(children))
+			return r.reconcileParallelGroup(ctx, placement, r.parallelSteps(children, out))
 		}},
 	}
 }
 
 // parallelSteps returns the members of the post-deployment parallel group. Each
 // member sets exactly one condition type and receives its own copy of the CR, so
-// none of them reads a value another one produces.
-func (r *PlacementReconciler) parallelSteps(children client.Client) []commonreconcile.ParallelStep[*placementv1alpha1.Placement] {
+// none of them reads a value another one produces. out holds what the steps before the
+// group produced.
+func (r *PlacementReconciler) parallelSteps(children client.Client, out *pipelineOutputs) []commonreconcile.ParallelStep[*placementv1alpha1.Placement] {
 	return []commonreconcile.ParallelStep[*placementv1alpha1.Placement]{
 		{
 			Name:          "HTTPRoute",
@@ -482,7 +513,7 @@ func (r *PlacementReconciler) parallelSteps(children client.Client) []commonreco
 			Name:          "HealthCheck",
 			ConditionType: conditionTypePlacementAPIReady,
 			Fn: func(ctx context.Context, p *placementv1alpha1.Placement) (ctrl.Result, error) {
-				return r.reconcileHealthCheck(ctx, p)
+				return r.reconcileHealthCheck(ctx, p, out.listener.Listeners[0])
 			},
 		},
 		{
@@ -565,6 +596,11 @@ func (r *PlacementReconciler) SetupWithManager(mgr mcmanager.Manager) error {
 		setupLog.Info("Gateway API not installed; HTTPRoute watch disabled, spec.gateway will be rejected via HTTPRouteReady condition")
 	}
 
+	r.backendTLSPolicyAvailable, err = gateway.ProbeBackendTLSPolicy(local.GetRESTMapper(), setupLog)
+	if err != nil {
+		return err
+	}
+
 	r.vpaAvailable, err = vpawatch.ProbeLocal(local.GetRESTMapper(), setupLog)
 	if err != nil {
 		return err
@@ -584,8 +620,8 @@ func (r *PlacementReconciler) SetupWithManager(mgr mcmanager.Manager) error {
 	}
 
 	// Detect cert-manager: the operator issues a certificate only for a MariaDB
-	// that names a client issuer, so it must run on clusters without it, where an
-	// unconditional watch would fail the controller at Start.
+	// that names a client issuer and for spec.tls, so it must run on clusters
+	// without it, where an unconditional watch would fail the controller at Start.
 	r.certManagerAvailable, err = gateway.IsGVKAvailable(local.GetRESTMapper(), database.CertificateGVK)
 	if err != nil {
 		return err
@@ -593,7 +629,7 @@ func (r *PlacementReconciler) SetupWithManager(mgr mcmanager.Manager) error {
 	if r.certManagerAvailable {
 		setupLog.Info("cert-manager detected; enabling the Certificate watch")
 	} else {
-		setupLog.Info("cert-manager not installed; Certificate watch disabled, no database client certificate can be issued")
+		setupLog.Info("cert-manager not installed; Certificate watch disabled, no database client certificate and no listener certificate can be issued")
 	}
 
 	// Register the Placement field indexer before Watches so
@@ -645,6 +681,10 @@ func (r *PlacementReconciler) SetupWithManager(mgr mcmanager.Manager) error {
 
 	if r.gatewayAPIAvailable {
 		b = b.Owns(&gatewayv1.HTTPRoute{}, engageLocal, engageNoProviders)
+	}
+
+	if r.backendTLSPolicyAvailable {
+		b = b.Owns(&gatewayv1.BackendTLSPolicy{}, engageLocal, engageNoProviders)
 	}
 
 	if r.certManagerAvailable {

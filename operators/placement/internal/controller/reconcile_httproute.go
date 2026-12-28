@@ -32,13 +32,13 @@ const requeueHTTPRouteAccepted = commonreconcile.RequeueDeploymentPolling
 
 // placementStatusEndpoint returns the externally reachable Placement API URL.
 // When spec.gateway is set, https://{hostname}/ (implicit port 443, the Gateway
-// listener terminates TLS). Otherwise the cluster-local Service DNS URL so CRs
-// without external exposure still report a usable address.
-func placementStatusEndpoint(placement *placementv1alpha1.Placement) string {
+// listener terminates TLS). Otherwise the cluster-local Service DNS URL with scheme so
+// CRs without external exposure still report a usable address.
+func placementStatusEndpoint(placement *placementv1alpha1.Placement, scheme string) string {
 	if placement.Spec.Gateway != nil {
 		return fmt.Sprintf("https://%s/", placement.Spec.Gateway.Hostname)
 	}
-	return internalPlacementURL(placement)
+	return internalPlacementURL(placement, scheme)
 }
 
 // internalPlacementURL returns the cluster-local Placement API URL used by the
@@ -46,8 +46,8 @@ func placementStatusEndpoint(placement *placementv1alpha1.Placement) string {
 // spec.gateway: the operator must verify API readiness without relying on
 // external DNS, TLS trust for Gateway-terminated certs, or the Gateway data
 // plane being healthy.
-func internalPlacementURL(placement *placementv1alpha1.Placement) string {
-	return fmt.Sprintf("http://%s.%s.svc.cluster.local:%d/", subResourceName(placement), placement.Namespace, placementAPIPort)
+func internalPlacementURL(placement *placementv1alpha1.Placement, scheme string) string {
+	return fmt.Sprintf("%s://%s.%s.svc.cluster.local:%d/", scheme, subResourceName(placement), placement.Namespace, placementAPIPort)
 }
 
 // reconcileHTTPRoute ensures the HTTPRoute that exposes the Placement API
