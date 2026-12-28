@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/c5c3/cobaltcore/internal/common/healthcheck"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	glancev1alpha1 "github.com/c5c3/cobaltcore/operators/glance/api/v1alpha1"
 )
@@ -38,16 +39,17 @@ func (r *GlanceReconciler) evictHealthProbe(key types.NamespacedName) {
 // glanceHealthCheckURL returns the cluster-local /healthcheck URL probed by the
 // health check. The oslo healthcheck middleware answers it without touching the
 // database or Keystone, so it verifies the WSGI app is serving requests.
-func glanceHealthCheckURL(glance *glancev1alpha1.Glance) string {
-	return strings.TrimSuffix(internalGlanceURL(glance), "/") + "/healthcheck"
+func glanceHealthCheckURL(glance *glancev1alpha1.Glance, scheme string) string {
+	return strings.TrimSuffix(internalGlanceURL(glance, scheme), "/") + "/healthcheck"
 }
 
 // reconcileHealthCheck performs an HTTP GET to the cluster-local /healthcheck
 // endpoint and sets the GlanceAPIReady condition based on the response, via the
 // shared probe flow. The probe target is always the in-cluster Service URL,
 // independent of spec.gateway: we are verifying API readiness, not the
-// ingress/DNS/cert/Gateway path status.endpoint may advertise externally.
-func (r *GlanceReconciler) reconcileHealthCheck(ctx context.Context, glance *glancev1alpha1.Glance) (ctrl.Result, error) {
+// ingress/DNS/cert/Gateway path status.endpoint may advertise externally. The
+// probe uses HTTPS as soon as listener serves it.
+func (r *GlanceReconciler) reconcileHealthCheck(ctx context.Context, glance *glancev1alpha1.Glance, listener listenertls.Rendering) (ctrl.Result, error) {
 	doer, err := commonreconcile.HealthProbeDoer(ctx, commonreconcile.ProbeTransport{
 		Injected:             r.HTTPClient,
 		Resolver:             r.Resolver,
@@ -56,6 +58,8 @@ func (r *GlanceReconciler) reconcileHealthCheck(ctx context.Context, glance *gla
 		Reader:               r.Client,
 		Key:                  client.ObjectKeyFromObject(glance),
 		TrustBundleSecretRef: glance.Spec.TrustBundleSecretRef,
+		TLS:                  listener.ServesTLS(),
+		CertificateSecret:    listenertls.CertificateSecretName(subResourceName(glance)),
 	})
 	if err != nil {
 		return commonreconcile.WaitForTrustBundle(&glance.Status.Conditions, glance.Generation, conditionTypeGlanceAPIReady, err)
@@ -68,7 +72,7 @@ func (r *GlanceReconciler) reconcileHealthCheck(ctx context.Context, glance *gla
 		UID:                glance.UID,
 		Subject:            "Glance API",
 		EndpointConfigured: glance.Status.Endpoint != "",
-		ProbeEndpoint:      glanceHealthCheckURL(glance),
+		ProbeEndpoint:      glanceHealthCheckURL(glance, listener.RequestScheme()),
 		Conditions:         &glance.Status.Conditions,
 		Generation:         glance.Generation,
 		ConditionType:      conditionTypeGlanceAPIReady,

@@ -336,6 +336,11 @@ func (in *GlanceSpec) DeepCopyInto(out *GlanceSpec) {
 		*out = new(types.SecretRefSpec)
 		**out = **in
 	}
+	if in.TLS != nil {
+		in, out := &in.TLS, &out.TLS
+		*out = new(types.ListenerTLSSpec)
+		**out = **in
+	}
 	if in.PolicyOverrides != nil {
 		in, out := &in.PolicyOverrides, &out.PolicyOverrides
 		*out = new(types.PolicySpec)
@@ -398,6 +403,11 @@ func (in *GlanceStatus) DeepCopyInto(out *GlanceStatus) {
 	if in.DatabaseTLS != nil {
 		in, out := &in.DatabaseTLS, &out.DatabaseTLS
 		*out = new(types.DatabaseTLSStatus)
+		**out = **in
+	}
+	if in.TLS != nil {
+		in, out := &in.TLS, &out.TLS
+		*out = new(types.ListenerTLSStatus)
 		**out = **in
 	}
 }

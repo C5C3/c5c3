@@ -20,6 +20,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/healthcheck"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	mctestutil "github.com/c5c3/cobaltcore/internal/common/testutil/multicluster"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 )
@@ -48,7 +49,7 @@ func TestReconcileHealthCheck_EndpointNotConfigured(t *testing.T) {
 	glance := testGlance()
 	r := newGlanceTestReconciler(glance)
 
-	res, err := r.reconcileHealthCheck(context.Background(), glance)
+	res, err := r.reconcileHealthCheck(context.Background(), glance, listenertls.Rendering{})
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.RequeueAfter).To(Equal(healthcheck.RequeueHealthCheck))
@@ -66,7 +67,7 @@ func TestReconcileHealthCheck_Healthy(t *testing.T) {
 	r := newGlanceTestReconciler(glance)
 	r.HTTPClient = stub
 
-	res, err := r.reconcileHealthCheck(context.Background(), glance)
+	res, err := r.reconcileHealthCheck(context.Background(), glance, listenertls.Rendering{})
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue())
@@ -85,7 +86,7 @@ func TestReconcileHealthCheck_Non2xxUnhealthy(t *testing.T) {
 	r := newGlanceTestReconciler(glance)
 	r.HTTPClient = &stubDoer{status: http.StatusInternalServerError}
 
-	res, err := r.reconcileHealthCheck(context.Background(), glance)
+	res, err := r.reconcileHealthCheck(context.Background(), glance, listenertls.Rendering{})
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.RequeueAfter).To(Equal(healthcheck.RequeueHealthCheck))
@@ -103,7 +104,7 @@ func TestReconcileHealthCheck_ConnectionErrorClassified(t *testing.T) {
 	r := newGlanceTestReconciler(glance)
 	r.HTTPClient = &stubDoer{err: errors.New("dial tcp: connection refused")}
 
-	res, err := r.reconcileHealthCheck(context.Background(), glance)
+	res, err := r.reconcileHealthCheck(context.Background(), glance, listenertls.Rendering{})
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.RequeueAfter).To(Equal(healthcheck.RequeueHealthCheck))
@@ -122,18 +123,18 @@ func TestReconcileHealthCheck_CacheHitSkipsProbe(t *testing.T) {
 	r.HTTPClient = stub
 
 	// First pass probes and populates the cache.
-	_, err := r.reconcileHealthCheck(context.Background(), glance)
+	_, err := r.reconcileHealthCheck(context.Background(), glance, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	stub.lastURL = ""
 
 	// Second pass within the TTL serves from cache — no HTTP GET fired.
-	_, err = r.reconcileHealthCheck(context.Background(), glance)
+	_, err = r.reconcileHealthCheck(context.Background(), glance, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(stub.lastURL).To(BeEmpty(), "cache hit must not fire a probe")
 
 	// Eviction forces the next pass to re-probe.
 	r.evictHealthProbe(client.ObjectKeyFromObject(glance))
-	_, err = r.reconcileHealthCheck(context.Background(), glance)
+	_, err = r.reconcileHealthCheck(context.Background(), glance, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(stub.lastURL).NotTo(BeEmpty(), "eviction must force a re-probe")
 }
@@ -167,7 +168,7 @@ func TestReconcileHealthCheck_PlacedCR_ProbesThroughTheServiceProxy(t *testing.T
 	r := newGlanceTestReconciler(glance)
 	r.Resolver = mctestutil.ResolverFor(mctestutil.TargetCluster{Config: &rest.Config{Host: srv.URL}})
 
-	res, err := r.reconcileHealthCheck(context.Background(), glance)
+	res, err := r.reconcileHealthCheck(context.Background(), glance, listenertls.Rendering{})
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue())
@@ -178,7 +179,7 @@ func TestReconcileHealthCheck_PlacedCR_ProbesThroughTheServiceProxy(t *testing.T
 	g.Expect(cond).NotTo(BeNil())
 	g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
 	g.Expect(cond.Reason).To(Equal(conditionReasonAPIHealthy))
-	g.Expect(cond.Message).To(ContainSubstring(glanceHealthCheckURL(glance)),
+	g.Expect(cond.Message).To(ContainSubstring(glanceHealthCheckURL(glance, "http")),
 		"the condition keeps naming the Service URL, whoever executed the probe")
 }
 
@@ -196,7 +197,7 @@ func TestReconcileHealthCheck_PlacedCR_UnbuildableTransportNamesTheCluster(t *te
 	r := newGlanceTestReconciler(glance)
 	r.Resolver = mctestutil.ResolverFor(mctestutil.TargetCluster{})
 
-	_, err := r.reconcileHealthCheck(context.Background(), glance)
+	_, err := r.reconcileHealthCheck(context.Background(), glance, listenertls.Rendering{})
 
 	g.Expect(err).To(MatchError(ContainSubstring(
 		`resolving the health-probe transport for target cluster "remote-a"`)))
@@ -237,7 +238,7 @@ func TestReconcileHealthCheck_PlacedCR_ProxyFailureReachesTheCondition(t *testin
 			r := newGlanceTestReconciler(glance)
 			r.Resolver = mctestutil.ResolverFor(mctestutil.TargetCluster{Config: &rest.Config{Host: srv.URL}})
 
-			res, err := r.reconcileHealthCheck(context.Background(), glance)
+			res, err := r.reconcileHealthCheck(context.Background(), glance, listenertls.Rendering{})
 
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(res.RequeueAfter).To(Equal(healthcheck.RequeueHealthCheck))

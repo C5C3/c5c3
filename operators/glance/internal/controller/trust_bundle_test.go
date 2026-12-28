@@ -18,6 +18,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
@@ -78,7 +79,7 @@ func glancePodTemplates(glance *glancev1alpha1.Glance, trust *commontls.TrustBun
 	glance.Spec.ImageCache = &glancev1alpha1.ImageCacheSpec{}
 	jobs := glanceJobSetParams(glance, dbPurgeConfigMapName)
 	return map[string]testutil.PodTemplate{
-		"api":       {PodTemplateSpec: buildGlanceDeployment(glance, testArtifacts(), "dsn", "authtoken", trust).Spec.Template, Rolls: true},
+		"api":       {PodTemplateSpec: buildGlanceDeployment(glance, testArtifacts(), "dsn", "authtoken", trust, nil).Spec.Template, Rolls: true},
 		"db-sync":   {PodTemplateSpec: database.SyncJob(jobs).Spec.Template},
 		"db-expand": {PodTemplateSpec: database.BuildJob(jobs, glance.Spec.Image.Reference(), "db-expand", nil, 4).Spec.Template},
 		"db-purge":  {PodTemplateSpec: dbPurgeCronJob(glance, dbPurgeConfigMapName).Spec.JobTemplate.Spec.Template},
@@ -244,7 +245,7 @@ func TestReconcileHealthCheck_WaitsForTheTrustBundle(t *testing.T) {
 	glance.Status.Endpoint = "http://test-glance.default.svc.cluster.local:9292/"
 	r := newGlanceTestReconciler(glance)
 
-	res, err := r.reconcileHealthCheck(t.Context(), glance)
+	res, err := r.reconcileHealthCheck(t.Context(), glance, listenertls.Rendering{})
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
@@ -257,7 +258,7 @@ func TestReconcileHealthCheck_WaitsForTheTrustBundle(t *testing.T) {
 	glance.Status.Endpoint = ""
 	_, bundle := testutil.TLSServer(t)
 	g.Expect(r.Create(t.Context(), trustBundleSecret(map[string][]byte{"ca.crt": bundle}))).To(Succeed())
-	_, err = r.reconcileHealthCheck(t.Context(), glance)
+	_, err = r.reconcileHealthCheck(t.Context(), glance, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	cond = conditions.GetCondition(glance.Status.Conditions, cond.Type)
 	g.Expect(cond.Reason).To(Equal(conditionReasonEndpointNotReady))

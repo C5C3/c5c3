@@ -1079,6 +1079,7 @@ func TestPinGlanceDeployment(t *testing.T) {
 
 			got, err := yaml.Marshal(buildGlanceDeployment(
 				tc.glance(), pinArtifacts(), tc.dsnDigest, tc.authtokenDigest, nil,
+				nil,
 			))
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(string(got)).To(Equal(tc.golden),

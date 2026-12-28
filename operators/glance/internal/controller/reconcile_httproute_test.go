@@ -125,10 +125,10 @@ func TestGlanceStatusEndpoint(t *testing.T) {
 	g := NewGomegaWithT(t)
 	glance := testGlance()
 
-	g.Expect(glanceStatusEndpoint(glance)).To(Equal("http://test-glance.default.svc.cluster.local:9292/"))
+	g.Expect(glanceStatusEndpoint(glance, "http")).To(Equal("http://test-glance.default.svc.cluster.local:9292/"))
 
 	glance.Spec.Gateway = glanceGatewaySpec()
-	g.Expect(glanceStatusEndpoint(glance)).To(Equal("https://glance.127-0-0-1.nip.io/"))
+	g.Expect(glanceStatusEndpoint(glance, "http")).To(Equal("https://glance.127-0-0-1.nip.io/"))
 }
 
 // --- Remote children: the Gateway API answer comes from the target cluster ---

@@ -1174,7 +1174,7 @@ func TestReconcileDatabase_UpgradeInProgress_ShortCircuitsBeforeDeployment(t *te
 	oldGlance := testGlance()
 	oldGlance.Spec.OpenStackRelease = "2026.1"
 	oldGlance.Spec.Image.Tag = "2026.1"
-	oldDeploy := buildGlanceDeployment(oldGlance, testArtifacts(), "", "", nil)
+	oldDeploy := buildGlanceDeployment(oldGlance, testArtifacts(), "", "", nil, nil)
 
 	r := newGlanceTestReconciler(glance, inProgress, oldDeploy)
 
