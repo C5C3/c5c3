@@ -9,6 +9,7 @@ import (
 
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
@@ -22,16 +23,15 @@ func TestRendering_schemes(t *testing.T) {
 	for _, tc := range []struct {
 		mode               Mode
 		uwsgi              *deployment.UWSGITLSParams
-		probe              corev1.URIScheme
 		request, published string
 	}{
 		{mode: ModeClearText, request: "http", published: "http"},
 		{
-			mode: ModeTLSOrClearText, probe: "HTTPS", request: "https", published: "http",
+			mode: ModeTLSOrClearText, request: "https", published: "http",
 			uwsgi: &deployment.UWSGITLSParams{CertFile: cert, KeyFile: key, AcceptClearText: true},
 		},
 		{
-			mode: ModeTLS, probe: "HTTPS", request: "https", published: "https",
+			mode: ModeTLS, request: "https", published: "https",
 			uwsgi: &deployment.UWSGITLSParams{CertFile: cert, KeyFile: key},
 		},
 	} {
@@ -39,7 +39,6 @@ func TestRendering_schemes(t *testing.T) {
 			g := NewWithT(t)
 			r := Rendering{Mode: tc.mode}
 			g.Expect(r.UWSGI()).To(Equal(tc.uwsgi))
-			g.Expect(r.ProbeScheme()).To(Equal(tc.probe))
 			g.Expect(r.RequestScheme()).To(Equal(tc.request))
 			g.Expect(r.PublishedScheme()).To(Equal(tc.published))
 		})
@@ -53,10 +52,15 @@ func TestRendering_schemes(t *testing.T) {
 func TestRendering_ApplyTo(t *testing.T) {
 	g := NewWithT(t)
 	annotations := map[string]string{"cobaltcore.c5c3.io/config-hash": "1"}
+	get := func() *corev1.Probe {
+		return &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/", Port: intstr.FromInt32(5050)}}}
+	}
+	connect := &corev1.Probe{ProbeHandler: corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromInt32(5050)}}}
 	template := func() corev1.PodTemplateSpec {
-		return corev1.PodTemplateSpec{Spec: corev1.PodSpec{
-			Containers: []corev1.Container{{Name: "keystone-api"}, {Name: "federation-proxy"}},
-		}}
+		return corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{
+			{Name: "keystone-api", ReadinessProbe: get()},
+			{Name: "federation-proxy", StartupProbe: get(), ReadinessProbe: get(), LivenessProbe: connect.DeepCopy()},
+		}}}
 	}
 
 	clearText := template()
@@ -87,4 +91,10 @@ func TestRendering_ApplyTo(t *testing.T) {
 	g.Expect(tls.Spec.Containers[1].VolumeMounts).To(Equal([]corev1.VolumeMount{{
 		Name: "listener-tls", MountPath: "/etc/c5c3/listener-tls", ReadOnly: true,
 	}}))
+
+	g.Expect(tls.Spec.Containers[0].ReadinessProbe).To(Equal(get()), "the container next to the listener stays on HTTP")
+	proxy := tls.Spec.Containers[1]
+	g.Expect(proxy.StartupProbe.HTTPGet.Scheme).To(Equal(corev1.URISchemeHTTPS))
+	g.Expect(proxy.ReadinessProbe.HTTPGet.Scheme).To(Equal(corev1.URISchemeHTTPS))
+	g.Expect(proxy.LivenessProbe).To(Equal(connect), "a probe that only connects has no scheme")
 }

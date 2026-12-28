@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
@@ -44,6 +45,23 @@ const (
 	// it.
 	gatewayCAKey = "ca.crt"
 )
+
+// ProbeBackendTLSPolicy reports whether the management cluster serves the
+// BackendTLSPolicy kind, and logs what follows from it. A Gateway API release can serve
+// HTTPRoute and not this kind, so it is probed on its own. The kind is optional; a
+// discovery error stops the setup of the controller.
+func ProbeBackendTLSPolicy(mapper apimeta.RESTMapper, log logr.Logger) (bool, error) {
+	available, err := IsGVKAvailable(mapper, BackendTLSPolicyGVK)
+	if err != nil {
+		return false, err
+	}
+	if available {
+		log.Info("BackendTLSPolicy CRD detected; enabling its watch")
+	} else {
+		log.Info("BackendTLSPolicy CRD not installed; its watch is disabled, and a service behind a Gateway keeps accepting clear text")
+	}
+	return available, nil
+}
 
 // BackendTLSRoute is one HTTPRoute of a resource and the listener behind it.
 type BackendTLSRoute struct {
