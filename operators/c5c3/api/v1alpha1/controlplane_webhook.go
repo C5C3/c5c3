@@ -3560,6 +3560,24 @@ func (w *ControlPlaneWebhook) validate(cp *ControlPlane) field.ErrorList {
 
 	allErrs = append(allErrs, validateCertificateAuthority(cp)...)
 
+	// Mirrors the +kubebuilder:validation:Enum markers on APITLSMode and
+	// APIClearTextPolicy; empty is what an object without the schema defaults carries.
+	if apiTLS := cp.Spec.APITLS; apiTLS != nil {
+		path := specPath.Child("apiTLS")
+		switch apiTLS.Mode {
+		case "", APITLSModeVerifyFull, APITLSModeDisabled:
+		default:
+			allErrs = append(allErrs, field.NotSupported(path.Child("mode"), apiTLS.Mode,
+				[]APITLSMode{APITLSModeVerifyFull, APITLSModeDisabled}))
+		}
+		switch apiTLS.ClearText {
+		case "", APIClearTextPolicyWaitForOrders, APIClearTextPolicyRefuse, APIClearTextPolicyAccept:
+		default:
+			allErrs = append(allErrs, field.NotSupported(path.Child("clearText"), apiTLS.ClearText,
+				[]APIClearTextPolicy{APIClearTextPolicyWaitForOrders, APIClearTextPolicyRefuse, APIClearTextPolicyAccept}))
+		}
+	}
+
 	// spec.infrastructure is optional at the Go/CRD layer now (External keystone
 	// mode omits it), so the database/cache checks only run when the block is
 	// present. The mode-conditional required/forbidden rules for the block itself
