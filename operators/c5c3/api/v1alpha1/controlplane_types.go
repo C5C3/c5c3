@@ -5,6 +5,7 @@
 package v1alpha1
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 
@@ -218,6 +219,14 @@ type ControlPlaneSpec struct {
 	// +optional
 	CertificateAuthority *CertificateAuthoritySpec `json:"certificateAuthority,omitempty"`
 
+	// APITLS decides whether the service APIs, the Nova metadata API and the
+	// console proxy serve HTTPS, and when they stop serving clear text. Without
+	// the block they serve HTTPS with certificates of the ControlPlane's CA. The
+	// block has no effect in External keystone mode, where the ControlPlane runs
+	// no API. Mutable.
+	// +optional
+	APITLS *APITLSSpec `json:"apiTLS,omitempty"`
+
 	// Suspend pauses the operator's reconciliation of this resource. While it is
 	// true the operator creates, updates and deletes nothing for it: no
 	// provisioning, no rollout of spec changes, no release upgrade or schema
@@ -259,6 +268,60 @@ type CertificateAuthoritySpec struct {
 	// +listType=atomic
 	// +kubebuilder:validation:MaxItems=8
 	AdditionalTrustBundleSecretRefs []commonv1.SecretRefSpec `json:"additionalTrustBundleSecretRefs,omitempty"`
+}
+
+// APITLSMode says whether the APIs of a ControlPlane serve HTTPS.
+// +kubebuilder:validation:Enum=verify-full;disabled
+type APITLSMode string
+
+const (
+	// APITLSModeVerifyFull serves HTTPS. Every client checks the chain and the
+	// host name of the certificate.
+	APITLSModeVerifyFull APITLSMode = "verify-full"
+	// APITLSModeDisabled serves HTTP.
+	APITLSModeDisabled APITLSMode = "disabled"
+)
+
+// APIClearTextPolicy decides what happens to clear-text requests once the
+// services of the ControlPlane use HTTPS.
+// +kubebuilder:validation:Enum=WaitForOrders;Refuse;Accept
+type APIClearTextPolicy string
+
+const (
+	// APIClearTextPolicyWaitForOrders keeps the old addresses in the service
+	// catalog while somebody the operator cannot check may depend on them.
+	APIClearTextPolicyWaitForOrders APIClearTextPolicy = "WaitForOrders"
+	// APIClearTextPolicyRefuse ends that wait. The listeners refuse clear text at
+	// the end.
+	APIClearTextPolicyRefuse APIClearTextPolicy = "Refuse"
+	// APIClearTextPolicyAccept ends that wait. The listeners take HTTP and HTTPS
+	// for good, and a Gateway reaches them over HTTP.
+	APIClearTextPolicyAccept APIClearTextPolicy = "Accept"
+)
+
+// APITLSSpec configures HTTPS on the listeners of every service the ControlPlane
+// runs. A running ControlPlane moves between the values in steps that
+// status.apiTLS.phase reports, and its APIs keep answering during the move.
+type APITLSSpec struct {
+	// Mode verify-full serves HTTPS with certificates of the ControlPlane's CA,
+	// and every client checks the chain and the host name. disabled serves HTTP.
+	// +optional
+	// +kubebuilder:default=verify-full
+	Mode APITLSMode `json:"mode,omitempty"`
+
+	// ClearText decides what happens to clear-text requests. A listener takes HTTP
+	// and HTTPS on one port during the move.
+	//
+	// WaitForOrders keeps the http addresses in the service catalog while a client
+	// may depend on them that the operator cannot check: an order that delivers the
+	// in-cluster Keystone URL, the hypervisor operator, or a proxy of your own in
+	// front of a service. Set Refuse once these clients trust the CA the operator
+	// delivers under ca.crt. The catalog then moves to https, and the listeners
+	// refuse clear text at the end. Accept moves the catalog too and keeps both
+	// protocols, for a Gateway without support for BackendTLSPolicy.
+	// +optional
+	// +kubebuilder:default=WaitForOrders
+	ClearText APIClearTextPolicy `json:"clearText,omitempty"`
 }
 
 // DatabaseClearTextPolicy decides when an existing managed MariaDB starts to
@@ -3831,6 +3894,70 @@ type ControlPlaneStatus struct {
 	// and to refusing clear text. It is nil without a managed bus.
 	// +optional
 	MessagingTLS *MessagingBusTLSStatus `json:"messagingTLS,omitempty"`
+
+	// APITLS reports how far the APIs of the ControlPlane have come on the way to
+	// HTTPS and to refusing clear text. It is nil in External keystone mode.
+	// +optional
+	APITLS *APITLSStatus `json:"apiTLS,omitempty"`
+}
+
+// APITLSPhase is the step the APIs of a ControlPlane are at on the way to HTTPS
+// and to refusing clear text, or on the way back.
+type APITLSPhase string
+
+const (
+	// APITLSPhaseCertificateRollout gives every listener a certificate. The
+	// listeners take HTTP and HTTPS, and every client still uses HTTP.
+	APITLSPhaseCertificateRollout APITLSPhase = "CertificateRollout"
+	// APITLSPhaseWaitingForServices moves the addresses the services, the compute
+	// contract and K-ORC are configured with to https.
+	APITLSPhaseWaitingForServices APITLSPhase = "WaitingForServices"
+	// APITLSPhaseWaitingForRelease keeps the service catalog on http while a
+	// client the operator cannot check may depend on it, until
+	// spec.apiTLS.clearText is Refuse or Accept.
+	APITLSPhaseWaitingForRelease APITLSPhase = "WaitingForRelease"
+	// APITLSPhaseCatalogRollout moves the service catalog to https.
+	APITLSPhaseCatalogRollout APITLSPhase = "CatalogRollout"
+	// APITLSPhaseWaitingForClients moves the auth_url of the orders to https and
+	// waits until the compute pools and the metadata agents use the new addresses
+	// and the last token from before the switch of the catalog has expired.
+	APITLSPhaseWaitingForClients APITLSPhase = "WaitingForClients"
+	// APITLSPhaseEnforcementRollout makes the listeners refuse clear text.
+	APITLSPhaseEnforcementRollout APITLSPhase = "EnforcementRollout"
+	// APITLSPhaseEnforced reports APIs that serve HTTPS alone.
+	APITLSPhaseEnforced APITLSPhase = "Enforced"
+	// APITLSPhaseClearTextAccepted reports APIs that take HTTP and HTTPS because
+	// spec.apiTLS.clearText is Accept. The clients of the ControlPlane use HTTPS.
+	APITLSPhaseClearTextAccepted APITLSPhase = "ClearTextAccepted"
+	// APITLSPhaseClearTextRollout makes the listeners take clear text again
+	// because spec.apiTLS.mode is disabled. Every client still uses HTTPS.
+	APITLSPhaseClearTextRollout APITLSPhase = "ClearTextRollout"
+	// APITLSPhaseClearTextClientRollout moves every address back to http.
+	APITLSPhaseClearTextClientRollout APITLSPhase = "ClearTextClientRollout"
+	// APITLSPhaseDisabled reports APIs that serve HTTP because spec.apiTLS.mode is
+	// disabled.
+	APITLSPhaseDisabled APITLSPhase = "Disabled"
+)
+
+// APITLSStatus reports the TLS state of the APIs of a ControlPlane.
+type APITLSStatus struct {
+	// Phase is the step the APIs are at: CertificateRollout, WaitingForServices,
+	// WaitingForRelease, CatalogRollout, WaitingForClients, EnforcementRollout,
+	// Enforced, ClearTextAccepted, ClearTextRollout, ClearTextClientRollout or
+	// Disabled. Later versions may add phases.
+	Phase APITLSPhase `json:"phase"`
+
+	// Since is the time the APIs entered the phase.
+	Since metav1.Time `json:"since"`
+
+	// OldTokensExpireAt is when the last token from before the latest switch of
+	// the service catalog expires. In ClearTextClientRollout it equals since until
+	// every row of the catalog is back on http. A CertificateRollout after a way
+	// back or a lost status sets it to since too when it is empty, because a client
+	// may still use https. It is empty on the first way to HTTPS until the catalog
+	// changes its scheme, and in Disabled.
+	// +optional
+	OldTokensExpireAt *metav1.Time `json:"oldTokensExpireAt,omitempty"`
 }
 
 // DatabaseTLSPhase is the step a managed MariaDB is at on the way to
@@ -4287,6 +4414,18 @@ type AdminApplicationCredentialStatus struct {
 func (cp *ControlPlane) IsExternalKeystone() bool {
 	ks := cp.Spec.Services.Keystone
 	return ks != nil && ks.Mode == KeystoneModeExternal
+}
+
+// EffectiveAPITLS returns spec.apiTLS with its defaults: verify-full and
+// WaitForOrders, also for a ControlPlane without the block.
+func (cp *ControlPlane) EffectiveAPITLS() APITLSSpec {
+	var effective APITLSSpec
+	if cp.Spec.APITLS != nil {
+		effective = *cp.Spec.APITLS
+	}
+	effective.Mode = cmp.Or(effective.Mode, APITLSModeVerifyFull)
+	effective.ClearText = cmp.Or(effective.ClearText, APIClearTextPolicyWaitForOrders)
+	return effective
 }
 
 // IsAdoptingKeystone reports whether the ControlPlane takes over its Keystone:

@@ -972,6 +972,51 @@ func TestControlPlane_MessagingClearText(t *testing.T) {
 	})
 }
 
+// TestControlPlane_APITLS pins the defaults EffectiveAPITLS fills in and the webhook
+// twins of the two enums.
+func TestControlPlane_APITLS(t *testing.T) {
+	defaults := APITLSSpec{Mode: APITLSModeVerifyFull, ClearText: APIClearTextPolicyWaitForOrders}
+	for name, tc := range map[string]struct {
+		spec    *APITLSSpec
+		want    APITLSSpec
+		wantErr string // empty: the object must be admitted
+	}{
+		"without the block": {want: defaults},
+		"an empty block":    {spec: &APITLSSpec{}, want: defaults},
+		"disabled": {
+			spec: &APITLSSpec{Mode: APITLSModeDisabled},
+			want: APITLSSpec{Mode: APITLSModeDisabled, ClearText: APIClearTextPolicyWaitForOrders},
+		},
+		"Accept": {
+			spec: &APITLSSpec{ClearText: APIClearTextPolicyAccept},
+			want: APITLSSpec{Mode: APITLSModeVerifyFull, ClearText: APIClearTextPolicyAccept},
+		},
+		"Refuse": {
+			spec: &APITLSSpec{ClearText: APIClearTextPolicyRefuse},
+			want: APITLSSpec{Mode: APITLSModeVerifyFull, ClearText: APIClearTextPolicyRefuse},
+		},
+		"an unknown mode": {
+			spec: &APITLSSpec{Mode: "require"}, wantErr: `spec.apiTLS.mode: Unsupported value: "require"`,
+		},
+		"an unknown clearText": {
+			spec: &APITLSSpec{ClearText: "Never"}, wantErr: `spec.apiTLS.clearText: Unsupported value: "Never"`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := managedControlPlane()
+			cp.Spec.APITLS = tc.spec
+			_, err := (&ControlPlaneWebhook{}).ValidateCreate(t.Context(), cp)
+			if tc.wantErr != "" {
+				g.Expect(err).To(MatchError(ContainSubstring(tc.wantErr)))
+				return
+			}
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(cp.EffectiveAPITLS()).To(Equal(tc.want))
+		})
+	}
+}
+
 func TestValidateCreate_RejectsCacheBothSet(t *testing.T) {
 	g := NewGomegaWithT(t)
 	w := &ControlPlaneWebhook{}

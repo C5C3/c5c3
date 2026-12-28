@@ -1308,6 +1308,48 @@ func TestIntegration_CRD_CELOnly_ControlPlaneDatabaseClearText(t *testing.T) {
 	})
 }
 
+// TestIntegration_CRD_CELOnly_ControlPlaneAPITLS pins the enums and the defaults of
+// spec.apiTLS, and that status.apiTLS holds what the operator writes.
+func TestIntegration_CRD_CELOnly_ControlPlaneAPITLS(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	c, ctx, _ := setupEnvTestNoWebhook(t)
+
+	for name, tc := range map[string]struct {
+		spec    *APITLSSpec
+		want    *APITLSSpec
+		wantSub string // empty: the object must be admitted
+	}{
+		"absent": {},
+		"empty":  {spec: &APITLSSpec{}, want: &APITLSSpec{Mode: APITLSModeVerifyFull, ClearText: APIClearTextPolicyWaitForOrders}},
+		"set": {
+			spec: &APITLSSpec{Mode: APITLSModeDisabled, ClearText: APIClearTextPolicyAccept},
+			want: &APITLSSpec{Mode: APITLSModeDisabled, ClearText: APIClearTextPolicyAccept},
+		},
+		"unknown mode":      {spec: &APITLSSpec{Mode: "require"}, wantSub: "spec.apiTLS.mode: Unsupported value"},
+		"unknown clearText": {spec: &APITLSSpec{ClearText: "Never"}, wantSub: "spec.apiTLS.clearText: Unsupported value"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := stamp(managedControlPlane(), "cp", newNamespace(t, ctx, c, "celonly-apitls-"))
+			cp.Spec.APITLS = tc.spec
+			expectAdmission(t, c.Create(ctx, cp), tc.wantSub)
+			if tc.wantSub != "" {
+				return
+			}
+			g.Expect(cp.Spec.APITLS).To(Equal(tc.want))
+
+			now := metav1.Now().Rfc3339Copy()
+			cp.Status.APITLS = &APITLSStatus{Phase: APITLSPhaseWaitingForClients, Since: now, OldTokensExpireAt: &now}
+			g.Expect(c.Status().Update(ctx, cp)).To(Succeed())
+			stored := &ControlPlane{}
+			g.Expect(c.Get(ctx, client.ObjectKeyFromObject(cp), stored)).To(Succeed())
+			g.Expect(stored.Status.APITLS).NotTo(BeNil())
+			g.Expect(stored.Status.APITLS.Phase).To(Equal(APITLSPhaseWaitingForClients))
+			g.Expect(stored.Status.APITLS.OldTokensExpireAt.Time).To(BeTemporally("==", now.Time))
+		})
+	}
+}
+
 // TestIntegration_CRD_CELOnly_ControlPlaneNeutronBGPAndMTU pins the markers the
 // ControlPlane's schema copies from the Neutron bgp and mtu types: the VRF-id
 // defaults 42 and 10, and the id and MTU bounds of the child's schema. Without

@@ -60,6 +60,42 @@ spec:
           spec:
             description: ControlPlaneSpec defines the desired state of a ControlPlane.
             properties:
+              apiTLS:
+                description: |-
+                  APITLS decides whether the service APIs, the Nova metadata API and the
+                  console proxy serve HTTPS, and when they stop serving clear text. Without
+                  the block they serve HTTPS with certificates of the ControlPlane's CA. The
+                  block has no effect in External keystone mode, where the ControlPlane runs
+                  no API. Mutable.
+                properties:
+                  clearText:
+                    default: WaitForOrders
+                    description: |-
+                      ClearText decides what happens to clear-text requests. A listener takes HTTP
+                      and HTTPS on one port during the move.
+
+                      WaitForOrders keeps the http addresses in the service catalog while a client
+                      may depend on them that the operator cannot check: an order that delivers the
+                      in-cluster Keystone URL, the hypervisor operator, or a proxy of your own in
+                      front of a service. Set Refuse once these clients trust the CA the operator
+                      delivers under ca.crt. The catalog then moves to https, and the listeners
+                      refuse clear text at the end. Accept moves the catalog too and keeps both
+                      protocols, for a Gateway without support for BackendTLSPolicy.
+                    enum:
+                    - WaitForOrders
+                    - Refuse
+                    - Accept
+                    type: string
+                  mode:
+                    default: verify-full
+                    description: |-
+                      Mode verify-full serves HTTPS with certificates of the ControlPlane's CA,
+                      and every client checks the chain and the host name. disabled serves HTTP.
+                    enum:
+                    - verify-full
+                    - disabled
+                    type: string
+                type: object
               certificateAuthority:
                 description: |-
                   CertificateAuthority selects the certificate authority of the ControlPlane
@@ -14465,6 +14501,36 @@ spec:
                     required:
                     - namespace
                     type: object
+                type: object
+              apiTLS:
+                description: |-
+                  APITLS reports how far the APIs of the ControlPlane have come on the way to
+                  HTTPS and to refusing clear text. It is nil in External keystone mode.
+                properties:
+                  oldTokensExpireAt:
+                    description: |-
+                      OldTokensExpireAt is when the last token from before the latest switch of
+                      the service catalog expires. In ClearTextClientRollout it equals since until
+                      every row of the catalog is back on http. A CertificateRollout after a way
+                      back or a lost status sets it to since too when it is empty, because a client
+                      may still use https. It is empty on the first way to HTTPS until the catalog
+                      changes its scheme, and in Disabled.
+                    format: date-time
+                    type: string
+                  phase:
+                    description: |-
+                      Phase is the step the APIs are at: CertificateRollout, WaitingForServices,
+                      WaitingForRelease, CatalogRollout, WaitingForClients, EnforcementRollout,
+                      Enforced, ClearTextAccepted, ClearTextRollout, ClearTextClientRollout or
+                      Disabled. Later versions may add phases.
+                    type: string
+                  since:
+                    description: Since is the time the APIs entered the phase.
+                    format: date-time
+                    type: string
+                required:
+                - phase
+                - since
                 type: object
               catalog:
                 description: |-
