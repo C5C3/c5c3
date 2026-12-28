@@ -4,7 +4,7 @@
 
 # Polls the service list of the ControlPlane's Cinder through the walk (see
 # cinder_services.py), as the cloud admin of the per-ControlPlane Secret
-# k-orc-clouds-yaml. The test replaces @CP_NS@.
+# k-orc-clouds-yaml, whose key cacert verifies the APIs. The test replaces @CP_NS@.
 apiVersion: v1
 kind: Pod
 metadata:
@@ -17,7 +17,10 @@ spec:
     image: ghcr.io/c5c3/cinder:2026.1
     imagePullPolicy: IfNotPresent
     command: ["/var/lib/openstack/bin/python", "-u", "/scripts/cinder_services.py"]
-    args: ["http://cp-cinder.@CP_NS@.svc.cluster.local:8776"]
+    args: ["https://cp-cinder.@CP_NS@.svc.cluster.local:8776"]
+    env:
+    - {name: SSL_CERT_FILE, value: /etc/openstack/cacert}
+    - {name: REQUESTS_CA_BUNDLE, value: /etc/openstack/cacert}
     volumeMounts:
     - {name: scripts, mountPath: /scripts, readOnly: true}
     - {name: clouds, mountPath: /etc/openstack, readOnly: true}

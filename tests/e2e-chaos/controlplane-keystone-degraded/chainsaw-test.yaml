@@ -57,7 +57,7 @@ spec:
           cp_bring_up cp-ks-degraded 00-controlplane-cr.yaml
     - script:
         timeout: 6m
-        content: CHAOS_WORKLOAD_ADMIN_SECRET=cp-ks-degraded-keystone-admin-credentials ../lib/workload.sh start controlplane-keystone-degraded -- --streams token --keystone "http://cp-ks-degraded-keystone.${NAMESPACE}.svc:5000/v3"
+        content: CHAOS_WORKLOAD_ADMIN_SECRET=cp-ks-degraded-keystone-admin-credentials CHAOS_WORKLOAD_CA_SECRET=cp-ks-degraded-trust-bundle ../lib/workload.sh start controlplane-keystone-degraded -- --streams token --keystone "https://cp-ks-degraded-keystone.${NAMESPACE}.svc:5000/v3"
     catch:
     - &cp-dump
       script:

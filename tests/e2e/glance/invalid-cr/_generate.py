@@ -889,6 +889,34 @@ FIXTURES: tuple[Fixture, ...] = (
             + "".join(f"    - glance.probe{i}\n" for i in range(1, 66))
         ),
     ),
+    Fixture(
+        filename="49-tls-issuerref-name-empty.yaml",
+        comment=(
+            "spec.tls without an issuer name. No issuer could sign the certificate of the\n"
+            "listener, so the MinLength marker of IssuerRefSpec.Name rejects the empty\n"
+            "string."
+        ),
+        name="glance-tls-issuerref-name-empty",
+        extra=(
+            "  tls:\n"
+            "    issuerRef:\n"
+            '      name: ""\n'
+        ),
+    ),
+    Fixture(
+        filename="50-tls-cleartext-invalid.yaml",
+        comment=(
+            "spec.tls.clearText outside the enum. The schema names the two values,\n"
+            "Refuse and Accept."
+        ),
+        name="glance-tls-cleartext-invalid",
+        extra=(
+            "  tls:\n"
+            "    issuerRef:\n"
+            "      name: openstack-api-ca-issuer\n"
+            "    clearText: Maybe\n"
+        ),
+    ),
 )
 
 

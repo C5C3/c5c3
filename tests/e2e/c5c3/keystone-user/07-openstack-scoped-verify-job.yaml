@@ -27,6 +27,8 @@ spec:
         env:
         - name: OS_CLIENT_CONFIG_FILE
           value: /etc/openstack/clouds.yaml
+        - name: OS_CACERT
+          value: /etc/openstack/ca.crt
         - name: OS_PROJECT_NAME
           value: workflow-project
         - name: OS_PROJECT_DOMAIN_NAME

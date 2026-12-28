@@ -566,3 +566,21 @@ spec:
             ($error != null): true
             (contains($error, 'spec.errorTracking.ignoreLoggers')): true
             (contains($error, 'must have at most 64 items')): true
+  # An empty spec.tls.issuerRef.name must be rejected (MinLength marker).
+  - try:
+    - apply:
+        file: 53-tls-issuerref-name-empty.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.tls.issuerRef.name')): true
+            (contains($error, 'should be at least 1 chars long')): true
+  # A spec.tls.clearText outside Refuse and Accept must be rejected (enum).
+  - try:
+    - apply:
+        file: 54-tls-cleartext-invalid.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.tls.clearText')): true
+            (contains($error, 'Unsupported value')): true

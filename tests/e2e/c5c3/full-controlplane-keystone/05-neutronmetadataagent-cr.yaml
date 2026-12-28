@@ -28,6 +28,8 @@
 # sharedSecretRef names the Secret alone, the way an agent written by hand for a
 # ControlPlane-generated secret does: the defaulting webhook fills the key with
 # shared_secret, which is the key the ControlPlane writes the value under.
+# trustBundleSecretRef names the CA certificates of the ControlPlane, with which
+# the agent verifies the certificate of the Service.
 apiVersion: neutron.openstack.c5c3.io/v1alpha1
 kind: NeutronMetadataAgent
 metadata:
@@ -43,6 +45,8 @@ spec:
   novaMetadata:
     host: controlplane-keystone-nova-metadata.openstack.svc.cluster.local
     port: 8775
-    protocol: http
+    protocol: https
     sharedSecretRef:
       name: controlplane-keystone-nova-metadata-secret
+  trustBundleSecretRef:
+    name: controlplane-keystone-trust-bundle

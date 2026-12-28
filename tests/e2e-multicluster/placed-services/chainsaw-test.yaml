@@ -13,10 +13,12 @@
 #     them on the management cluster
 #   - The operator corrects drift on the target: a Deployment deleted there is
 #     recreated, over the registered kubeconfig's watch
-#   - A placed Barbican and its secret store reach Ready, which takes the API
-#     probe through the target's service proxy, the provisioner token through
-#     the target's TokenRequest API, and the OpenBao handshake through a
-#     pods/portforward tunnel — all three on the chart's credentials
+#   - A placed Barbican and its secret store reach Ready, which takes the
+#     listener certificate cert-manager signs on the target, the API probe over
+#     HTTPS and the OpenBao handshake through pods/portforward tunnels, and the
+#     provisioner token through the target's TokenRequest API, all on the
+#     chart's credentials. The probe of the placed Keystone, which serves HTTP,
+#     goes through the target's service proxy
 #   - A placed OVN control plane and a placed Neutron reach Ready with the two
 #     Raft StatefulSets, the backup volume, the API Deployment and the mirrored
 #     OVN client Secret on the TARGET. Those StatefulSets and that volume are
@@ -216,10 +218,10 @@ spec:
     - apply:
         file: 02-barbican-secretstore.yaml
   # ── Step 6: Assert the placed Barbican and its store reach Ready ────────
-  # BarbicanAPIReady comes from a probe routed through the target's
-  # services/proxy, and the store's ProvisioningReady from a token minted
-  # against the target's TokenRequest API plus an OpenBao session opened over a
-  # pods/portforward tunnel. All three run on the registration Secret's
+  # BarbicanAPIReady comes from an HTTPS probe over a pods/portforward tunnel,
+  # because the API refuses clear text, and the store's ProvisioningReady from a
+  # token minted against the target's TokenRequest API plus an OpenBao session
+  # opened over a second tunnel. All three run on the registration Secret's
   # credentials, so this step is what proves the chart's grant set is complete.
   - try:
     - assert:
@@ -230,6 +232,10 @@ spec:
             name: barbican-mc
             namespace: openstack
           status:
+            tls:
+              clearText: Refuse
+            (conditions[?type == 'ListenerTLSReady']):
+            - status: "True"
             (conditions[?type == 'SecretStoresReady']):
             - status: "True"
               reason: AllStoresProjected
@@ -256,6 +262,18 @@ spec:
             (conditions[?type == 'Ready']):
             - status: "True"
               reason: AllReady
+    # cert-manager of the target signs the certificate of the listener.
+    - assert:
+        cluster: target
+        resource:
+          apiVersion: cert-manager.io/v1
+          kind: Certificate
+          metadata:
+            name: barbican-mc-listener-tls
+            namespace: openstack
+          status:
+            (conditions[?type == 'Ready']):
+            - status: "True"
     # The store's AppRole credentials follow the parent's placement, so they sit
     # next to the Barbican pods that read them.
     - assert:

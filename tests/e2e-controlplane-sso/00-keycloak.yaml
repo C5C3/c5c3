@@ -50,7 +50,7 @@ data:
           "protocol": "openid-connect",
           "publicClient": false,
           "secret": "keystone-cobaltcore-secret",
-          "redirectUris": ["http://controlplane-sso-keystone.openstack.svc.cluster.local:5000/*", "https://keystone.127-0-0-1.nip.io/*", "http://keystone.127-0-0-1.nip.io/*"],
+          "redirectUris": ["https://controlplane-sso-keystone.openstack.svc:5000/*", "https://keystone.127-0-0-1.nip.io/*", "http://keystone.127-0-0-1.nip.io/*"],
           "webOrigins": ["*"],
           "standardFlowEnabled": true,
           "directAccessGrantsEnabled": true,
@@ -109,7 +109,7 @@ data:
           "protocol": "openid-connect",
           "publicClient": false,
           "secret": "keystone-cobaltcore2-secret",
-          "redirectUris": ["http://controlplane-sso-keystone.openstack.svc.cluster.local:5000/*", "https://keystone.127-0-0-1.nip.io/*", "http://keystone.127-0-0-1.nip.io/*"],
+          "redirectUris": ["https://controlplane-sso-keystone.openstack.svc:5000/*", "https://keystone.127-0-0-1.nip.io/*", "http://keystone.127-0-0-1.nip.io/*"],
           "webOrigins": ["*"],
           "standardFlowEnabled": true,
           "directAccessGrantsEnabled": true

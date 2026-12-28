@@ -52,6 +52,10 @@ spec:
               memory: 128Mi
             limits:
               memory: 256Mi
+          env:
+            # The CA certificates of the same Secret, for urllib.
+            - name: SSL_CERT_FILE
+              value: /etc/openstack/cacert
           command: ["python3", "-c"]
           args:
             - |

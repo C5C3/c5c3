@@ -311,10 +311,12 @@ spec:
 
           # ── /v3 answers 200 on a single attempt ───────────────────────────
           # The keystone image's python, so no extra image is loaded. urlopen
-          # raises on a non-2xx answer and on a refused connection.
+          # raises on a non-2xx answer, on a refused connection and on a
+          # certificate the CA of the ControlPlane did not sign.
+          API_CA="$(kubectl get secret "${CP_NAME}-internal-ca" -n "${CP_NS}" -o 'jsonpath={.data.ca\.crt}' | base64 -d)"
           if ! kubectl run c5c3-hc-v3 --image=ghcr.io/c5c3/keystone:2026.1 --rm -i --restart=Never \
-            -n "${CP_NS}" --command -- \
-            python3 -c "import sys,urllib.request; r=urllib.request.urlopen('http://${KEYSTONE_CR}.${CP_NS}.svc:5000/v3', timeout=10); print('HTTP', r.status); sys.exit(0 if r.status == 200 else 1)"; then
+            -n "${CP_NS}" --env "API_CA=${API_CA}" --command -- \
+            python3 -c "import os,ssl,sys,urllib.request; r=urllib.request.urlopen('https://${KEYSTONE_CR}.${CP_NS}.svc:5000/v3', timeout=10, context=ssl.create_default_context(cadata=os.environ['API_CA'])); print('HTTP', r.status); sys.exit(0 if r.status == 200 else 1)"; then
             fail "FAIL: Keystone /v3 did not answer 200 when the ControlPlane first reported Ready"
           fi
           echo "OK: Keystone /v3 answered 200 on the first attempt."

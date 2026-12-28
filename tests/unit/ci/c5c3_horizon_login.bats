@@ -47,6 +47,8 @@ setup() {
   stub_on sleep '*'
   stub_on kubectl 'get secret controlplane-keystone-keystone-admin-credentials -n openstack -o jsonpath={.data.password}' \
     --out-raw "$(printf '%s' "$PASSWORD" | base64)"
+  stub_on kubectl 'get secret controlplane-keystone-internal-ca -n openstack -o jsonpath={.data.ca\\.crt}' \
+    --out-raw "$(printf ca-pem | base64)"
   stub_on kubectl 'run cp-horizon-login *' --exec '
 IFS= read -r -d "" program || true
 printf "%s" "$program" >"$STUB_DIR/state/program.py"'
@@ -87,8 +89,8 @@ echo 'the step goes on'"
 # The kubectl call that starts the client pod, as calls.log holds it.
 login_pod() {
   echo "kubectl run cp-horizon-login --image=ghcr.io/c5c3/keystone:2026.1 --rm -i --restart=Never" \
-    "-n openstack --env HORIZON_BASE=http://$HORIZON.openstack.svc:8080" \
-    "--env OS_PASSWORD=$PASSWORD --env HORIZON_SESSION_BACKEND=$1 --command -- python3 -"
+    "-n openstack --env HORIZON_BASE=https://$HORIZON.openstack.svc:8080" \
+    "--env API_CA=ca-pem --env OS_PASSWORD=$PASSWORD --env HORIZON_SESSION_BACKEND=$1 --command -- python3 -"
 }
 
 @test "the login hands image, base URL, backend and namespace to its client pod" {

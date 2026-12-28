@@ -158,7 +158,7 @@ spec:
   - try:
     - script:
         timeout: 6m
-        content: CHAOS_WORKLOAD_ADMIN_SECRET=cp-ku-rot-keystone-admin-credentials ../lib/workload.sh start keystoneuser-rotation-keystone-outage -- --streams token --keystone "http://cp-ku-rot-keystone.${NAMESPACE}.svc:5000/v3"
+        content: CHAOS_WORKLOAD_ADMIN_SECRET=cp-ku-rot-keystone-admin-credentials CHAOS_WORKLOAD_CA_SECRET=cp-ku-rot-trust-bundle ../lib/workload.sh start keystoneuser-rotation-keystone-outage -- --streams token --keystone "https://cp-ku-rot-keystone.${NAMESPACE}.svc:5000/v3"
     catch:
     - *cp-dump
     - *workload-dump

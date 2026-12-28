@@ -178,6 +178,8 @@ run_resolve() {
     "$block" "tests/e2e/c5c3/remote-compute/**"
   assert_contains "the filter lists the bus probe both suites call" \
     "$block" "tests/e2e/c5c3/probe-bus-tls.sh"
+  assert_contains "the filter lists the listener probe the full-chain suite calls" \
+    "$block" "tests/e2e/c5c3/probe-api-tls.sh"
   assert_contains "the filter lists the Job log script its suites share" \
     "$block" "tests/e2e/c5c3/completed-job-log.sh"
   assert_contains "the filter lists the GlitchTip Link 7f applies" \
@@ -199,6 +201,8 @@ run_resolve() {
   block=$(filter_block tests_controlplane_sso)
   assert_contains "the federated suite has a filter of its own" \
     "$block" "tests/e2e-controlplane-sso/**"
+  assert_contains "the federated suite runs on a change of the listener probe it calls" \
+    "$block" "tests/e2e/c5c3/probe-api-tls.sh"
 
   block=$(filter_block tests_external_keystone)
   assert_contains "the External-mode suite has a filter of its own" \

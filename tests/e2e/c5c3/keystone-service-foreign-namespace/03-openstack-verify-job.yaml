@@ -37,6 +37,8 @@ spec:
         env:
         - name: OS_CLIENT_CONFIG_FILE
           value: /etc/openstack/clouds.yaml
+        - name: OS_CACERT
+          value: /etc/openstack/ca.crt
         command: ["/bin/sh", "-c"]
         args:
         - |

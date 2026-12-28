@@ -288,6 +288,45 @@ spec:
               proxyImage:
                 repository: ghcr.io/c5c3/keystone-federation-proxy
                 tag: dev
+    # Both listeners refuse clear text once the Gateway has accepted the policy
+    # that names the CA of the ControlPlane, so the browser flows of step 5
+    # reach the pods over TLS. For Keystone the listener is the federation
+    # proxy.
+    - assert:
+        resource:
+          apiVersion: gateway.networking.k8s.io/v1
+          kind: BackendTLSPolicy
+          metadata:
+            name: controlplane-sso-keystone
+            namespace: openstack
+          status:
+            (ancestors[0].conditions[?type == 'Accepted']):
+            - status: "True"
+    - assert:
+        resource:
+          apiVersion: gateway.networking.k8s.io/v1
+          kind: BackendTLSPolicy
+          metadata:
+            name: controlplane-sso-horizon
+            namespace: openstack
+          status:
+            (ancestors[0].conditions[?type == 'Accepted']):
+            - status: "True"
+    - assert:
+        resource:
+          apiVersion: c5c3.io/v1alpha1
+          kind: ControlPlane
+          metadata:
+            name: controlplane-sso
+            namespace: openstack
+          status:
+            apiTLS:
+              phase: Enforced
+            (conditions[?type == 'APITLSReady']):
+            - status: "True"
+    - script:
+        shell: bash
+        content: ../e2e/c5c3/probe-api-tls.sh "$NAMESPACE" controlplane-sso refused keystone:5000 horizon:8080
     catch:
     - script:
         content: |
@@ -671,9 +710,10 @@ spec:
           #    A fresh domain carries no role assignments and keystone answers
           #    401 for a scope the user holds no role on, so grant professor the
           #    member role first (assignments live in SQL; the directory stays
-          #    untouched). Admin traffic goes over localhost, not the gateway.
+          #    untouched). Admin traffic goes to the Service, not the gateway.
+          #    The pod trusts the CA of its certificate through SSL_CERT_FILE.
           def admin_call(path, data=None, method=None, headers=None):
-              conn = http.client.HTTPConnection("localhost", 5000, timeout=30)
+              conn = http.client.HTTPSConnection("controlplane-sso-keystone.openstack.svc", 5000, timeout=30)
               h = {"Content-Type": "application/json"}
               h.update(headers or {})
               conn.request(method or ("POST" if data else "GET"), path, body=data, headers=h)
@@ -986,14 +1026,14 @@ spec:
           admin_password = sys.argv[1]
           DOMAIN = "cobaltcore-local"
           USER, PASSWORD = "leela", "leela-e2e"
-          BASE = "http://controlplane-sso-horizon.openstack.svc:8080"
+          BASE = "https://controlplane-sso-horizon.openstack.svc:8080"
 
           # 7b: a SQL-backed domain outside Default with one user holding the
           #     member role on it, the way step 5c grants professor. Admin
-          #     traffic goes over localhost. A 409 means an earlier attempt
+          #     traffic goes to the Service. A 409 means an earlier attempt
           #     created the object, so its id is read back instead.
           def admin_call(path, data=None, method=None, headers=None):
-              conn = http.client.HTTPConnection("localhost", 5000, timeout=30)
+              conn = http.client.HTTPSConnection("controlplane-sso-keystone.openstack.svc", 5000, timeout=30)
               h = {"Content-Type": "application/json"}
               h.update(headers or {})
               conn.request(method or ("POST" if data else "GET"), path, body=data, headers=h)

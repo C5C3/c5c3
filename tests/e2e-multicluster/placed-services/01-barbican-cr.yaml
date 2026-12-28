@@ -6,7 +6,13 @@
 #
 # The shape is tests/e2e/barbican/basic-deployment/00-barbican-cr.yaml with the
 # same two differences as the Keystone fixture: targetClusterRef, and one
-# replica instead of three.
+# replica instead of three. It also sets spec.tls, so the health probe of the
+# operator reaches the API over HTTPS through a port-forward. Keystone in this
+# suite stays on HTTP, and its probe goes through the service proxy.
+#
+# The issuer is a ClusterIssuer of the target cluster, where cert-manager signs
+# the certificate. The kind infrastructure keeps this one for server
+# certificates; a MariaDB and OVN accept every client certificate of theirs.
 #
 # keystoneEndpoint names the placed Keystone's Service on the target cluster.
 # Both services sit on the same cluster, so the in-cluster DNS name resolves
@@ -45,4 +51,7 @@ spec:
     secretRef:
       name: keystone-admin
       key: password
+  tls:
+    issuerRef:
+      name: openstack-messaging-ca-issuer
 # endregion barbican-cr

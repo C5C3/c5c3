@@ -8,7 +8,7 @@
 # Four threads POST /v3/auth/tokens with the ControlPlane's application
 # credential for 900 s. The credential comes from the per-CR k-orc-clouds-yaml
 # Secret (cloud "admin", auth_type v3applicationcredential), and its auth_url
-# is the in-cluster Keystone Service, http://cp-autoscaling-keystone.openstack.svc:5000/v3.
+# is the in-cluster Keystone Service, https://cp-autoscaling-keystone.openstack.svc:5000/v3.
 # Every request runs on a fresh connection (urllib sends Connection: close),
 # so kube-proxy spreads the load across the pods the HPA adds.
 #
@@ -49,6 +49,10 @@ spec:
               memory: 128Mi
             limits:
               memory: 256Mi
+          env:
+            # The CA certificates of the same Secret, for urllib.
+            - name: SSL_CERT_FILE
+              value: /etc/openstack/cacert
           command: ["python3", "-c"]
           args:
             - |
