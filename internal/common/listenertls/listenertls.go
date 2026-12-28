@@ -66,9 +66,12 @@ type Rendering struct {
 	certificateHash string
 }
 
+// ServesTLS reports whether the listener takes HTTPS.
+func (r Rendering) ServesTLS() bool { return r.Mode.servesTLS() }
+
 // UWSGI returns the certificate a uWSGI socket is opened with, and nil in clear text.
 func (r Rendering) UWSGI() *deployment.UWSGITLSParams {
-	if !r.Mode.servesTLS() {
+	if !r.ServesTLS() {
 		return nil
 	}
 	return &deployment.UWSGITLSParams{
@@ -78,20 +81,10 @@ func (r Rendering) UWSGI() *deployment.UWSGITLSParams {
 	}
 }
 
-// ProbeScheme returns the scheme of an HTTP probe of the listener. It is empty in
-// clear text, which the API server reads as HTTP. The kubelet does not verify the
-// certificate.
-func (r Rendering) ProbeScheme() corev1.URIScheme {
-	if !r.Mode.servesTLS() {
-		return ""
-	}
-	return corev1.URISchemeHTTPS
-}
-
 // RequestScheme returns the scheme of a request the operator sends to the listener
 // once its Deployment has rolled out: https as soon as the listener takes it.
 func (r Rendering) RequestScheme() string {
-	return scheme(r.Mode.servesTLS())
+	return scheme(r.ServesTLS())
 }
 
 // PublishedScheme returns the scheme of a URL somebody remembers, such as
@@ -118,11 +111,12 @@ func scheme(tls bool) string {
 	return "http"
 }
 
-// ApplyTo adds the annotations of the listener to template and mounts its certificate
-// into container. The files have mode 0400. The user of the container reads them through
-// the fsGroup of the pod, which every caller sets (deployment.OpenStackUID).
+// ApplyTo adds the annotations of the listener to template, mounts its certificate into
+// container and makes the HTTP probes of that container use HTTPS. The kubelet does not
+// verify the certificate. The files have mode 0400. The user of the container reads them
+// through the fsGroup of the pod, which every caller sets (deployment.OpenStackUID).
 func (r Rendering) ApplyTo(template *corev1.PodTemplateSpec, container string) {
-	if !r.Mode.servesTLS() {
+	if !r.ServesTLS() {
 		return
 	}
 	annotations := maps.Clone(template.Annotations)
@@ -149,10 +143,17 @@ func (r Rendering) ApplyTo(template *corev1.PodTemplateSpec, container string) {
 		}},
 	})
 	for i := range template.Spec.Containers {
-		if c := &template.Spec.Containers[i]; c.Name == container {
-			c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{
-				Name: VolumeName, MountPath: MountPath, ReadOnly: true,
-			})
+		c := &template.Spec.Containers[i]
+		if c.Name != container {
+			continue
+		}
+		c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{
+			Name: VolumeName, MountPath: MountPath, ReadOnly: true,
+		})
+		for _, probe := range []*corev1.Probe{c.StartupProbe, c.LivenessProbe, c.ReadinessProbe} {
+			if probe != nil && probe.HTTPGet != nil {
+				probe.HTTPGet.Scheme = corev1.URISchemeHTTPS
+			}
 		}
 	}
 }
