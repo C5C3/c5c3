@@ -43,6 +43,34 @@ spec:
     # operators/c5c3/api/v1alpha1/sizing_profiles.go, and
     # tests/unit/deploy/mariadb_applier_threads.bats keeps the two equal.
     replicaThreads: 4
+    # A member that serves a state transfer stays ready. Otherwise the primary
+    # moves away from it, while sessions that are already open keep writing to
+    # the former one, and both can fail with deadlock error 1213. MaxScale
+    # chooses the primary here, and its monitor below has a setting of its own.
+    availableWhenDonor: true
+    # mariadb-operator recovers, and so restarts, the whole cluster when its
+    # health check has no good result for clusterHealthyTimeout. The check can
+    # wait 150 seconds for a killed pod, so the default of 30 seconds restarts
+    # the two members that still serve. enabled has to be here: the CRD gives
+    # it no default, and mariadb-operator fills the block in only when it is
+    # absent, so a block with the timeout alone turns the recovery off. The
+    # cost: after the loss of all members the recovery starts after three
+    # minutes. The timeout is infraMariaDBClusterHealthyTimeout in
+    # operators/c5c3/internal/controller/reconcile_infrastructure.go, and
+    # tests/unit/deploy/mariadb_member_loss.bats keeps the two equal.
+    recovery:
+      enabled: true
+      clusterHealthyTimeout: 3m0s
+  # A member that rejoins copies the whole database from another one before it
+  # answers. mariadb-operator allows three failures, and the kubelet then kills
+  # the member in the middle of the copy. failureThreshold is one failure per
+  # GiB of spec.storage.size, and at least 30: 10 seconds per GiB are above the
+  # measured rate of about 7. Whoever changes the size changes this value too.
+  # The cost: a member that hangs during its start is restarted only after that
+  # time. tests/unit/deploy/mariadb_member_loss.bats checks the rule.
+  startupProbe:
+    periodSeconds: 10
+    failureThreshold: 100
   # Server-wide connection limit of every member. The server default of 151
   # is below the 825 connections the service database users may hold at the
   # default topology and four uWSGI threads per process. mariadb-operator
@@ -113,11 +141,18 @@ metadata:
   name: openstack-db-maxscale
   namespace: openstack
 spec:
-  # Servers and the monitor module (galeramon) are inferred from the
-  # referenced MariaDB.
+  # Servers and the module (galeramon), name and interval of the monitor are
+  # inferred from the referenced MariaDB.
   mariaDbRef:
     name: openstack-db
   replicas: 2
+  # A member that serves a state transfer stays usable for the monitor, so
+  # MaxScale does not move the primary away from it. This is the counterpart of
+  # spec.galera.availableWhenDonor of the MariaDB, which MaxScale does not read.
+  # params is a map of strings, so the value has to be quoted.
+  monitor:
+    params:
+      available_when_donor: "true"
   # One writer: readwritesplit sends autocommit reads to the replicas unless
   # max_slave_connections is 0, and with wsrep_sync_wait at 0 such a read can
   # miss a commit the primary made milliseconds earlier. The OpenStack

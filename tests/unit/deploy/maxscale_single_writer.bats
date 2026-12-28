@@ -26,10 +26,13 @@
 #  11. in no namespace other than openstack.
 #  12. MariaDB/openstack-db names openstack-db-maxscale in spec.maxScaleRef,
 #  13. in no namespace other than openstack.
+#  14. spec.monitor.params.available_when_donor is true, so the monitor keeps
+#      a primary that serves a state transfer, and the writer does not move.
+#  15. That value is a YAML string, for the reason of check 6.
 #
 # kustomize build deploy/overlays/kind/infrastructure runs second, and the test checks:
 #
-#  14. The kind overlay renders no MaxScale/openstack-db-maxscale.
+#  16. The kind overlay renders no MaxScale/openstack-db-maxscale.
 #
 # render (tests/lib/bats/kustomize_render.bash) skips each test without
 # kustomize or yq, and fails it when the build fails or renders nothing.
@@ -41,7 +44,7 @@ load '../../lib/bats/kustomize_render'
 
 RENDERED=""
 
-# --- Checks 1 to 13: the single-writer service of the production MaxScale ---
+# --- Checks 1 to 15: the single writer of the production MaxScale ---
 @test "MaxScale openstack/openstack-db-maxscale spec.services" {
   render "$PROJECT_ROOT/deploy/bases/infrastructure" || return
 
@@ -73,9 +76,12 @@ RENDERED=""
     "$(val MariaDB openstack-db '.spec.maxScaleRef.name')"
   assert_eq "spec.maxScaleRef names no other namespace" "" \
     "$(val MariaDB openstack-db '.spec.maxScaleRef.namespace | select(. != null and . != "openstack")')"
+  local donor='.spec.monitor.params.available_when_donor'
+  assert_eq "the monitor's available_when_donor is true" "true" "$(val "${mxs[@]}" "$donor")"
+  assert_eq "the monitor's available_when_donor is a string" '!!str' "$(val "${mxs[@]}" "$donor | tag")"
 }
 
-# --- Check 14: the kind overlay deletes the MaxScale ---
+# --- Check 16: the kind overlay deletes the MaxScale ---
 @test "the kind overlay renders no MaxScale" {
   render "$PROJECT_ROOT/deploy/overlays/kind/infrastructure" || return
 
