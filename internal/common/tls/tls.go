@@ -75,6 +75,33 @@ func EnsureCertificate(ctx context.Context, c client.Client, scheme *runtime.Sch
 	return isCertificateReady(existing), nil
 }
 
+// DeleteCertificate deletes the Certificate key if owner controls it. A Certificate of
+// that name that somebody else created stays. The Secret cert-manager wrote stays too,
+// unless cert-manager runs with --enable-certificate-owner-ref. description names the
+// Certificate in an error.
+func DeleteCertificate(ctx context.Context, c client.Client, scheme *runtime.Scheme, owner client.Object,
+	key client.ObjectKey, description string,
+) error {
+	cert := &certmanagerv1.Certificate{}
+	if err := c.Get(ctx, key, cert); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("getting %s %s: %w", description, key, err)
+	}
+	owned, err := multicluster.Controls(scheme, owner, cert)
+	if err != nil {
+		return fmt.Errorf("checking the owner of %s %s: %w", description, key, err)
+	}
+	if !owned {
+		return nil
+	}
+	if err := client.IgnoreNotFound(c.Delete(ctx, cert)); err != nil {
+		return fmt.Errorf("deleting %s %s: %w", description, key, err)
+	}
+	return nil
+}
+
 // isCertificateReady returns true if the Certificate has a Ready condition
 // with status True. A condition of an older generation speaks about the
 // certificate of the spec before the last change, such as one signed by the
