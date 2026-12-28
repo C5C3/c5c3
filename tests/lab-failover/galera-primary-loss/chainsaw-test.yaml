@@ -4,17 +4,21 @@
 
 # Lab failover test: Galera primary-component loss.
 #
-# Fault: one PodChaos pod-failure holds down, for 180 s, the member that
+# Fault: one PodChaos pod-failure holds down, for 360 s, the member that
 # MariaDB openstack-db names in status.currentPrimary and the member with
 # the next index mod 3. The third member is left without a quorum.
 #
 # Claim, phase by phase:
 #   fault     Within 60 s of AllInjected the third member reports a
-#             wsrep_cluster_status other than Primary, and MariaDB
-#             openstack-db reads GaleraReady=False.
+#             wsrep_cluster_status other than Primary. Within 240 s after
+#             that, MariaDB openstack-db reads GaleraReady=False: up to
+#             235 s from the start of the fault, which are 45 s until the
+#             last member is not ready, 10 s until the next health check
+#             and the clusterHealthyTimeout of 180 s.
 #   recovery  Once the PodChaos is gone, the mariadb-operator's Galera
-#             recovery, on its defaults, brings the three members back into
-#             one Primary component within 900 s (GALERA-OK), with no hand
+#             recovery, with the clusterHealthyTimeout of three minutes the
+#             c5c3-operator writes, brings the three members back into one
+#             Primary component within 900 s (GALERA-OK), with no hand
 #             action. The step prints status.galeraRecovery.bootstrap when
 #             the operator set it while the step ran.
 #
@@ -31,8 +35,8 @@
 # in-cluster endpoints through the fault, as the plane's admin; verify adds
 # the Placement audit of cp-ha-nova and the OVN database comparison of
 # cp-ha-neutron. The budget is an estimate until a lab run measures it.
-# Chaos budget: failures=1000 recovery=900s
-# Chaos budget measured: 2026-10-19, estimate, failures 1000, recovery 900 s
+# Chaos budget: failures=2000 recovery=900s
+# Chaos budget measured: 2026-12-28, estimate, failures 2000, recovery 900 s
 apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test
 metadata:
@@ -109,7 +113,7 @@ spec:
   # ── Step 4: The fault check, then lift the fault ───────────────────────
   - try:
     - script:
-        timeout: 8m
+        timeout: 12m
         shell: bash
         content: |
           set -euo pipefail
@@ -119,18 +123,24 @@ spec:
             case "$targets" in *" ${LF_DB}-${i} "*) ;; *) third="${LF_DB}-${i}" ;; esac
           done
           echo "the third member: ${third}"
-          # The third member has lost the Primary component, and the operator
-          # reports the cluster unhealthy.
-          lost() {
-            local st galera
+          # The third member has lost the Primary component.
+          out_of_primary() {
+            local st
             st="$(galera_member_status "$third")" || return 1
-            galera="$(cp_status mariadb "$LF_DB" GaleraReady)" || return 1
-            echo "${third}: ${st}; GaleraReady=${galera:-<none>}"
+            echo "${third}: ${st}"
             case "$st" in *" status=Primary "*) return 1 ;; esac
+          }
+          # The operator reports the cluster unhealthy, which takes it the
+          # clusterHealthyTimeout.
+          galera_not_ready() {
+            local galera
+            galera="$(cp_status mariadb "$LF_DB" GaleraReady)" || return 1
+            echo "GaleraReady=${galera:-<none>}"
             [ "$galera" = "False" ]
           }
-          lf_until 60 "${third} is out of the Primary component and GaleraReady is False" lost
-          lf_wait_expired podchaos lf-galera-primary-loss 240
+          lf_until 60 "${third} is out of the Primary component" out_of_primary
+          lf_until 240 "GaleraReady of ${LF_DB} is False" galera_not_ready
+          lf_wait_expired podchaos lf-galera-primary-loss 420
           lf_delete_chaos podchaos lf-galera-primary-loss
           ../../e2e-chaos/lib/workload.sh mark galera-primary-loss fault-end
     catch:

@@ -4291,17 +4291,18 @@ The OpenBao paths that the seed and the database onboarding wrote for
 `openstack-ha` stay; they are written only when absent and point at nothing
 once the plane is gone.
 
-"Loss" is a PodChaos `pod-failure` with `duration: "180s"`, and "kill" a
-`pod-kill` with `gracePeriod: 0`. A follower is the lowest-index member that is
-not the leader. Every selector names pods of `openstack-ha`, none of them on
-`hostNetwork`. A node drain is not possible on the lab: hvo keeps the PDB
-`kube-system/maint-<node>` with `minAvailable: 1` on every worker (see
-[Lab hypervisors](#lab-hypervisors)), so the drain suite evicts pods.
+"Loss" is a PodChaos `pod-failure` with `duration: "180s"`, or `"360s"` in
+`galera-primary-loss`, and "kill" a `pod-kill` with `gracePeriod: 0`. A
+follower is the lowest-index member that is not the leader. Every selector
+names pods of `openstack-ha`, none of them on `hostNetwork`. A node drain is
+not possible on the lab: hvo keeps the PDB `kube-system/maint-<node>` with
+`minAvailable: 1` on every worker (see [Lab hypervisors](#lab-hypervisors)), so
+the drain suite evicts pods.
 
 | Suite | Target | Fault | Streams | Fault check in the window | Recovery check, bound from fault-end | Estimated budget |
 | --- | --- | --- | --- | --- | --- | --- |
 | `galera-member-loss` | The member at `.status.currentPrimary` of MariaDB `openstack-db` | `pod-failure` 180 s | token, network, server, volume, image, placement, secret | The other two report `wsrep_cluster_size=2` and `Primary` | `GALERA-OK` within 600 s | failures=30 recovery=120s |
-| `galera-primary-loss` | The current primary and the member with the next index mod 3 | `pod-failure` 180 s on both | As above | Within 60 s the third reports a `wsrep_cluster_status` other than `Primary`, and the MariaDB reads `GaleraReady=False` | `GALERA-OK` within 900 s; the suite prints `.status.galeraRecovery.bootstrap` when it was set | failures=1000 recovery=900s |
+| `galera-primary-loss` | The current primary and the member with the next index mod 3 | `pod-failure` 360 s on both | As above | Within 60 s the third reports a `wsrep_cluster_status` other than `Primary`. Within 240 s after that the MariaDB reads `GaleraReady=False`, which waits for the `clusterHealthyTimeout` of three minutes | `GALERA-OK` within 900 s; the suite prints `.status.galeraRecovery.bootstrap` when it was set | failures=2000 recovery=900s |
 | `rabbitmq-node-loss` | `openstack-rabbitmq-server-0`, the first peer-discovery seed | `pod-failure` 180 s | token, server, volume | `server-1` lists 2 running nodes | `BROKER-OK` within 300 s | failures=40 recovery=300s |
 | `rabbitmq-minority-partition` | `server-0` against `server-1` and `server-2` | NetworkChaos `partition`, `direction: both`, 180 s | token, server, volume | `server-1` lists 2 running nodes | `BROKER-OK` within 300 s; the suite prints `cluster_partition_handling` | failures=40 recovery=300s |
 | `ovn-nb-leader-kill` | The Northbound leader | `pod-kill` | token, network | Another Northbound member leads within 30 s | `RAFT-OK` within 120 s, then `NORTHD-SYNC-OK` within 60 s | failures=10 recovery=60s |
