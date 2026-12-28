@@ -73,7 +73,7 @@ func TestReconcileHPA_EnabledCreatesHPA(t *testing.T) {
 
 	// The Deployment leaves replicas unset while the HPA owns the count, so the
 	// two controllers do not fight over it every reconcile.
-	g.Expect(buildAPIDeployment(nova, workloadArtifacts(), workloadDigests{}).Spec.Replicas).To(BeNil())
+	g.Expect(buildAPIDeployment(nova, workloadArtifacts(), workloadDigests{}, nil).Spec.Replicas).To(BeNil())
 }
 
 // One Nova owns five Deployments and only the API is autoscaled: the metadata
@@ -88,9 +88,9 @@ func TestBuildNovaHPA_TargetsTheAPIDeploymentAlone(t *testing.T) {
 
 	art := workloadArtifacts()
 	g.Expect(hpa.Spec.ScaleTargetRef.Name).
-		To(Equal(buildAPIDeployment(nova, art, workloadDigests{}).Name))
+		To(Equal(buildAPIDeployment(nova, art, workloadDigests{}, nil).Name))
 	others := map[string]*appsv1.Deployment{
-		"metadata":      buildMetadataDeployment(nova, art, workloadDigests{}),
+		"metadata":      buildMetadataDeployment(nova, art, workloadDigests{}, nil),
 		"scheduler":     buildSchedulerDeployment(nova, art, workloadDigests{}, testEgressPort),
 		"conductor":     buildConductorDeployment(nova, art, workloadDigests{}, testEgressPort),
 		"console proxy": buildConsoleProxyDeployment(nova, art, workloadDigests{}),

@@ -708,7 +708,7 @@ func TestDBArchivePodsNotSelectedByAPIService(t *testing.T) {
 
 	selector := labels.SelectorFromSet(buildAPIService(nova).Spec.Selector)
 
-	apiPodLabels := buildAPIDeployment(nova, workloadArtifacts(), workloadDigests{}).Spec.Template.Labels
+	apiPodLabels := buildAPIDeployment(nova, workloadArtifacts(), workloadDigests{}, nil).Spec.Template.Labels
 	g.Expect(selector.Matches(labels.Set(apiPodLabels))).To(BeTrue(),
 		"the API pod template must satisfy the API Service selector")
 

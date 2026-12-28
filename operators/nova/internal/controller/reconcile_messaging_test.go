@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ctrl "sigs.k8s.io/controller-runtime"
 
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/testutil/simulators"
@@ -471,7 +472,7 @@ func TestMessaging_FollowsTheTLSBlock(t *testing.T) {
 
 			var keys []string
 			for _, key := range []string{"ssl", "ssl_ca_file", "ssl_enforce_hostname_verification"} {
-				if _, ok := operatorDefaults(nova, "")["oslo_messaging_rabbit"][key]; ok {
+				if _, ok := operatorDefaults(nova, "", listenertls.Rendering{})["oslo_messaging_rabbit"][key]; ok {
 					keys = append(keys, key)
 				}
 			}

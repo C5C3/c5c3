@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	novav1alpha1 "github.com/c5c3/cobaltcore/operators/nova/api/v1alpha1"
@@ -96,7 +97,7 @@ func TestBuildConsoleProxyService(t *testing.T) {
 		"app.kubernetes.io/component": componentConsoleProxy,
 	}))
 	g.Expect(svc.Spec.Ports[0].Port).To(Equal(int32(novaConsolePort)))
-	g.Expect(consoleBaseURL(nova)).To(ContainSubstring(consoleProxyVNCPath),
+	g.Expect(consoleBaseURL(nova, "http")).To(ContainSubstring(consoleProxyVNCPath),
 		"the page the API hands a browser is the page the probe measures")
 }
 
@@ -126,7 +127,7 @@ func TestReconcileConsoleProxy_DisabledDeletesAndReportsDisabled(t *testing.T) {
 	r := newNovaTestReconciler(nova,
 		readyConsoleProxyDeployment(enabled), buildConsoleProxyService(enabled))
 
-	res, err := r.reconcileConsoleProxy(ctx, r.Client, nova, workloadArtifacts(), workloadDigests{})
+	res, err := r.reconcileConsoleProxy(ctx, r.Client, nova, workloadArtifacts(), workloadDigests{}, listenertls.Rendering{})
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue())
@@ -145,7 +146,7 @@ func TestReconcileConsoleProxy_DisabledIsIdempotent(t *testing.T) {
 	r := newNovaTestReconciler(nova)
 
 	res, err := r.reconcileConsoleProxy(context.Background(), r.Client, nova,
-		workloadArtifacts(), workloadDigests{})
+		workloadArtifacts(), workloadDigests{}, listenertls.Rendering{})
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue())
@@ -165,7 +166,7 @@ func TestReconcileConsoleProxy_ReturnsZeroOutsideAnUpgrade(t *testing.T) {
 		r := newNovaTestReconciler(nova)
 
 		res, err := r.reconcileConsoleProxy(ctx, r.Client, nova, workloadArtifacts(),
-			workloadTestDigests())
+			workloadTestDigests(), listenertls.Rendering{})
 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(res.IsZero()).To(BeTrue())
@@ -182,7 +183,7 @@ func TestReconcileConsoleProxy_ReturnsZeroOutsideAnUpgrade(t *testing.T) {
 		r := newNovaTestReconciler(nova, readyConsoleProxyDeployment(nova))
 
 		res, err := r.reconcileConsoleProxy(ctx, r.Client, nova, workloadArtifacts(),
-			workloadDigests{})
+			workloadDigests{}, listenertls.Rendering{})
 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(res.IsZero()).To(BeTrue())
@@ -205,7 +206,7 @@ func TestReconcileConsoleProxy_RollingUpdateHoldsUntilConverged(t *testing.T) {
 		surging.Status.Replicas++
 		r := newNovaTestReconciler(nova, surging)
 
-		res, err := r.reconcileConsoleProxy(ctx, r.Client, nova, workloadArtifacts(), workloadDigests{})
+		res, err := r.reconcileConsoleProxy(ctx, r.Client, nova, workloadArtifacts(), workloadDigests{}, listenertls.Rendering{})
 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
@@ -219,7 +220,7 @@ func TestReconcileConsoleProxy_RollingUpdateHoldsUntilConverged(t *testing.T) {
 		nova := rollingUpdateNova()
 		r := newNovaTestReconciler(nova, readyConsoleProxyDeployment(nova))
 
-		res, err := r.reconcileConsoleProxy(ctx, r.Client, nova, workloadArtifacts(), workloadDigests{})
+		res, err := r.reconcileConsoleProxy(ctx, r.Client, nova, workloadArtifacts(), workloadDigests{}, listenertls.Rendering{})
 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(res.IsZero()).To(BeTrue())
@@ -247,7 +248,7 @@ func TestReconcileConsoleProxy_ApplyFailureWrapsTheError(t *testing.T) {
 			r := failingApplyReconciler(boom, tc.kind, consoleProxyName(nova), nova)
 
 			_, err := r.reconcileConsoleProxy(context.Background(), r.Client, nova,
-				workloadArtifacts(), workloadDigests{})
+				workloadArtifacts(), workloadDigests{}, listenertls.Rendering{})
 
 			g.Expect(err).To(MatchError(boom))
 			g.Expect(err).To(MatchError(ContainSubstring(tc.wrap)))
@@ -297,7 +298,7 @@ func TestReconcileConsoleProxy_DeleteFailureWrapsTheError(t *testing.T) {
 				readyConsoleProxyDeployment(enabled), buildConsoleProxyService(enabled))
 
 			_, err := r.reconcileConsoleProxy(context.Background(), r.Client, nova,
-				workloadArtifacts(), workloadDigests{})
+				workloadArtifacts(), workloadDigests{}, listenertls.Rendering{})
 
 			g.Expect(err).To(MatchError(boom))
 			g.Expect(err).To(MatchError(ContainSubstring(tc.wrap)))

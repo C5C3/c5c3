@@ -25,6 +25,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/healthcheck"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	mctestutil "github.com/c5c3/cobaltcore/internal/common/testutil/multicluster"
@@ -81,10 +82,10 @@ func novaPodTemplates(nova *novav1alpha1.Nova, trust *commontls.TrustBundle) map
 		return testutil.PodTemplate{PodTemplateSpec: deploy.Spec.Template, Rolls: true}
 	}
 	return map[string]testutil.PodTemplate{
-		"api":            rolls(buildAPIDeployment(nova, art, digests)),
+		"api":            rolls(buildAPIDeployment(nova, art, digests, nil)),
 		"scheduler":      rolls(buildSchedulerDeployment(nova, art, digests, testEgressPort)),
 		"conductor":      rolls(buildConductorDeployment(nova, art, digests, testEgressPort)),
-		"metadata":       rolls(buildMetadataDeployment(nova, art, digests)),
+		"metadata":       rolls(buildMetadataDeployment(nova, art, digests, nil)),
 		"console-proxy":  rolls(buildConsoleProxyDeployment(nova, art, digests)),
 		"db-archive":     {PodTemplateSpec: dbArchiveCronJob(nova, art).Spec.JobTemplate.Spec.Template},
 		"db-sync":        {PodTemplateSpec: database.SyncJob(jobs).Spec.Template},
@@ -271,7 +272,7 @@ func TestReconcileHealthCheck_WaitsForTheTrustBundle(t *testing.T) {
 	nova.Status.Endpoint = probeEndpoint
 	r := newNovaTestReconciler(nova)
 
-	res, err := r.reconcileHealthCheck(t.Context(), nova)
+	res, err := r.reconcileHealthCheck(t.Context(), nova, listenertls.Rendering{})
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
@@ -284,7 +285,7 @@ func TestReconcileHealthCheck_WaitsForTheTrustBundle(t *testing.T) {
 	nova.Status.Endpoint = ""
 	_, bundle := testutil.TLSServer(t)
 	g.Expect(r.Create(t.Context(), trustBundleSecret(map[string][]byte{"ca.crt": bundle}))).To(Succeed())
-	_, err = r.reconcileHealthCheck(t.Context(), nova)
+	_, err = r.reconcileHealthCheck(t.Context(), nova, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	cond = conditions.GetCondition(nova.Status.Conditions, cond.Type)
 	g.Expect(cond.Reason).To(Equal(conditionReasonEndpointNotReady))
@@ -386,6 +387,17 @@ func TestNovaComputeAPIClient_UsesTheNovaTrustBundle(t *testing.T) {
 		g.Expect(getOver(t, pass.doer, url)).To(Succeed())
 		g.Expect(resolve(t, r).doer).To(BeIdenticalTo(pass.doer), "one client per bundle keeps its connections")
 	})
+	t.Run("a Nova that serves TLS", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		nova := trustingNovaForCompute()
+		nova.Status.TLS = &commonv1.ListenerTLSStatus{ClearText: commonv1.ListenerClearTextRefuse}
+		r := newNovaComputeTestReconciler(nil, nova, novaServiceUserSecret("pw"),
+			trustBundleSecret(map[string][]byte{"ca.crt": bundle}))
+		r.HTTPClient = nil
+		pass := resolve(t, r)
+		g.Expect(pass.computeURL).To(Equal("https://nova.openstack.svc.cluster.local:8774"))
+		g.Expect(getOver(t, pass.doer, url)).To(Succeed())
+	})
 	t.Run("a Nova that names none", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 		r := newNovaComputeTestReconciler(nil, readyNovaForCompute(), novaServiceUserSecret("pw"))
@@ -463,17 +475,38 @@ func TestNovaComputeAPIClient_ReturnsOtherReadErrors(t *testing.T) {
 	g.Expect(novaComputeCondition(cr, conditionTypeNovaReady).Reason).To(Equal(conditionReasonNovaError))
 }
 
+// A terminating pool whose bundle is gone drains over the host's roots as long as the
+// Nova serves plain HTTP. Without the CA of a Nova that serves TLS it waits, and keeps
+// its finalizer.
 func TestNovaComputeAPIClient_DrainsWithoutTheTrustBundle(t *testing.T) {
 	g := NewGomegaWithT(t)
-	r := newNovaComputeTestReconciler(nil, trustingNovaForCompute(), novaServiceUserSecret("pw"))
+	nova := trustingNovaForCompute()
+	r := newNovaComputeTestReconciler(nil, nova, novaServiceUserSecret("pw"))
 	r.HTTPClient = nil
-	pass := &novaComputePass{}
+	cr, pass := deletingPool(novaComputeDrainFinalizer), &novaComputePass{}
 
-	res, err := r.reconcileNovaComputeNova(t.Context(), deletingPool(novaComputeDrainFinalizer), pass)
+	res, err := r.reconcileNovaComputeNova(t.Context(), cr, pass)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue())
 	g.Expect(pass.doer).To(BeIdenticalTo(http.DefaultClient))
+	g.Expect(pass.computeURL).To(HavePrefix("http://"))
+
+	nova.Status.TLS = &commonv1.ListenerTLSStatus{ClearText: commonv1.ListenerClearTextRefuse}
+	cr.Status.Nodes = []novav1alpha1.NovaComputeNodeStatus{entry(testNodeName, novav1alpha1.NovaComputeNodeActive)}
+	r = newNovaComputeTestReconciler(nil, append(controlPlaneObjects(), cr)...)
+	r.HTTPClient = nil
+	stored := &novav1alpha1.Nova{}
+	g.Expect(r.Get(t.Context(), client.ObjectKeyFromObject(nova), stored)).To(Succeed())
+	stored.Spec = nova.Spec
+	g.Expect(r.Update(t.Context(), stored)).To(Succeed())
+	stored.Status.TLS = nova.Status.TLS
+	g.Expect(r.Status().Update(t.Context(), stored)).To(Succeed())
+
+	g.Expect(reconcilePool(t, r).RequeueAfter).To(BeNumerically(">", 0))
+	got := getPool(t, r)
+	g.Expect(got.Finalizers).To(ConsistOf(novaComputeDrainFinalizer))
+	g.Expect(novaComputeCondition(got, conditionTypeNovaReady).Reason).To(Equal(commontls.ReasonWaitingForTrustBundle))
 }
 
 func TestNovaComputeDelete_ForgetsTheTrustClient(t *testing.T) {

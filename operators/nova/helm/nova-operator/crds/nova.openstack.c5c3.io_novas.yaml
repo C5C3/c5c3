@@ -97,6 +97,9 @@ spec:
               spec.messaging.tls names is the trust anchor it verifies the broker against.
               A VerticalPodAutoscaler beside the HPA would act on the utilization signal
               the HPA scales on, so the two are rejected together.
+              A listener that refuses clear text takes both protocols before it goes back to HTTP,
+              so its clients can follow. An operator from before spec.tls, whose apply would drop
+              the block, is held back by the same rule.
             properties:
               api:
                 description: |-
@@ -10241,6 +10244,56 @@ spec:
                 required:
                 - name
                 type: object
+              tls:
+                description: |-
+                  TLS makes the compute API, the metadata API and the console proxy serve
+                  HTTPS with one certificate each that the cert-manager issuer it names signs.
+                  The ports stay the same. With clearText: Accept, every listener answers HTTP
+                  beside HTTPS. With Refuse, the default, it answers HTTPS alone, once every
+                  pod takes both and the Gateways of the exposed ones verify the certificates.
+                  ListenerTLSReady reports what it waits for.
+
+                  The block can be removed only while it says Accept. Without it, every
+                  listener serves HTTP. The ControlPlane operator sets this field on the Nova
+                  it owns.
+                properties:
+                  clearText:
+                    default: Refuse
+                    description: |-
+                      ClearText says what a listener does with a clear-text request. Refuse
+                      serves HTTPS alone. Accept serves both protocols on the one port, for the
+                      time clients move to HTTPS or for a Gateway that cannot reach a backend over
+                      TLS.
+
+                      The block can be removed only while it says Accept: a listener that refuses
+                      clear text takes both protocols before it goes back to HTTP.
+                    enum:
+                    - Refuse
+                    - Accept
+                    type: string
+                  issuerRef:
+                    description: IssuerRef names the cert-manager issuer of the listener
+                      certificates.
+                    properties:
+                      kind:
+                        default: ClusterIssuer
+                        description: |-
+                          Kind selects the issuer scope. An Issuer is looked up in every namespace
+                          that requests a certificate from it; a ClusterIssuer has no namespace.
+                        enum:
+                        - Issuer
+                        - ClusterIssuer
+                        type: string
+                      name:
+                        description: Name is the issuer's name.
+                        minLength: 1
+                        type: string
+                    required:
+                    - name
+                    type: object
+                required:
+                - issuerRef
+                type: object
               trustBundleSecretRef:
                 description: |-
                   TrustBundleSecretRef names the Secret key that holds a PEM bundle of CA
@@ -10313,6 +10366,9 @@ spec:
                 spec.autoscaling scales the same Deployment
               rule: '!(has(self.autoscaling) && has(self.api) && has(self.api.deployment)
                 && has(self.api.deployment.verticalAutoscaling))'
+            - message: spec.tls can be removed only while spec.tls.clearText is Accept
+              rule: '!has(oldSelf.tls) || has(self.tls) || oldSelf.tls.clearText ==
+                ''Accept'''
           status:
             description: NovaStatus defines the observed state of Nova.
             properties:
@@ -10531,6 +10587,20 @@ spec:
                   TargetRelease is the spec.openStackRelease being converged to during an
                   active upgrade.
                 type: string
+              tls:
+                description: |-
+                  TLS reports what the running pods serve. It is empty until every pod takes
+                  HTTPS, says Accept while a pod may still take HTTP, and Refuse once all of
+                  them refuse it.
+                properties:
+                  clearText:
+                    description: |-
+                      ClearText is Refuse once every pod of every listener refuses clear text,
+                      and Accept before that.
+                    type: string
+                required:
+                - clearText
+                type: object
               upgradePhase:
                 description: |-
                   UpgradePhase is the current expand-migrate-contract phase during an active

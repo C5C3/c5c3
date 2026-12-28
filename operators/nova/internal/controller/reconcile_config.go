@@ -21,6 +21,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/config"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/keystoneauth"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
@@ -163,11 +164,21 @@ const metadataOverlay = "[neutron]\nservice_metadata_proxy = true\n"
 // children open the schema, before they check the token. With the shared
 // document's -1 every connection made during an outage would leave a child that
 // stays until the database returns, even after its browser left.
-var novncproxyOverlay = fmt.Sprintf(
-	"[DEFAULT]\nweb = %s\n\n[api_database]\nconnection =\n\n"+
-		"[database]\nmax_retries = 10\n\n"+
-		"[vnc]\nnovncproxy_host = %s\nnovncproxy_port = %d\n",
-	novncWebPath, novncproxyListenAddress, novaConsolePort)
+//
+// With TLS, cert and key name the mounted certificate. The proxy then tells the two
+// protocols apart by the first byte of a connection, and ssl_only closes the ones in
+// clear text.
+func novncproxyOverlay(console listenertls.Rendering) string {
+	tls := ""
+	if files := console.UWSGI(); files != nil {
+		tls = fmt.Sprintf("ssl_only = %t\ncert = %s\nkey = %s\n", !files.AcceptClearText, files.CertFile, files.KeyFile)
+	}
+	return fmt.Sprintf(
+		"[DEFAULT]\nweb = %s\n%s\n[api_database]\nconnection =\n\n"+
+			"[database]\nmax_retries = 10\n\n"+
+			"[vnc]\nnovncproxy_host = %s\nnovncproxy_port = %d\n",
+		novncWebPath, tls, novncproxyListenAddress, novaConsolePort)
+}
 
 // schedulerOverlay is the scheduler's role overlay. The worker count is a
 // per-process value, so it lives beside the process rather than in the document
@@ -223,8 +234,10 @@ type configArtifacts struct {
 //
 // The step publishes a revision and never deletes one: the history is pruned by
 // pruneConfigHistory once the pass has rolled every consumer onto it.
+//
+// console is what the console proxy serves, which its overlay renders.
 func (r *NovaReconciler) reconcileConfig(ctx context.Context, children client.Client,
-	nova *novav1alpha1.Nova,
+	nova *novav1alpha1.Nova, console listenertls.Rendering,
 ) (ctrl.Result, configArtifacts, error) {
 	// The extraConfig ownership guard is a pure function of the spec. The
 	// ExtraConfigHealthy condition it maintains is informational and deliberately
@@ -243,7 +256,7 @@ func (r *NovaReconciler) reconcileConfig(ctx context.Context, children client.Cl
 
 	// extraConfig overrides the operator defaults (the true escape hatch); the
 	// ownership guard above reports what it took over.
-	defaults := operatorDefaults(nova, cache.ResolveServers(&nova.Spec.Cache, managed))
+	defaults := operatorDefaults(nova, cache.ResolveServers(&nova.Spec.Cache, managed), console)
 	merged := config.MergeDefaults(nova.Spec.ExtraConfig, defaults)
 	// The TLS of the message bus is not the user's to override. A CR stored before the
 	// webhook refused ssl_enforce_hostname_verification still carries it.
@@ -253,8 +266,8 @@ func (r *NovaReconciler) reconcileConfig(ctx context.Context, children client.Cl
 	// name or value injects further INI lines into the rendered section, and the
 	// webhook never sees a CR written past admission. Sections are checked in
 	// name order so the reported one is the same on every pass. The four overlays
-	// are not checked: each is built from a constant and an integer, so no CR
-	// value reaches them.
+	// are not checked: each is built from constants, an integer and the mode of a
+	// listener, so no CR value reaches them.
 	for _, section := range slices.Sorted(maps.Keys(merged)) {
 		if err := config.CheckNoControlChars(section, merged[section]); err != nil {
 			markConfigFailed(nova, err)
@@ -272,7 +285,7 @@ func (r *NovaReconciler) reconcileConfig(ctx context.Context, children client.Cl
 		metadataConfDataKey:   metadataOverlay,
 		schedulerConfDataKey:  schedulerOverlay(effectiveWorkers(nova.Spec.Scheduler.Workers)),
 		conductorConfDataKey:  conductorOverlay(effectiveWorkers(nova.Spec.Conductor.Workers)),
-		novncproxyConfDataKey: novncproxyOverlay,
+		novncproxyConfDataKey: novncproxyOverlay(console),
 	}
 	if logging := commonv1.EffectiveLogging(nova.Spec.Logging); logging.Format == "json" {
 		data[loggingINIDataKey] = config.RenderLoggingConf(logging.Level)
@@ -356,16 +369,18 @@ func (r *NovaReconciler) podReferences(children client.Client, nova *novav1alpha
 // operatorDefaults builds the operator-owned nova.conf sections from the CRD
 // spec: the static [DEFAULT]/[api]/[oslo_*] scaffolding, the two placeholder
 // connection strings, the Keystone sections, the client sections of the services
-// nova calls, and the console-proxy switch. It is a pure function of the spec
-// and cacheServers, the list cache.ResolveServers returned (no cluster access),
-// so the registry drift-guard test can call it directly to assert the rendered
+// nova calls, and the console-proxy switch. It is a pure function of the resource,
+// of cacheServers, the list cache.ResolveServers returned, and of what the console
+// proxy renders (no cluster access), so the registry drift-guard test can call it directly to assert the rendered
 // defaults stay in lockstep with novav1alpha1.OwnedConfigKeys.
 //
 // [DEFAULT] host is deliberately absent. Every process registers under its own
 // pod name, which is what lets the scheduler and conductor replicas hold
 // separate service records and elect a leader among themselves; one shared
 // identity would collapse the fleet into a single record.
-func operatorDefaults(nova *novav1alpha1.Nova, cacheServers string) map[string]map[string]string {
+func operatorDefaults(
+	nova *novav1alpha1.Nova, cacheServers string, console listenertls.Rendering,
+) map[string]map[string]string {
 	spec := &nova.Spec
 	logging := commonv1.EffectiveLogging(spec.Logging)
 	params := clientSectionParams(spec)
@@ -446,7 +461,7 @@ func operatorDefaults(nova *novav1alpha1.Nova, cacheServers string) map[string]m
 			"build_failure_weight_multiplier": buildFailureWeightMultiplier,
 			"shuffle_best_same_weighed_hosts": shuffleBestSameWeighedHosts,
 		},
-		"vnc": vncSection(nova),
+		"vnc": vncSection(nova, consoleScheme(nova, console)),
 		// The session the quota-set and flavor-access APIs look a project up
 		// through (nova/api/openstack/identity.py). Only the API reads it, with
 		// the token of the request it serves, so the section carries the request
@@ -587,17 +602,28 @@ func barbicanSection(spec *novav1alpha1.NovaSpec) map[string]string {
 	return section
 }
 
+// consoleScheme returns the scheme of the console URL in the nova.conf of the control
+// plane. It is https once status.tls is set, and from the first render on for a proxy that
+// starts with TLS alone: waiting for status.tls would roll every Deployment of a new Nova
+// a second time.
+func consoleScheme(nova *novav1alpha1.Nova, console listenertls.Rendering) string {
+	if nova.Status.TLS == nil {
+		return console.PublishedScheme()
+	}
+	return listenertls.StatusScheme(nova.Status.TLS)
+}
+
 // vncSection renders [vnc], the block that decides whether an instance offers a
 // console at all. A disabled proxy renders the switch off and no base URL: the
 // URL names a Service that is not projected, and an address nothing answers is
 // worse than no console offer.
-func vncSection(nova *novav1alpha1.Nova) map[string]string {
+func vncSection(nova *novav1alpha1.Nova, scheme string) map[string]string {
 	if !nova.Spec.ConsoleProxyEnabled() {
 		return map[string]string{"enabled": "false"}
 	}
 	return map[string]string{
 		"enabled":             "true",
-		"novncproxy_base_url": consoleBaseURL(nova),
+		"novncproxy_base_url": consoleBaseURL(nova, scheme),
 	}
 }
 
@@ -606,13 +632,13 @@ func vncSection(nova *novav1alpha1.Nova) map[string]string {
 // through one, because the browser reaching that URL sits outside the cluster.
 // Without a gateway the URL is the cluster-local Service, which is what a
 // deployment whose consoles are reached from inside the cluster (an e2e suite,
-// say) needs.
-func consoleBaseURL(nova *novav1alpha1.Nova) string {
+// say) needs, and scheme is its scheme.
+func consoleBaseURL(nova *novav1alpha1.Nova, scheme string) string {
 	if gateway := nova.Spec.ConsoleProxy.Gateway; gateway != nil {
 		return "https://" + gateway.Hostname + consoleProxyVNCPath
 	}
-	return fmt.Sprintf("http://%s.%s.svc.cluster.local:%d%s",
-		consoleProxyName(nova), nova.Namespace, novaConsolePort, consoleProxyVNCPath)
+	return fmt.Sprintf("%s://%s.%s.svc.cluster.local:%d%s",
+		scheme, consoleProxyName(nova), nova.Namespace, novaConsolePort, consoleProxyVNCPath)
 }
 
 // lastGoodArtifacts returns the config ConfigMap the running Nova API Deployment

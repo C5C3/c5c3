@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/c5c3/cobaltcore/internal/common/config"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	mctestutil "github.com/c5c3/cobaltcore/internal/common/testutil/multicluster"
@@ -1472,7 +1473,7 @@ func TestReconcileComputeConfig_NoMemcachedServersForAManagedList(t *testing.T) 
 	r := newNovaTestReconciler(nova, testutil.MemcachedWithServerList(testNamespace, testMemcachedName,
 		"memcached-0.memcached.openstack.svc:11211", "memcached-1.memcached.openstack.svc:11211"))
 
-	_, art, err := r.reconcileConfig(context.Background(), r.Client, nova)
+	_, art, err := r.reconcileConfig(context.Background(), r.Client, nova, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	var cm corev1.ConfigMap
 	g.Expect(r.Get(context.Background(), client.ObjectKey{Namespace: testNamespace, Name: art.configMapName}, &cm)).To(Succeed())

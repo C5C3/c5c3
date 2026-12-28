@@ -16,6 +16,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	novav1alpha1 "github.com/c5c3/cobaltcore/operators/nova/api/v1alpha1"
@@ -30,6 +31,9 @@ const (
 // componentMetadata is the app.kubernetes.io/component value of the metadata
 // pods, and the name suffix of their Deployment and Service.
 const componentMetadata = "metadata"
+
+// novaMetadataContainerName is the container that runs the metadata API.
+const novaMetadataContainerName = "nova-metadata"
 
 // metadataName returns the name of the metadata Deployment and of the Service
 // in front of it. The Neutron metadata agent of every compute node dials that
@@ -52,9 +56,10 @@ func metadataName(nova *novav1alpha1.Nova) string {
 // rollout has converged, so the contract phase cannot run against a front end
 // still on the old image.
 func (r *NovaReconciler) reconcileMetadata(ctx context.Context, children client.Client,
-	nova *novav1alpha1.Nova, art configArtifacts, digests workloadDigests,
+	nova *novav1alpha1.Nova, art configArtifacts, digests workloadDigests, listener listenertls.Rendering,
 ) (ctrl.Result, error) {
-	deploy := buildMetadataDeployment(nova, art, digests)
+	deploy := buildMetadataDeployment(nova, art, digests, listener.UWSGI())
+	listener.ApplyTo(&deploy.Spec.Template, novaMetadataContainerName)
 	ready, err := deployment.EnsureDeployment(ctx, children, r.Scheme, nova, deploy)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("ensuring metadata Deployment: %w", err)
@@ -102,9 +107,10 @@ func (r *NovaReconciler) reconcileMetadata(ctx context.Context, children client.
 //
 // It takes no autoscaling and no PodDisruptionBudget. The request rate is set by
 // the instance population rather than by users, and a budget would only protect
-// a front end whose clients (the metadata agent of each compute node) retry.
+// a front end whose clients (the metadata agent of each compute node) retry. tls is the
+// certificate of the uWSGI socket, nil for HTTP.
 func buildMetadataDeployment(nova *novav1alpha1.Nova, art configArtifacts,
-	digests workloadDigests,
+	digests workloadDigests, tls *deployment.UWSGITLSParams,
 ) *appsv1.Deployment {
 	volumes, mounts := novaWorkloadVolumes(nova, art, roleMetadata)
 	processes, threads := deployment.EffectiveUWSGIConcurrency(nova.Spec.Metadata.UWSGI, novav1alpha1.DefaultMetadataUWSGIThreads)
@@ -119,10 +125,10 @@ func buildMetadataDeployment(nova *novav1alpha1.Nova, art configArtifacts,
 		Autoscaling:    nil,
 		DefaultMemory:  commonv1.MemoryForProcesses(commonv1.DefaultMemoryPerProcess(), processes, threads),
 		Container: deployment.ContainerParams{
-			Name:            "nova-metadata",
+			Name:            novaMetadataContainerName,
 			Image:           nova.Spec.Image.Reference(),
 			ImagePullPolicy: nova.Spec.Image.EffectivePullPolicy(),
-			Command:         novaUWSGICommand(nova.Spec.Metadata.UWSGI, novaMetadataPort, novaMetadataWSGIModule, novav1alpha1.DefaultMetadataUWSGIThreads),
+			Command:         novaUWSGICommand(nova.Spec.Metadata.UWSGI, novaMetadataPort, novaMetadataWSGIModule, novav1alpha1.DefaultMetadataUWSGIThreads, tls),
 			Env:             novaWorkloadEnv(nova, roleMetadata),
 			Ports: []corev1.ContainerPort{{
 				Name:          "nova-metadata",

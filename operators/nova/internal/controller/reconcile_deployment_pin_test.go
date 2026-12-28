@@ -776,7 +776,7 @@ func TestPinNovaAPIDeployment(t *testing.T) {
 				t.Run(release, func(t *testing.T) {
 					expectGolden(t,
 						renderYAML(t, buildAPIDeployment(atRelease(tc.nova(), release),
-							workloadArtifacts(), tc.digests)),
+							workloadArtifacts(), tc.digests, nil)),
 						strings.ReplaceAll(tc.golden, "2026.1", release))
 				})
 			}

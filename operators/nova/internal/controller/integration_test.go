@@ -894,7 +894,7 @@ func TestIntegrationNova_Lifecycle(t *testing.T) {
 
 		cur := &novav1alpha1.Nova{}
 		g.Expect(c.Get(ctx, novaKey, cur)).To(Succeed())
-		g.Expect(cur.Status.Endpoint).To(Equal(internalNovaURL(cur)),
+		g.Expect(cur.Status.Endpoint).To(Equal(internalNovaURL(cur, "http")),
 			"without a gateway the endpoint is the cluster-local Service address")
 	})
 
@@ -1453,4 +1453,51 @@ func TestIntegration_DatabaseTLS_FollowsTheMariaDB(t *testing.T) {
 	createNovaPrerequisites(t, ctx, c, ns)
 
 	commontestutil.ExpectDatabaseTLSFollowsMariaDB(t, ctx, c, integrationNovaCR("nova", ns, nil), integrationMariaDBName)
+}
+
+func TestIntegration_ListenerTLS_WalksToHTTPSAndBack(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+
+	c, ctx, _ := setupEnvTestWithController(t)
+	ns := createTestNamespace(t, ctx, c)
+	createNovaPrerequisites(t, ctx, c, ns)
+	gateway := func(hostname string) *commonv1.GatewaySpec {
+		return &commonv1.GatewaySpec{
+			ParentRef: commonv1.GatewayParentRefSpec{Name: commontestutil.ListenerTLSGateway}, Hostname: hostname,
+		}
+	}
+	nova := integrationNovaCR("nova", ns, nil)
+	for _, db := range []*commonv1.DatabaseSpec{&nova.Spec.APIDatabase, &nova.Spec.Database} {
+		db.ClusterRef, db.Host = nil, "db.example.com"
+	}
+	nova.Spec.KeystonePublicEndpoint = "https://keystone.example.com/v3"
+	nova.Spec.Gateway = gateway("nova.example.com")
+	nova.Spec.Metadata.Gateway = gateway("nova-metadata.example.com")
+	nova.Spec.ConsoleProxy.Gateway = gateway("console.example.com")
+	NewGomegaWithT(t).Expect(c.Create(ctx, nova)).To(Succeed(), "create the Nova CR")
+
+	reported := false
+	commontestutil.ListenerTLSWalk{
+		Client: c, CR: nova,
+		Listeners: []commontestutil.WalkedListener{
+			{Name: "nova", Container: novaAPIContainerName, Bind: ":8774", Route: "nova"},
+			{Name: "nova-metadata", Container: novaMetadataContainerName, Bind: ":8775", Route: "nova-metadata"},
+			{Name: "nova-novncproxy", Container: "novncproxy", Route: "nova-console"},
+		},
+		Drive: func(ctx context.Context, g Gomega) {
+			dbSync := &batchv1.Job{}
+			err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: "nova-" + dbSyncJobSuffix}, dbSync)
+			g.Expect(client.IgnoreNotFound(err)).NotTo(HaveOccurred())
+			if err == nil && !reported {
+				writeCellsReport(t, ctx, c, dbSync)
+				reported = true
+			}
+		},
+		AtTLS: func(ctx context.Context, g Gomega) {
+			proxy, config := &appsv1.Deployment{}, &corev1.ConfigMap{}
+			g.Expect(c.Get(ctx, client.ObjectKey{Namespace: ns, Name: "nova-novncproxy"}, proxy)).To(Succeed())
+			g.Expect(c.Get(ctx, client.ObjectKey{Namespace: ns, Name: mountedConfigMapName(&proxy.Spec.Template.Spec)}, config)).To(Succeed())
+			g.Expect(config.Data[novncproxyConfDataKey]).To(ContainSubstring("ssl_only = true\n"))
+		},
+	}.Run(t, ctx)
 }

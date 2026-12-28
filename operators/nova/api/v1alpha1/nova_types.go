@@ -85,6 +85,10 @@ type NovaList struct {
 // A VerticalPodAutoscaler beside the HPA would act on the utilization signal
 // the HPA scales on, so the two are rejected together.
 // +kubebuilder:validation:XValidation:rule="!(has(self.autoscaling) && has(self.api) && has(self.api.deployment) && has(self.api.deployment.verticalAutoscaling))",message="spec.api.deployment.verticalAutoscaling cannot be set while spec.autoscaling scales the same Deployment"
+// A listener that refuses clear text takes both protocols before it goes back to HTTP,
+// so its clients can follow. An operator from before spec.tls, whose apply would drop
+// the block, is held back by the same rule.
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.tls) || has(self.tls) || oldSelf.tls.clearText == 'Accept'",message="spec.tls can be removed only while spec.tls.clearText is Accept"
 type NovaSpec struct {
 	// OpenStackRelease names the OpenStack release this operator deploys and
 	// drives. It governs install/upgrade release tracking:
@@ -382,6 +386,19 @@ type NovaSpec struct {
 	// ControlPlane operator sets this field on the Nova it owns.
 	// +optional
 	TrustBundleSecretRef *commonv1.SecretRefSpec `json:"trustBundleSecretRef,omitempty"`
+
+	// TLS makes the compute API, the metadata API and the console proxy serve
+	// HTTPS with one certificate each that the cert-manager issuer it names signs.
+	// The ports stay the same. With clearText: Accept, every listener answers HTTP
+	// beside HTTPS. With Refuse, the default, it answers HTTPS alone, once every
+	// pod takes both and the Gateways of the exposed ones verify the certificates.
+	// ListenerTLSReady reports what it waits for.
+	//
+	// The block can be removed only while it says Accept. Without it, every
+	// listener serves HTTP. The ControlPlane operator sets this field on the Nova
+	// it owns.
+	// +optional
+	TLS *commonv1.ListenerTLSSpec `json:"tls,omitempty"`
 
 	// Suspend pauses the operator's reconciliation of this resource. While it is
 	// true the operator creates, updates and deletes nothing for it: no
@@ -759,6 +776,12 @@ type NovaStatus struct {
 	// every pod that mounts the config follow it.
 	// +optional
 	MessagingTLS *commonv1.MessagingTLSStatus `json:"messagingTLS,omitempty"`
+
+	// TLS reports what the running pods serve. It is empty until every pod takes
+	// HTTPS, says Accept while a pod may still take HTTP, and Refuse once all of
+	// them refuse it.
+	// +optional
+	TLS *commonv1.ListenerTLSStatus `json:"tls,omitempty"`
 
 	// Endpoint is the Nova API endpoint URL clients use.
 	Endpoint string `json:"endpoint,omitempty"`

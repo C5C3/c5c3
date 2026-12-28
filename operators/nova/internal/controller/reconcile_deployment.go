@@ -21,6 +21,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
@@ -160,19 +161,19 @@ func componentSelectorLabels(nova *novav1alpha1.Nova, component string) map[stri
 // internalNovaURL is the cluster-local Service URL of the Nova API: what
 // status.endpoint reports without a gateway, and what an in-cluster client
 // dials.
-func internalNovaURL(nova *novav1alpha1.Nova) string {
-	return fmt.Sprintf("http://%s.%s.svc.cluster.local:%d", nova.Name, nova.Namespace, novaAPIPort)
+func internalNovaURL(nova *novav1alpha1.Nova, scheme string) string {
+	return fmt.Sprintf("%s://%s.%s.svc.cluster.local:%d", scheme, nova.Name, nova.Namespace, novaAPIPort)
 }
 
 // novaStatusEndpoint is the URL clients read off the CR: the gateway hostname
 // while the API is exposed through one, and the cluster-local Service address
 // otherwise. It renders the same shape as the sibling operators, the public
 // scheme with a trailing slash.
-func novaStatusEndpoint(nova *novav1alpha1.Nova) string {
+func novaStatusEndpoint(nova *novav1alpha1.Nova, scheme string) string {
 	if nova.Spec.Gateway != nil {
 		return fmt.Sprintf("https://%s/", nova.Spec.Gateway.Hostname)
 	}
-	return internalNovaURL(nova)
+	return internalNovaURL(nova, scheme)
 }
 
 // effectiveInstalledRelease returns the release the pods of this CR run against:
@@ -197,9 +198,10 @@ func effectiveInstalledRelease(nova *novav1alpha1.Nova) string {
 // shared document and the logging file out of it and leaves the four role
 // overlays to the processes that own them.
 func (r *NovaReconciler) reconcileDeployment(ctx context.Context, children client.Client,
-	nova *novav1alpha1.Nova, art configArtifacts, digests workloadDigests,
+	nova *novav1alpha1.Nova, art configArtifacts, digests workloadDigests, listener listenertls.Rendering,
 ) (ctrl.Result, error) {
-	deploy := buildAPIDeployment(nova, art, digests)
+	deploy := buildAPIDeployment(nova, art, digests, listener.UWSGI())
+	listener.ApplyTo(&deploy.Spec.Template, novaAPIContainerName)
 	ready, err := deployment.EnsureDeployment(ctx, children, r.Scheme, nova, deploy)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("ensuring Deployment: %w", err)
@@ -277,7 +279,7 @@ func (r *NovaReconciler) reconcileDeployment(ctx context.Context, children clien
 		return ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}, nil
 	}
 
-	nova.Status.Endpoint = novaStatusEndpoint(nova)
+	nova.Status.Endpoint = novaStatusEndpoint(nova, listener.PublishedScheme())
 
 	// An available API whose rollout has not finished still serves from old
 	// replicas, so it is not Ready for this generation. The pass still runs the
@@ -380,9 +382,10 @@ const novaAPIContainerName = "nova-api"
 
 // buildAPIDeployment constructs the desired Nova API Deployment: the compute API
 // as a WSGI application under uWSGI, reading the rendered config and holding no
-// state of its own beyond the scratch directories every process needs.
+// state of its own beyond the scratch directories every process needs. tls is the
+// certificate of the uWSGI socket, nil for HTTP.
 func buildAPIDeployment(nova *novav1alpha1.Nova, art configArtifacts,
-	digests workloadDigests,
+	digests workloadDigests, tls *deployment.UWSGITLSParams,
 ) *appsv1.Deployment {
 	volumes, mounts := novaWorkloadVolumes(nova, art, roleAPI)
 	apiProcesses, apiThreads := deployment.EffectiveUWSGIConcurrency(nova.Spec.API.UWSGI, novav1alpha1.DefaultAPIUWSGIThreads)
@@ -400,7 +403,7 @@ func buildAPIDeployment(nova *novav1alpha1.Nova, art configArtifacts,
 			Name:            novaAPIContainerName,
 			Image:           nova.Spec.Image.Reference(),
 			ImagePullPolicy: nova.Spec.Image.EffectivePullPolicy(),
-			Command:         novaUWSGICommand(nova.Spec.API.UWSGI, novaAPIPort, novaAPIWSGIModule, novav1alpha1.DefaultAPIUWSGIThreads),
+			Command:         novaUWSGICommand(nova.Spec.API.UWSGI, novaAPIPort, novaAPIWSGIModule, novav1alpha1.DefaultAPIUWSGIThreads, tls),
 			Env:             novaWorkloadEnv(nova, roleAPI),
 			Ports: []corev1.ContainerPort{{
 				Name:          "nova-api",
@@ -440,12 +443,13 @@ func buildAPIDeployment(nova *novav1alpha1.Nova, art configArtifacts,
 // operators: nova's WSGI entry points take no arguments and read the documents
 // they load from OS_NOVA_CONFIG_DIR and OS_NOVA_CONFIG_FILES, which
 // novaWorkloadEnv sets for both front ends.
-func novaUWSGICommand(uwsgi *novav1alpha1.UWSGISpec, port int32, module string, defaultThreads int32) []string {
+func novaUWSGICommand(uwsgi *novav1alpha1.UWSGISpec, port int32, module string, defaultThreads int32, tls *deployment.UWSGITLSParams) []string {
 	return deployment.BuildUWSGICommand(deployment.UWSGICommandParams{
 		UWSGI:          uwsgi,
 		DefaultThreads: defaultThreads,
 		Bind:           fmt.Sprintf(":%d", port),
 		Module:         module,
+		TLS:            tls,
 	})
 }
 

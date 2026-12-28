@@ -199,8 +199,8 @@ type NovaComputeReconciler struct {
 	Resolver commonmulticluster.ClusterResolver
 
 	// HTTPClient is the Keystone and Nova client seam. Production leaves it nil:
-	// a placed Nova is then reached through its cluster's service proxy and a
-	// local one with localNovaClient. Tests inject computeapitest.Fake.
+	// novaClient then resolves how the Nova is reached. Tests inject
+	// computeapitest.Fake.
 	HTTPClient healthcheck.HTTPDoer
 
 	// TrustClients holds, per NovaCompute CR, the HTTP client that trusts the
