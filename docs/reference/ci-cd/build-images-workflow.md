@@ -44,6 +44,7 @@ and pull-request and publish runs use different supply-chain steps. See
 | Resolve OVN version script | `hack/ci-resolve-ovn-version.sh` |
 | Resolve hvo commit script | `hack/ci-resolve-hvo-commit.sh` |
 | Resolve kna commit script | `hack/ci-resolve-kna-commit.sh` |
+| Seed tool cache script | `hack/ci-seed-tool-cache.sh` |
 | Libvirt keeper tag script | `hack/ci-tag-libvirt-keeper.sh` |
 | Generate option catalog script | `hack/gen-option-catalog.sh` |
 | Resolve test ref script | `hack/resolve-test-ref.sh` |
@@ -243,6 +244,14 @@ inline sequence that was previously duplicated for each image type.
 - **`image` mode** (PR events): Scans the image directly with Grype. No SARIF upload, no
   SBOM generation, no attestation, no signing. The scan keeps the tooling exercised on
   PRs and is where `fail-build` turns into a severity gate once one is wanted.
+
+**Scanner versions:** `hack/ci-seed-tool-cache.sh` installs syft and Grype before the
+Anchore actions run. It downloads the pinned release with six retries, checks it against
+the pinned checksum and puts it into the runner's tool cache, where both actions look
+first. Without that entry they run the `install.sh` of the tool's `main` branch, which
+retries none of its requests to GitHub. To move a version, change it in the script
+together with the two checksums from `<tool>_<version>_checksums.txt` of the release. The
+image jobs stay red while they do not match.
 
 **Usage:** Every merge job calls this composite action through
 `merge-manifest-and-attest`, and the build jobs through `build-nix-image`.

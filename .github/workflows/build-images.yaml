@@ -69,6 +69,7 @@ name: Build Images
       - hack/ci-resolve-ovn-version.sh
       - hack/ci-resolve-hvo-commit.sh
       - hack/ci-resolve-kna-commit.sh
+      - hack/ci-seed-tool-cache.sh
       - hack/resolve-test-ref.sh
       - hack/gen-option-catalog.sh
       - hack/keystone-preflight.py
@@ -330,6 +331,7 @@ jobs:
               - 'hack/ci-resolve-ovn-version.sh'
               - 'hack/ci-resolve-hvo-commit.sh'
               - 'hack/ci-resolve-kna-commit.sh'
+              - 'hack/ci-seed-tool-cache.sh'
               - 'hack/resolve-test-ref.sh'
               - 'hack/gen-option-catalog.sh'
 
