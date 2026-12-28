@@ -160,7 +160,8 @@ func (r *NovaComputeReconciler) reconcileNovaComputeNova(ctx context.Context, cr
 func (r *NovaComputeReconciler) localNovaClient(ctx context.Context, cr *novav1alpha1.NovaCompute,
 	nova *novav1alpha1.Nova, novaChildren client.Reader,
 ) (*http.Client, error) {
-	local, err := r.TrustClients.ResolveClient(ctx, novaChildren, client.ObjectKeyFromObject(cr), nova.Namespace, nova.Spec.TrustBundleSecretRef)
+	local, err := r.TrustClients.ResolveClient(ctx, novaChildren, client.ObjectKeyFromObject(cr),
+		commontls.ServerCA{Namespace: nova.Namespace, BundleRef: nova.Spec.TrustBundleSecretRef}, "", nil)
 	if errors.Is(err, commontls.ErrTrustBundleUnavailable) && !cr.DeletionTimestamp.IsZero() {
 		return http.DefaultClient, nil
 	}

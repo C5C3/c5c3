@@ -5,6 +5,7 @@
 package reconcile
 
 import (
+	"crypto/x509"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -132,6 +133,79 @@ func TestHealthProbeDoer(t *testing.T) {
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(get(t, doer, "http://barbican.openstack.svc.cluster.local:9311/healthcheck")).To(Succeed())
 		g.Expect(*paths).To(Equal([]string{placedPath}))
+	})
+	// The service proxy accepts any certificate, so the probe of an API with TLS goes
+	// through a port-forward and verifies the pod itself.
+	placedTLS := func(t *testing.T, bundle func(served []byte) []byte, dnsName string) (ProbeTransport, *mctestutil.PlacedTLSService) {
+		t.Helper()
+		svc := mctestutil.NewPlacedTLSService(t, key, 9311,
+			http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), dnsName)
+		target := fake.NewClientBuilder().WithObjects(svc.Objects...).WithObjects(&corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: bundleRef.Name, Namespace: key.Namespace},
+			Data:       map[string][]byte{"ca.crt": bundle(svc.CA)},
+		}).Build()
+		return ProbeTransport{
+			Resolver:         mctestutil.ResolverFor(mctestutil.TargetCluster{Config: svc.Config, Client: target}),
+			TargetClusterRef: &commonv1.TargetClusterRefSpec{Name: "remote-a"},
+			TrustClients:     &commontls.ClientCache{}, Reader: fake.NewClientBuilder().Build(),
+			Key: key, TrustBundleSecretRef: bundleRef, TLS: true, CertificateSecret: "barbican-listener-tls",
+		}, svc
+	}
+	const placedURL, placedName = "https://barbican.openstack.svc:9311/healthcheck", "barbican.openstack.svc"
+	served := func(ca []byte) []byte { return ca }
+	t.Run("a placed resource with TLS", func(t *testing.T) {
+		g := NewWithT(t)
+		p, svc := placedTLS(t, served, placedName)
+		doer, err := HealthProbeDoer(t.Context(), p)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(get(t, doer, placedURL)).To(Succeed())
+		g.Expect(svc.Paths()).To(Equal([]string{"/api/v1/namespaces/openstack/pods/barbican-0/portforward"}))
+	})
+	t.Run("a placed resource with TLS under another CA", func(t *testing.T) {
+		g := NewWithT(t)
+		p, _ := placedTLS(t, func([]byte) []byte { return bundle.Data["ca.crt"] }, placedName)
+		doer, err := HealthProbeDoer(t.Context(), p)
+		g.Expect(err).NotTo(HaveOccurred())
+		var unknown x509.UnknownAuthorityError
+		err = get(t, doer, placedURL)
+		g.Expect(errors.As(err, &unknown)).To(BeTrue(), "want an UnknownAuthorityError, got %v", err)
+	})
+	t.Run("a placed resource with TLS under another name", func(t *testing.T) {
+		g := NewWithT(t)
+		p, _ := placedTLS(t, served, "barbican.other.svc")
+		doer, err := HealthProbeDoer(t.Context(), p)
+		g.Expect(err).NotTo(HaveOccurred())
+		var hostname x509.HostnameError
+		err = get(t, doer, placedURL)
+		g.Expect(errors.As(err, &hostname)).To(BeTrue(), "want a HostnameError, got %v", err)
+	})
+	t.Run("a placed resource with TLS whose bundle is not there yet", func(t *testing.T) {
+		g := NewWithT(t)
+		p, _ := placedTLS(t, func([]byte) []byte { return nil }, placedName)
+		_, err := HealthProbeDoer(t.Context(), p)
+		g.Expect(err).To(MatchError(commontls.ErrTrustBundleUnavailable))
+	})
+	// A standalone resource names no bundle. Its certificate Secret carries the CA of
+	// a private issuer.
+	t.Run("TLS without a bundle", func(t *testing.T) {
+		g := NewWithT(t)
+		certificate := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "barbican-listener-tls", Namespace: key.Namespace},
+			Data:       map[string][]byte{"ca.crt": bundle.Data["ca.crt"]},
+		}
+		p := ProbeTransport{
+			TrustClients: &commontls.ClientCache{}, Reader: fake.NewClientBuilder().WithObjects(certificate).Build(),
+			Key: key, TLS: true, CertificateSecret: certificate.Name,
+		}
+		doer, err := HealthProbeDoer(t.Context(), p)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(get(t, doer, server.URL)).To(Succeed())
+
+		// A public issuer writes no ca.crt, and the public roots do not know this server.
+		p.TrustClients, p.Reader = &commontls.ClientCache{}, fake.NewClientBuilder().Build()
+		doer, err = HealthProbeDoer(t.Context(), p)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(get(t, doer, server.URL)).To(MatchError(ContainSubstring("certificate")))
 	})
 	t.Run("an injected client wins over the proxy and the bundle", func(t *testing.T) {
 		g := NewWithT(t)

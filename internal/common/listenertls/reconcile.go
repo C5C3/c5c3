@@ -350,7 +350,7 @@ func (f *flow) ensureCertificates(ctx context.Context) error {
 		if l.Disabled {
 			continue
 		}
-		key := client.ObjectKey{Namespace: f.owner.GetNamespace(), Name: l.Name + certificateSuffix}
+		key := client.ObjectKey{Namespace: f.owner.GetNamespace(), Name: CertificateSecretName(l.Name)}
 		if f.Spec != nil {
 			if !available {
 				l.certificateReason = ReasonCertificateError
@@ -473,7 +473,7 @@ func (f *flow) deleteCertificates(ctx context.Context, also func(*listener) bool
 		if !serves {
 			return nil
 		}
-		key := client.ObjectKey{Namespace: f.owner.GetNamespace(), Name: l.Name + certificateSuffix}
+		key := client.ObjectKey{Namespace: f.owner.GetNamespace(), Name: CertificateSecretName(l.Name)}
 		if err := commontls.DeleteCertificate(ctx, f.c, f.scheme, f.owner, key, "listener Certificate"); err != nil {
 			return err
 		}
@@ -662,7 +662,7 @@ func (f *flow) render(l *listener, mode Mode) Rendering {
 	if !mode.servesTLS() {
 		return Rendering{}
 	}
-	return Rendering{Mode: mode, secretName: l.Name + certificateSuffix, certificateHash: l.certificateHash()}
+	return Rendering{Mode: mode, secretName: CertificateSecretName(l.Name), certificateHash: l.certificateHash()}
 }
 
 // keep returns the rendering the live Deployment of l has, so a missing certificate
@@ -673,7 +673,7 @@ func (f *flow) keep(l *listener) Rendering {
 	}
 	return Rendering{
 		Mode:            l.mode(),
-		secretName:      l.Name + certificateSuffix,
+		secretName:      CertificateSecretName(l.Name),
 		certificateHash: l.deploy.Spec.Template.Annotations[CertificateHashAnnotation],
 	}
 }

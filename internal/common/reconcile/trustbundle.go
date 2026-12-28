@@ -49,29 +49,63 @@ type ProbeTransport struct {
 	TargetClusterRef *commonv1.TargetClusterRefSpec
 	// TrustClients keeps the client of the resource Key between passes.
 	TrustClients *commontls.ClientCache
-	// Reader reads the trust bundle Secret in the namespace of Key.
+	// Reader reads the Secrets of a resource that is not placed, in the namespace of
+	// Key.
 	Reader client.Reader
 	Key    types.NamespacedName
 	// TrustBundleSecretRef is the bundle the resource names, or nil.
 	TrustBundleSecretRef *commonv1.SecretRefSpec
+	// TLS says that the API serves HTTPS, and CertificateSecret names the Secret of
+	// its certificate then.
+	TLS               bool
+	CertificateSecret string
 }
 
-// HealthProbeDoer returns the client that probes the API of a resource. An
-// injected client wins. A placed resource is probed through the service proxy of
-// the target API server, because its Service URL resolves on that cluster and
-// nowhere else. Every other resource is probed with the client that trusts the
-// bundle it names, or with http.DefaultClient when it names none. WaitForTrustBundle
-// takes the error.
+// placed reports whether the resource runs on a target cluster.
+func (p ProbeTransport) placed() bool { return p.Resolver != nil && p.TargetClusterRef != nil }
+
+// HealthProbeDoer returns the client that probes the API of a resource
+// (ServiceDoer). An error that is not about the trust bundle names the target
+// cluster. WaitForTrustBundle takes the error.
 func HealthProbeDoer(ctx context.Context, p ProbeTransport) (commonmulticluster.HTTPDoer, error) {
+	doer, err := ServiceDoer(ctx, p)
+	if err != nil && p.placed() {
+		return nil, fmt.Errorf("resolving the health-probe transport for target cluster %q: %w", p.TargetClusterRef.Name, err)
+	}
+	return doer, err
+}
+
+// ServiceDoer returns the client an operator calls the API of a resource with. An
+// injected client wins.
+//
+// The Service URL of a placed resource resolves on the target cluster and nowhere
+// else. Without TLS, the service proxy of the target API server carries the request.
+// That proxy does not verify the certificate of a pod, so an API with TLS is reached
+// through a port-forward, which leaves the handshake to the client. An address that
+// names no Service is dialed directly.
+//
+// The client trusts the bundle the resource names. Without one it trusts the public
+// roots, and beside them ca.crt of the certificate Secret when the API serves TLS. It
+// is http.DefaultClient for an API that is neither placed nor serves TLS nor has a
+// bundle. A bundle that is not there is ErrTrustBundleUnavailable.
+func ServiceDoer(ctx context.Context, p ProbeTransport) (commonmulticluster.HTTPDoer, error) {
 	if p.Injected != nil {
 		return p.Injected, nil
 	}
-	doer, err := commonmulticluster.ResolveHTTPDoer(ctx, p.Resolver, p.TargetClusterRef, nil)
+	if p.placed() && !p.TLS {
+		return commonmulticluster.ResolveHTTPDoer(ctx, p.Resolver, p.TargetClusterRef, nil)
+	}
+
+	ca := commontls.ServerCA{Namespace: p.Key.Namespace, BundleRef: p.TrustBundleSecretRef}
+	if p.TLS {
+		ca.CertificateSecret = p.CertificateSecret
+	}
+	if !p.placed() {
+		return p.TrustClients.ResolveClient(ctx, p.Reader, p.Key, ca, "", nil)
+	}
+	dialer, reader, err := commonmulticluster.ResolveServiceDialer(ctx, p.Resolver, p.TargetClusterRef)
 	if err != nil {
-		return nil, fmt.Errorf("resolving the health-probe transport for target cluster %q: %w", p.TargetClusterRef.Name, err)
+		return nil, err
 	}
-	if doer != nil {
-		return doer, nil
-	}
-	return p.TrustClients.ResolveClient(ctx, p.Reader, p.Key, p.Key.Namespace, p.TrustBundleSecretRef)
+	return p.TrustClients.ResolveClient(ctx, reader, p.Key, ca, p.TargetClusterRef.Name, dialer.DialContext)
 }

@@ -101,6 +101,10 @@ func (r Rendering) PublishedScheme() string {
 	return scheme(r.Mode == ModeTLS)
 }
 
+// CertificateSecretName returns the Secret with the certificate of the listener
+// service.
+func CertificateSecretName(service string) string { return service + certificateSuffix }
+
 // StatusScheme returns the scheme a client uses that knows a resource by its status
 // alone. A set status.tls says that every listener takes HTTPS.
 func StatusScheme(status *commonv1.ListenerTLSStatus) string {

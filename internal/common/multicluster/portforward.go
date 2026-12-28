@@ -27,6 +27,9 @@ import (
 	"k8s.io/client-go/transport/spdy"
 	"k8s.io/streaming/pkg/httpstream"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	mcruntime "sigs.k8s.io/multicluster-runtime/pkg/multicluster"
+
+	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 )
 
 // PortForwardDialer opens a TCP path to a cluster-local Service on a target
@@ -85,6 +88,22 @@ func NewPortForwardDialer(cfg *rest.Config, reader client.Reader) (*PortForwardD
 	}
 
 	return &PortForwardDialer{apiServer: apiServer, reader: reader, transport: transport, upgrader: upgrader}, nil
+}
+
+// ResolveServiceDialer returns the dialer for the Services of the target cluster ref
+// names, and that cluster's client. The caller reads the CA of a Service with the client,
+// because it is where the pods of the Service run. The resolver's error is returned
+// unwrapped, as by ResolveHTTPDoer.
+func ResolveServiceDialer(ctx context.Context, resolver ClusterResolver, ref *commonv1.TargetClusterRefSpec) (*PortForwardDialer, client.Client, error) {
+	cl, err := resolver.GetCluster(ctx, mcruntime.ClusterName(ref.Name))
+	if err != nil {
+		return nil, nil, err
+	}
+	dialer, err := NewPortForwardDialer(cl.GetConfig(), cl.GetAPIReader())
+	if err != nil {
+		return nil, nil, err
+	}
+	return dialer, cl.GetClient(), nil
 }
 
 // DialContext opens a connection to addr, for an http.Transport to use in place

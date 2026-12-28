@@ -5,6 +5,7 @@
 package tls
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -27,7 +28,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 )
@@ -126,17 +129,127 @@ func TestClientCache_ResolveClient(t *testing.T) {
 		Data:       map[string][]byte{"ca.crt": ca.pem},
 	}).Build()
 	var cache ClientCache
+	bundle := func(name string) ServerCA {
+		return ServerCA{Namespace: "ns", BundleRef: &commonv1.SecretRefSpec{Name: name}}
+	}
 
-	none, err := cache.ResolveClient(t.Context(), reader, testKey, "ns", nil)
+	none, err := cache.ResolveClient(t.Context(), reader, testKey, ServerCA{Namespace: "ns"}, "", nil)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(none).To(BeIdenticalTo(http.DefaultClient))
 
-	trusting, err := cache.ResolveClient(t.Context(), reader, testKey, "ns", &commonv1.SecretRefSpec{Name: "bundle"})
+	trusting, err := cache.ResolveClient(t.Context(), reader, testKey, bundle("bundle"), "", nil)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(get(t, trusting, server.URL)).To(Equal(http.StatusNoContent))
 
-	_, err = cache.ResolveClient(t.Context(), reader, testKey, "ns", &commonv1.SecretRefSpec{Name: "absent"})
+	_, err = cache.ResolveClient(t.Context(), reader, testKey, bundle("absent"), "", nil)
 	g.Expect(err).To(MatchError(ErrTrustBundleUnavailable))
+}
+
+// The same resource has one client per target cluster, and each connection is opened with
+// the dial of the latest pass: the credentials of the cluster may have changed.
+func TestClientCache_ResolveClient_targetCluster(t *testing.T) {
+	g := NewWithT(t)
+	ca := newTestCA(t, "ca")
+	server := newTLSServer(t, ca)
+	reader := fake.NewClientBuilder().WithObjects(&corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "bundle", Namespace: "ns"},
+		Data:       map[string][]byte{"ca.crt": ca.pem},
+	}).Build()
+	var cache ClientCache
+	trust := ServerCA{Namespace: "ns", BundleRef: &commonv1.SecretRefSpec{Name: "bundle"}}
+	var dialed []string
+	through := func(name string) DialFunc {
+		return func(ctx context.Context, network, _ string) (net.Conn, error) {
+			dialed = append(dialed, name)
+			return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
+		}
+	}
+
+	local, err := cache.ResolveClient(t.Context(), reader, testKey, trust, "", nil)
+	g.Expect(err).NotTo(HaveOccurred())
+	first, err := cache.ResolveClient(t.Context(), reader, testKey, trust, "remote-a", through("old credentials"))
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(first).NotTo(BeIdenticalTo(local))
+	g.Expect(get(t, first, server.URL)).To(Equal(http.StatusNoContent))
+	first.CloseIdleConnections()
+
+	second, err := cache.ResolveClient(t.Context(), reader, testKey, trust, "remote-a", through("new credentials"))
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(second).To(BeIdenticalTo(first))
+	g.Expect(get(t, second, server.URL)).To(Equal(http.StatusNoContent))
+	g.Expect(dialed).To(Equal([]string{"old credentials", "new credentials"}))
+
+	other, err := cache.ResolveClient(t.Context(), reader, testKey, trust, "remote-b", through("another cluster"))
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(other).NotTo(BeIdenticalTo(first))
+	cache.Forget(testKey)
+	g.Expect(cache.clients).To(BeEmpty(), "the clients of every cluster are forgotten")
+}
+
+// Without a bundle the client trusts the public roots and ca.crt of the certificate
+// Secret. A read that fails is not taken for a Secret without a CA.
+func TestClientCache_ResolveClient_certificateSecret(t *testing.T) {
+	g := NewWithT(t)
+	ca := newTestCA(t, "private issuer")
+	server := newTLSServer(t, ca)
+	reader := fake.NewClientBuilder().WithObjects(&corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "ks-listener-tls", Namespace: "ns"},
+		Data:       map[string][]byte{"ca.crt": ca.pem},
+	}).Build()
+	var cache ClientCache
+	trust := ServerCA{Namespace: "ns", CertificateSecret: "ks-listener-tls"}
+
+	c, err := cache.ResolveClient(t.Context(), reader, testKey, trust, "", nil)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(get(t, c, server.URL)).To(Equal(http.StatusNoContent))
+
+	refused := errors.New("etcdserver: request timed out")
+	failing := fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			return refused
+		},
+	}).Build()
+	_, err = cache.ResolveClient(t.Context(), failing, testKey, trust, "", nil)
+	g.Expect(err).To(MatchError(refused))
+	g.Expect(err).To(MatchError(ContainSubstring("ns/ks-listener-tls")))
+}
+
+// A new CA of the issuer replaces the cached client. Without the Secret the public roots
+// remain.
+func TestClientCache_ResolveClient_changedIssuerCA(t *testing.T) {
+	g := NewWithT(t)
+	former, next := newTestCA(t, "issuer"), newTestCA(t, "next issuer")
+	renewed := newTLSServer(t, next)
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "ks-listener-tls", Namespace: "ns"},
+		Data:       map[string][]byte{"ca.crt": former.pem},
+	}
+	reader := fake.NewClientBuilder().WithObjects(secret).Build()
+	var cache ClientCache
+	resolve := func() *http.Client {
+		t.Helper()
+		c, err := cache.ResolveClient(t.Context(), reader, testKey,
+			ServerCA{Namespace: "ns", CertificateSecret: "ks-listener-tls"}, "", nil)
+		g.Expect(err).NotTo(HaveOccurred())
+		return c
+	}
+	before := resolve()
+
+	g.Expect(reader.Get(t.Context(), client.ObjectKeyFromObject(secret), secret)).To(Succeed())
+	secret.Data["ca.crt"] = next.pem
+	g.Expect(reader.Update(t.Context(), secret)).To(Succeed())
+	changed := resolve()
+	g.Expect(changed).NotTo(BeIdenticalTo(before))
+	g.Expect(get(t, changed, renewed.URL)).To(Equal(http.StatusNoContent))
+
+	g.Expect(reader.Delete(t.Context(), secret)).To(Succeed())
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, renewed.URL, http.NoBody)
+	g.Expect(err).NotTo(HaveOccurred())
+	response, err := resolve().Do(req)
+	if err == nil {
+		_ = response.Body.Close()
+	}
+	g.Expect(err).To(MatchError(ContainSubstring("certificate signed by unknown authority")))
 }
 
 func TestClientCache_Forget(t *testing.T) {
