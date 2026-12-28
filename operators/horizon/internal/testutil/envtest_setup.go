@@ -6,6 +6,7 @@
 package testutil
 
 import (
+	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	esov1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	vpav1 "k8s.io/autoscaler/vertical-pod-autoscaler/pkg/apis/autoscaling.k8s.io/v1"
@@ -19,7 +20,7 @@ import (
 var SkipIfEnvTestUnavailable = commonenvtest.SkipIfEnvTestUnavailable
 
 // horizon is the envtest layout of the Horizon operator. The reconciler
-// registers ESO, Gateway API and the VerticalPodAutoscaler.
+// registers ESO, Gateway API, cert-manager and the VerticalPodAutoscaler.
 var horizon = commonenvtest.Operator{
 	Name: "Horizon",
 	Dir:  commonenvtest.CallerModuleDir(),
@@ -27,6 +28,7 @@ var horizon = commonenvtest.Operator{
 		esov1.AddToScheme,
 		gatewayv1.Install,
 		vpav1.AddToScheme,
+		certmanagerv1.AddToScheme,
 	},
 }
 

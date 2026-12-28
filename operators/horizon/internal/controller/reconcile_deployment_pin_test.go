@@ -375,6 +375,7 @@ func TestPinHorizonDeployment(t *testing.T) {
 
 			got, err := yaml.Marshal(buildHorizonDeployment(
 				tc.horizon(), "test-horizon-config", tc.secretKeyHash, nil,
+				nil,
 			))
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(string(got)).To(Equal(tc.golden),

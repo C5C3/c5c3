@@ -24,6 +24,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
@@ -61,7 +62,7 @@ func TestBuildHorizonDeployment_Shape(t *testing.T) {
 	g := NewGomegaWithT(t)
 	h := testHorizon()
 
-	deploy := buildHorizonDeployment(h, "test-horizon-config-abc12345", "digest123", nil)
+	deploy := buildHorizonDeployment(h, "test-horizon-config-abc12345", "digest123", nil, nil)
 
 	g.Expect(deploy.Name).To(Equal("test-horizon"))
 	g.Expect(deploy.Spec.Replicas).To(HaveValue(Equal(int32(3))))
@@ -135,7 +136,7 @@ func TestBuildHorizonDeployment_Shape(t *testing.T) {
 func TestUWSGICommand_GracefulShutdown(t *testing.T) {
 	g := NewGomegaWithT(t)
 
-	cmd := uwsgiCommand(horizonv1alpha1.DefaultUWSGIProcesses, horizonv1alpha1.DefaultUWSGIThreads)
+	cmd := uwsgiCommand(horizonv1alpha1.DefaultUWSGIProcesses, horizonv1alpha1.DefaultUWSGIThreads, nil)
 	want := deployment.UWSGIGracefulShutdownArgs()
 
 	g.Expect(cmd).NotTo(ContainElement("--die-on-term"))
@@ -154,7 +155,7 @@ func TestUWSGICommand_GracefulShutdown(t *testing.T) {
 func TestUWSGICommand_HTTPKeepAlive(t *testing.T) {
 	g := NewGomegaWithT(t)
 
-	cmd := uwsgiCommand(horizonv1alpha1.DefaultUWSGIProcesses, horizonv1alpha1.DefaultUWSGIThreads)
+	cmd := uwsgiCommand(horizonv1alpha1.DefaultUWSGIProcesses, horizonv1alpha1.DefaultUWSGIThreads, nil)
 
 	i := slices.Index(cmd, "--http")
 	g.Expect(i).To(BeNumerically(">=", 0), "the command must carry --http")
@@ -173,7 +174,7 @@ func TestUWSGICommand_HTTPKeepAlive(t *testing.T) {
 func TestUWSGICommand_BufferSize(t *testing.T) {
 	g := NewGomegaWithT(t)
 
-	cmd := uwsgiCommand(horizonv1alpha1.DefaultUWSGIProcesses, horizonv1alpha1.DefaultUWSGIThreads)
+	cmd := uwsgiCommand(horizonv1alpha1.DefaultUWSGIProcesses, horizonv1alpha1.DefaultUWSGIThreads, nil)
 
 	j := slices.Index(cmd, "--buffer-size")
 	g.Expect(j).To(BeNumerically(">=", 0), "the command must carry --buffer-size")
@@ -196,7 +197,7 @@ func TestUWSGICommand_BufferSize(t *testing.T) {
 func TestUWSGICommand_MaxFD(t *testing.T) {
 	g := NewGomegaWithT(t)
 
-	cmd := uwsgiCommand(horizonv1alpha1.DefaultUWSGIProcesses, horizonv1alpha1.DefaultUWSGIThreads)
+	cmd := uwsgiCommand(horizonv1alpha1.DefaultUWSGIProcesses, horizonv1alpha1.DefaultUWSGIThreads, nil)
 	args := deployment.UWSGIMaxFDArgs()
 
 	count := 0
@@ -215,7 +216,7 @@ func TestBuildHorizonDeployment_NoHashAnnotationWhenDigestEmpty(t *testing.T) {
 	g := NewGomegaWithT(t)
 	h := testHorizon()
 
-	deploy := buildHorizonDeployment(h, "cm", "", nil)
+	deploy := buildHorizonDeployment(h, "cm", "", nil, nil)
 
 	g.Expect(deploy.Spec.Template.Annotations).NotTo(HaveKey(secretKeyHashAnnotation))
 }
@@ -234,7 +235,7 @@ func TestBuildHorizonDeployment_NoHashAnnotationWhenDigestEmpty(t *testing.T) {
 func TestBuildHorizonDeployment_StartupProbeOutlastsSlowColdStarts(t *testing.T) {
 	g := NewGomegaWithT(t)
 
-	deploy := buildHorizonDeployment(testHorizon(), "cm", "", nil)
+	deploy := buildHorizonDeployment(testHorizon(), "cm", "", nil, nil)
 	container := findContainer(t, deploy.Spec.Template.Spec.Containers, "horizon")
 
 	g.Expect(container.StartupProbe).NotTo(BeNil())
@@ -253,7 +254,7 @@ func TestBuildHorizonDeployment_AutoscalingLeavesReplicasUnmanaged(t *testing.T)
 	h := testHorizon()
 	h.Spec.Autoscaling = autoscalingSpecWithCPU(2, 5)
 
-	deploy := buildHorizonDeployment(h, "cm", "", nil)
+	deploy := buildHorizonDeployment(h, "cm", "", nil, nil)
 
 	g.Expect(deploy.Spec.Replicas).To(BeNil(),
 		"replicas must stay unmanaged when the HPA owns the count")
@@ -264,7 +265,7 @@ func TestReconcileDeployment_NotReadySetsConditionAndRequeues(t *testing.T) {
 	h := testHorizon()
 	r := newTestReconciler(testScheme(), h)
 
-	res, err := r.reconcileDeployment(context.Background(), r.Client, h, "cm-name", "", nil)
+	res, err := r.reconcileDeployment(context.Background(), r.Client, h, "cm-name", "", nil, listenertls.Rendering{})
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
@@ -282,7 +283,7 @@ func TestReconcileDeployment_ReadySetsEndpoint(t *testing.T) {
 	ctx := context.Background()
 
 	// First pass creates the Deployment; then simulate availability.
-	_, err := r.reconcileDeployment(ctx, r.Client, h, "cm-name", "", nil)
+	_, err := r.reconcileDeployment(ctx, r.Client, h, "cm-name", "", nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 
 	var deploy appsv1.Deployment
@@ -298,7 +299,7 @@ func TestReconcileDeployment_ReadySetsEndpoint(t *testing.T) {
 	}}
 	g.Expect(r.Status().Update(ctx, &deploy)).To(Succeed())
 
-	res, err := r.reconcileDeployment(ctx, r.Client, h, "cm-name", "", nil)
+	res, err := r.reconcileDeployment(ctx, r.Client, h, "cm-name", "", nil, listenertls.Rendering{})
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue())
@@ -320,7 +321,7 @@ func TestReconcileDeployment_StalledRolloutIsNotReady(t *testing.T) {
 	ctx := context.Background()
 	key := types.NamespacedName{Namespace: "default", Name: "test-horizon"}
 
-	_, err := r.reconcileDeployment(ctx, r.Client, h, "cm-name", "", nil)
+	_, err := r.reconcileDeployment(ctx, r.Client, h, "cm-name", "", nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	var deploy appsv1.Deployment
 	g.Expect(r.Get(ctx, key, &deploy)).To(Succeed())
@@ -336,7 +337,7 @@ func TestReconcileDeployment_StalledRolloutIsNotReady(t *testing.T) {
 	}}
 	g.Expect(r.Status().Update(ctx, &deploy)).To(Succeed())
 
-	res, err := r.reconcileDeployment(ctx, r.Client, h, "cm-name", "", nil)
+	res, err := r.reconcileDeployment(ctx, r.Client, h, "cm-name", "", nil, listenertls.Rendering{})
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
@@ -378,7 +379,7 @@ func TestReconcileDeployment_SelectorsNarrowOnlyAfterRollout(t *testing.T) {
 			ctx := context.Background()
 
 			// First pass creates the Deployment; then stamp the rollout state.
-			_, err := r.reconcileDeployment(ctx, r.Client, h, "cm-name", "", nil)
+			_, err := r.reconcileDeployment(ctx, r.Client, h, "cm-name", "", nil, listenertls.Rendering{})
 			g.Expect(err).NotTo(HaveOccurred())
 
 			key := types.NamespacedName{Namespace: "default", Name: "test-horizon"}
@@ -393,7 +394,7 @@ func TestReconcileDeployment_SelectorsNarrowOnlyAfterRollout(t *testing.T) {
 			}}
 			g.Expect(r.Status().Update(ctx, &deploy)).To(Succeed())
 
-			_, err = r.reconcileDeployment(ctx, r.Client, h, "cm-name", "", nil)
+			_, err = r.reconcileDeployment(ctx, r.Client, h, "cm-name", "", nil, listenertls.Rendering{})
 			g.Expect(err).NotTo(HaveOccurred())
 
 			var svc corev1.Service
@@ -409,7 +410,7 @@ func TestReconcileDeployment_SelectorsNarrowOnlyAfterRollout(t *testing.T) {
 			}
 			// Either way the dashboard pods must satisfy the Service selector,
 			// or it has no backends at all.
-			podLabels := buildHorizonDeployment(h, "cm-name", "", nil).Spec.Template.Labels
+			podLabels := buildHorizonDeployment(h, "cm-name", "", nil, nil).Spec.Template.Labels
 			g.Expect(labels.SelectorFromSet(svc.Spec.Selector).Matches(labels.Set(podLabels))).To(BeTrue())
 			// The budget covers the dashboard pods in BOTH phases, the
 			// pre-upgrade ones included. Anything else leaves the pods that are
@@ -439,7 +440,7 @@ func TestReconcileDeployment_NarrowedServiceSelectorNeverWidens(t *testing.T) {
 
 	// Pass 1 creates the Deployment; stamping full convergence and reconciling
 	// again completes the migration and narrows the Service selector.
-	_, err := r.reconcileDeployment(ctx, r.Client, h, "cm-name", "", nil)
+	_, err := r.reconcileDeployment(ctx, r.Client, h, "cm-name", "", nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	var deploy appsv1.Deployment
 	g.Expect(r.Get(ctx, key, &deploy)).To(Succeed())
@@ -452,7 +453,7 @@ func TestReconcileDeployment_NarrowedServiceSelectorNeverWidens(t *testing.T) {
 	}}
 	g.Expect(r.Status().Update(ctx, &deploy)).To(Succeed())
 
-	_, err = r.reconcileDeployment(ctx, r.Client, h, "cm-name", "", nil)
+	_, err = r.reconcileDeployment(ctx, r.Client, h, "cm-name", "", nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	var svc corev1.Service
 	g.Expect(r.Get(ctx, key, &svc)).To(Succeed())
@@ -466,7 +467,7 @@ func TestReconcileDeployment_NarrowedServiceSelectorNeverWidens(t *testing.T) {
 	deploy.Status.Replicas = 4
 	g.Expect(r.Status().Update(ctx, &deploy)).To(Succeed())
 
-	_, err = r.reconcileDeployment(ctx, r.Client, h, "cm-name", "", nil)
+	_, err = r.reconcileDeployment(ctx, r.Client, h, "cm-name", "", nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(r.Get(ctx, key, &svc)).To(Succeed())
 	g.Expect(svc.Spec.Selector).To(HaveKeyWithValue(naming.LabelKeyComponent, naming.ComponentAPI),
@@ -495,7 +496,7 @@ func TestBuildHorizonService_Port8080(t *testing.T) {
 
 	// The dashboard pods must keep satisfying the selector, or the Service
 	// would have no backends at all.
-	podLabels := buildHorizonDeployment(h, "cm", "", nil).Spec.Template.Labels
+	podLabels := buildHorizonDeployment(h, "cm", "", nil, nil).Spec.Template.Labels
 	g.Expect(labels.SelectorFromSet(svc.Spec.Selector).Matches(labels.Set(podLabels))).To(BeTrue(),
 		"the dashboard pod template must satisfy the Service selector")
 }
@@ -507,7 +508,7 @@ func TestBuildHorizonService_Port8080(t *testing.T) {
 func TestBuildHorizonDeployment_RendersResourceDefaults(t *testing.T) {
 	g := NewGomegaWithT(t)
 
-	deploy := buildHorizonDeployment(testHorizon(), "cm", "", nil)
+	deploy := buildHorizonDeployment(testHorizon(), "cm", "", nil, nil)
 
 	g.Expect(deploy.Spec.Template.Spec.Containers[0].Resources).To(Equal(testutil.RenderedResourceDefaults("912Mi")))
 }
@@ -535,7 +536,7 @@ func TestBuildHorizonDeployment_UWSGICounts(t *testing.T) {
 			h := testHorizon()
 			h.Spec.UWSGI = tc.uwsgi
 
-			container := buildHorizonDeployment(h, "cm", "", nil).Spec.Template.Spec.Containers[0]
+			container := buildHorizonDeployment(h, "cm", "", nil, nil).Spec.Template.Spec.Containers[0]
 
 			i := slices.Index(container.Command, "--processes")
 			g.Expect(i).To(BeNumerically(">=", 0), "the command must carry --processes")
@@ -603,7 +604,7 @@ func TestBuildPodDisruptionBudget_HonorsSpecBudget(t *testing.T) {
 func TestHorizonWorkloads_ImagePullPolicy(t *testing.T) {
 	podSpecs := func(o *horizonv1alpha1.Horizon) map[string]corev1.PodSpec {
 		return map[string]corev1.PodSpec{
-			"api": buildHorizonDeployment(o, "cm", "", nil).Spec.Template.Spec,
+			"api": buildHorizonDeployment(o, "cm", "", nil, nil).Spec.Template.Spec,
 		}
 	}
 
@@ -646,7 +647,7 @@ func TestHorizonWorkloads_ImagePullPolicy(t *testing.T) {
 func TestReconcileDeployment_ErrorTrackingDSNHash(t *testing.T) {
 	const annotation = "horizon.c5c3.io/error-tracking-dsn-hash"
 	reconcileDSN := func(r *HorizonReconciler, children client.Client, horizon *horizonv1alpha1.Horizon) error {
-		_, err := r.reconcileDeployment(t.Context(), children, horizon, "cm-name", "", nil)
+		_, err := r.reconcileDeployment(t.Context(), children, horizon, "cm-name", "", nil, listenertls.Rendering{})
 		return err
 	}
 	appliedAnnotations := func(g *GomegaWithT, c client.Client) map[string]string {

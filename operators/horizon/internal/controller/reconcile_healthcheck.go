@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/c5c3/cobaltcore/internal/common/healthcheck"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	horizonv1alpha1 "github.com/c5c3/cobaltcore/operators/horizon/api/v1alpha1"
 )
@@ -39,8 +40,8 @@ func (r *HorizonReconciler) evictHealthProbe(key types.NamespacedName) {
 // health check. Rendering the login page exercises Django URL routing,
 // template rendering, and the static-asset manifest without requiring a live
 // Keystone — Keystone is only contacted on login submit.
-func dashboardLoginURL(horizon *horizonv1alpha1.Horizon) string {
-	return strings.TrimSuffix(internalDashboardURL(horizon), "/") + dashboardLoginPath
+func dashboardLoginURL(horizon *horizonv1alpha1.Horizon, scheme string) string {
+	return strings.TrimSuffix(internalDashboardURL(horizon, scheme), "/") + dashboardLoginPath
 }
 
 // reconcileHealthCheck performs an HTTP GET to the cluster-local dashboard
@@ -48,7 +49,8 @@ func dashboardLoginURL(horizon *horizonv1alpha1.Horizon) string {
 // the shared probe flow. The probe target is always the in-cluster Service URL,
 // independent of spec.gateway: we are verifying dashboard readiness, not the
 // ingress/DNS/cert/Gateway path that status.endpoint may advertise externally.
-func (r *HorizonReconciler) reconcileHealthCheck(ctx context.Context, horizon *horizonv1alpha1.Horizon) (ctrl.Result, error) {
+// The probe uses HTTPS as soon as listener serves it.
+func (r *HorizonReconciler) reconcileHealthCheck(ctx context.Context, horizon *horizonv1alpha1.Horizon, listener listenertls.Rendering) (ctrl.Result, error) {
 	doer, err := commonreconcile.HealthProbeDoer(ctx, commonreconcile.ProbeTransport{
 		Injected:             r.HTTPClient,
 		Resolver:             r.Resolver,
@@ -57,6 +59,8 @@ func (r *HorizonReconciler) reconcileHealthCheck(ctx context.Context, horizon *h
 		Reader:               r.Client,
 		Key:                  client.ObjectKeyFromObject(horizon),
 		TrustBundleSecretRef: horizon.Spec.TrustBundleSecretRef,
+		TLS:                  listener.ServesTLS(),
+		CertificateSecret:    listenertls.CertificateSecretName(subResourceName(horizon)),
 	})
 	if err != nil {
 		return commonreconcile.WaitForTrustBundle(&horizon.Status.Conditions, horizon.Generation, conditionTypeHorizonAPIReady, err)
@@ -69,7 +73,7 @@ func (r *HorizonReconciler) reconcileHealthCheck(ctx context.Context, horizon *h
 		UID:                horizon.UID,
 		Subject:            "Horizon dashboard",
 		EndpointConfigured: horizon.Status.Endpoint != "",
-		ProbeEndpoint:      dashboardLoginURL(horizon),
+		ProbeEndpoint:      dashboardLoginURL(horizon, listener.RequestScheme()),
 		Conditions:         &horizon.Status.Conditions,
 		Generation:         horizon.Generation,
 		ConditionType:      conditionTypeHorizonAPIReady,

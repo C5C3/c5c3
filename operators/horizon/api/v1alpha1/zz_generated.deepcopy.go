@@ -111,6 +111,11 @@ func (in *HorizonSpec) DeepCopyInto(out *HorizonSpec) {
 		*out = new(types.SecretRefSpec)
 		**out = **in
 	}
+	if in.TLS != nil {
+		in, out := &in.TLS, &out.TLS
+		*out = new(types.ListenerTLSSpec)
+		**out = **in
+	}
 	if in.Gateway != nil {
 		in, out := &in.Gateway, &out.Gateway
 		*out = new(GatewaySpec)
@@ -189,6 +194,11 @@ func (in *HorizonStatus) DeepCopyInto(out *HorizonStatus) {
 		for i := range *in {
 			(*in)[i].DeepCopyInto(&(*out)[i])
 		}
+	}
+	if in.TLS != nil {
+		in, out := &in.TLS, &out.TLS
+		*out = new(types.ListenerTLSStatus)
+		**out = **in
 	}
 }
 

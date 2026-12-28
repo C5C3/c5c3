@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
@@ -51,7 +52,7 @@ func trustBundlePrerequisites() []client.Object {
 // renders for horizon. A Horizon runs no Job.
 func horizonPodTemplates(horizon *horizonv1alpha1.Horizon, trust *commontls.TrustBundle) map[string]testutil.PodTemplate {
 	return map[string]testutil.PodTemplate{
-		"dashboard": {PodTemplateSpec: buildHorizonDeployment(horizon, "cm", "digest", trust).Spec.Template, Rolls: true},
+		"dashboard": {PodTemplateSpec: buildHorizonDeployment(horizon, "cm", "digest", trust, nil).Spec.Template, Rolls: true},
 	}
 }
 
@@ -213,7 +214,7 @@ func TestReconcileHealthCheck_WaitsForTheTrustBundle(t *testing.T) {
 	horizon.Status.Endpoint = "http://test-horizon.default.svc.cluster.local:8080/"
 	r := newTestReconciler(testScheme(), horizon)
 
-	res, err := r.reconcileHealthCheck(t.Context(), horizon)
+	res, err := r.reconcileHealthCheck(t.Context(), horizon, listenertls.Rendering{})
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
@@ -226,7 +227,7 @@ func TestReconcileHealthCheck_WaitsForTheTrustBundle(t *testing.T) {
 	horizon.Status.Endpoint = ""
 	_, bundle := testutil.TLSServer(t)
 	g.Expect(r.Create(t.Context(), trustBundleSecret(map[string][]byte{"ca.crt": bundle}))).To(Succeed())
-	_, err = r.reconcileHealthCheck(t.Context(), horizon)
+	_, err = r.reconcileHealthCheck(t.Context(), horizon, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	cond = conditions.GetCondition(horizon.Status.Conditions, cond.Type)
 	g.Expect(cond.Reason).To(Equal(conditionReasonEndpointNotReady))

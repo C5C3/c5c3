@@ -12,6 +12,7 @@ package main
 import (
 	"os"
 
+	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	esov1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
 
 	"github.com/c5c3/cobaltcore/internal/common/bootstrap"
@@ -30,6 +31,9 @@ var scheme = bootstrap.NewScheme(
 	// reads the ExternalSecret and the OpenBao ClusterSecretStore.
 	esov1.SchemeBuilder.AddToScheme,
 	gatewayv1.Install,
+	// cert-manager types are required so reconcileListenerTLS can request the
+	// certificate of the dashboard.
+	certmanagerv1.AddToScheme,
 	// VerticalPodAutoscaler types are required so reconcileVPA can apply and
 	// prune the opt-in VPAs and watch them.
 	vpav1.AddToScheme,

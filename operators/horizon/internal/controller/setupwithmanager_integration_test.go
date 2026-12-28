@@ -81,6 +81,10 @@ func TestSetupWithManager_StartsManagerWithAllWatches(t *testing.T) {
 		"registerController callback must have constructed the Horizon reconciler")
 	g.Expect(r.gatewayAPIAvailable).To(BeTrue(),
 		"SetupWithManager must detect the Gateway API HTTPRoute CRD served from fake_crds/gateway-api")
+	g.Expect(r.backendTLSPolicyAvailable).To(BeTrue(),
+		"SetupWithManager must detect the BackendTLSPolicy CRD served from fake_crds/gateway-api")
+	g.Expect(r.certManagerAvailable).To(BeTrue(),
+		"SetupWithManager must detect the cert-manager CRD served from fake_crds/cert-manager")
 	g.Expect(r.vpaAvailable).To(BeTrue(),
 		"SetupWithManager must detect the VerticalPodAutoscaler CRD served from fake_crds/vertical-pod-autoscaler")
 	g.Expect(r.memcachedAvailable).To(BeTrue(),

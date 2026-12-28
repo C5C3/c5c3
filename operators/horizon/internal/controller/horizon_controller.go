@@ -37,11 +37,13 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/bootstrap"
 	"github.com/c5c3/cobaltcore/internal/common/bootstrap/vpawatch"
 	"github.com/c5c3/cobaltcore/internal/common/cache"
+	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/errorreport"
 	"github.com/c5c3/cobaltcore/internal/common/gateway"
 	"github.com/c5c3/cobaltcore/internal/common/healthcheck"
 	"github.com/c5c3/cobaltcore/internal/common/lifecycle"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
@@ -49,6 +51,7 @@ import (
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	"github.com/c5c3/cobaltcore/internal/common/watch"
 	horizonv1alpha1 "github.com/c5c3/cobaltcore/operators/horizon/api/v1alpha1"
+	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 )
 
 // HorizonSecretNameIndexKey is the field-indexer key under which Horizon CRs
@@ -167,6 +170,19 @@ type HorizonReconciler struct {
 	// nonetheless sets spec.gateway.
 	gatewayAPIAvailable bool
 
+	// certManagerAvailable is set during SetupWithManager from the management
+	// cluster's RESTMapper and reports whether it serves the cert-manager
+	// Certificate kind. It gates the local Certificate watch, and it tells the
+	// step ListenerTLS whether a certificate can exist there.
+	certManagerAvailable bool
+
+	// backendTLSPolicyAvailable is set during SetupWithManager from the management
+	// cluster's RESTMapper and reports whether it serves the
+	// gateway.networking.k8s.io/v1 BackendTLSPolicy kind. It gates the local watch,
+	// and it tells the step ListenerTLS whether a Gateway can be told to verify the
+	// dashboard.
+	backendTLSPolicyAvailable bool
+
 	// vpaAvailable is set during SetupWithManager from the management
 	// cluster's RESTMapper and reports whether it serves the
 	// autoscaling.k8s.io/v1 VerticalPodAutoscaler kind. It gates the local VPA
@@ -228,6 +244,8 @@ var HorizonRemoteChildKinds = []schema.GroupVersionKind{
 	deployment.VPAGVK,
 	networkingv1.SchemeGroupVersion.WithKind("NetworkPolicy"),
 	httpRouteGVK,
+	gateway.BackendTLSPolicyGVK,
+	database.CertificateGVK,
 }
 
 // Unexercised by the e2e suites; used by internal/common/reconcile/finalizer.go:27 (EnsureFinalizer) to update horizons.
@@ -237,7 +255,7 @@ var HorizonRemoteChildKinds = []schema.GroupVersionKind{
 // +kubebuilder:rbac:groups=horizon.openstack.c5c3.io,resources=horizons/finalizers,verbs=update
 // Unexercised by the e2e suites; used by internal/common/deployment/deployment.go:54 (EnsureDeployment) to delete deployments.
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;patch;delete
-// Unexercised by the e2e suites; used by operators/horizon/internal/controller/reconcile_deployment.go:126 (reconcileDeployment) to delete services.
+// Unexercised by the e2e suites; used by operators/horizon/internal/controller/reconcile_deployment.go:133 (reconcileDeployment) to delete services.
 // +kubebuilder:rbac:groups=core,resources=services,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=core,resources=configmaps,verbs=get;list;watch;create;delete
 // The Django SECRET_KEY Secret is ESO-managed; the operator only reads it to
@@ -249,7 +267,7 @@ var HorizonRemoteChildKinds = []schema.GroupVersionKind{
 // +kubebuilder:rbac:groups=memcached.c5c3.io,resources=memcacheds,verbs=get;list;watch
 // Unexercised by the e2e suites; used by internal/common/config/ownership.go:154 (RecordExtraConfigHealth) to patch events.
 // +kubebuilder:rbac:groups=core,resources=events,verbs=create;patch
-// Unexercised by the e2e suites; used by operators/horizon/internal/controller/reconcile_deployment.go:132 (reconcileDeployment) to delete poddisruptionbudgets.
+// Unexercised by the e2e suites; used by operators/horizon/internal/controller/reconcile_deployment.go:139 (reconcileDeployment) to delete poddisruptionbudgets.
 // +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=autoscaling,resources=horizontalpodautoscalers,verbs=get;list;watch;create;patch;delete
 // Unexercised by the e2e suites; used by internal/common/deployment/vpa_flow.go:190 (ReconcileVPAs) to create and patch verticalpodautoscalers.
@@ -262,6 +280,16 @@ var HorizonRemoteChildKinds = []schema.GroupVersionKind{
 // Required so the operator can observe the Accepted condition set by the
 // upstream Gateway controller and reflect it in HTTPRouteReady.
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=httproutes/status,verbs=get
+// Required so a Gateway verifies the dashboard when it refuses clear text.
+// Unexercised by the e2e suites of this operator; used by internal/common/gateway/backendtls.go:98 (EnsureBackendTLSPolicies) to create, patch and delete backendtlspolicies.
+// +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=backendtlspolicies,verbs=get;list;watch;create;patch;delete
+// Required so the operator can observe the Accepted and ResolvedRefs conditions
+// the Gateway controller sets, before the dashboard refuses clear text.
+// +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=backendtlspolicies/status,verbs=get
+// Required to request the certificate the dashboard serves HTTPS with, and to delete
+// it once spec.tls is gone.
+// Unexercised by the e2e suites; used by operators/horizon/internal/controller/reconcile_listenertls.go:24 (reconcileListenerTLS) to update and delete certificates.
+// +kubebuilder:rbac:groups=cert-manager.io,resources=certificates,verbs=get;list;watch;create;update;delete
 // The SECRET_KEY ExternalSecret is user/infrastructure-provided; the operator
 // only consults it to attribute a not-synced Secret in SecretsReady messages.
 // Unexercised by the e2e suites; used by internal/common/secrets/secrets.go:68 (WaitForExternalSecret) to list and watch externalsecrets.
@@ -327,6 +355,9 @@ func (r *HorizonReconciler) reconcileService(ctx context.Context, children clien
 	var secretKeyHash string
 	// trust is the bundle spec.trustBundleSecretRef names, nil without one.
 	var trust *commontls.TrustBundle
+	// listener is the decision of reconcileListenerTLS on the protocols the
+	// dashboard serves.
+	var listener listenertls.Result
 	pipeline := []commonreconcile.Step{
 		// reconcileNetworkPolicy builds the policy from the spec alone, so it runs
 		// first: the dashboard pods it selects always start under the policy the
@@ -341,6 +372,13 @@ func (r *HorizonReconciler) reconcileService(ctx context.Context, children clien
 			)
 			res, secretKeyHash, trust, err = r.reconcileSecrets(ctx, children, horizon)
 			return res, err
+		}},
+		// reconcileListenerTLS decides which protocols the dashboard serves. The
+		// Deployment step and every URL behind it follow that decision. A wait for
+		// the Gateway or a rollout does not stop the pipeline.
+		{Name: "ListenerTLS", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
+			listener, err = r.reconcileListenerTLS(ctx, children, horizon)
+			return listener.Stop, err
 		}},
 		// reconcileConfig must run before Deployment, which mounts the
 		// rendered local_settings.py ConfigMap. It returns (string, error)
@@ -361,7 +399,7 @@ func (r *HorizonReconciler) reconcileService(ctx context.Context, children clien
 		// reconcileDeployment requeues until every replica runs the current pod
 		// template, so nothing below runs during a rollout.
 		{Name: "Deployment", Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcileDeployment(ctx, children, horizon, configMapName, secretKeyHash, trust)
+			return r.reconcileDeployment(ctx, children, horizon, configMapName, secretKeyHash, trust, listener.Listeners[0])
 		}},
 		// Prune stale immutable ConfigMaps once the rollout has converged, so no
 		// pod still mounts one of them. Uninstrumented (no sub_reconciler name);
@@ -395,7 +433,7 @@ func (r *HorizonReconciler) reconcileService(ctx context.Context, children clien
 					Name:          "HealthCheck",
 					ConditionType: conditionTypeHorizonAPIReady,
 					Fn: func(ctx context.Context, h *horizonv1alpha1.Horizon) (ctrl.Result, error) {
-						return r.reconcileHealthCheck(ctx, h)
+						return r.reconcileHealthCheck(ctx, h, listener.Listeners[0])
 					},
 				},
 				{
@@ -421,7 +459,7 @@ func (r *HorizonReconciler) reconcileService(ctx context.Context, children clien
 	result, err := commonreconcile.RunPipeline(ctx, instrumenter.Instrument, pipeline)
 	result = healthcheck.ScheduleReprobe(result, err, &r.healthProbeCache,
 		client.ObjectKeyFromObject(horizon))
-	return result, err
+	return commonreconcile.ShortestRequeue(result, listener.Recheck), err
 }
 
 // reconcileDeleteRemoteChildren deletes everything this Horizon projected onto
@@ -493,9 +531,27 @@ func (r *HorizonReconciler) SetupWithManager(mgr mcmanager.Manager) error {
 		setupLog.Info("Gateway API not installed; HTTPRoute watch disabled, spec.gateway will be rejected via HTTPRouteReady condition")
 	}
 
+	r.backendTLSPolicyAvailable, err = gateway.ProbeBackendTLSPolicy(local.GetRESTMapper(), setupLog)
+	if err != nil {
+		return err
+	}
+
 	r.vpaAvailable, err = vpawatch.ProbeLocal(local.GetRESTMapper(), setupLog)
 	if err != nil {
 		return err
+	}
+
+	// Detect the cert-manager CRD: spec.tls is optional, so the operator must run on
+	// clusters without it, where an unconditional watch would fail the controller at
+	// Start.
+	r.certManagerAvailable, err = gateway.IsGVKAvailable(local.GetRESTMapper(), database.CertificateGVK)
+	if err != nil {
+		return err
+	}
+	if r.certManagerAvailable {
+		setupLog.Info("cert-manager detected; enabling the Certificate watch")
+	} else {
+		setupLog.Info("cert-manager not installed; Certificate watch disabled, no listener certificate can be issued")
 	}
 
 	// Detect the Memcached CRD: memcached-operator is optional, so the
@@ -558,6 +614,14 @@ func (r *HorizonReconciler) SetupWithManager(mgr mcmanager.Manager) error {
 
 	if r.gatewayAPIAvailable {
 		b = b.Owns(&gatewayv1.HTTPRoute{}, engageLocal, engageNoProviders)
+	}
+
+	if r.backendTLSPolicyAvailable {
+		b = b.Owns(&gatewayv1.BackendTLSPolicy{}, engageLocal, engageNoProviders)
+	}
+
+	if r.certManagerAvailable {
+		b = b.Owns(&certmanagerv1.Certificate{}, engageLocal, engageNoProviders)
 	}
 
 	b = vpawatch.WatchLocal(b, r.vpaAvailable)

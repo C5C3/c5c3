@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
@@ -387,6 +388,10 @@ func TestReconcileDeleteRemoteChildren_SweepsEveryProjectedKind(t *testing.T) {
 			&gatewayv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Name: "test-horizon", Namespace: "default"}}),
 		ownedRemoteChild(t, terminating,
 			&vpav1.VerticalPodAutoscaler{ObjectMeta: metav1.ObjectMeta{Name: "test-horizon", Namespace: "default"}}),
+		ownedRemoteChild(t, terminating,
+			&gatewayv1.BackendTLSPolicy{ObjectMeta: metav1.ObjectMeta{Name: "test-horizon", Namespace: "default"}}),
+		ownedRemoteChild(t, terminating,
+			&certmanagerv1.Certificate{ObjectMeta: metav1.ObjectMeta{Name: "test-horizon-listener-tls", Namespace: "default"}}),
 	}
 	g.Expect(projected).To(HaveLen(len(HorizonRemoteChildKinds)),
 		"every kind the sweep covers needs a child here, or the list grew untested")

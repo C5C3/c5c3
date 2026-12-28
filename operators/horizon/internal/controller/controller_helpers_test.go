@@ -6,6 +6,7 @@
 package controller
 
 import (
+	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	esov1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
@@ -40,6 +41,7 @@ func testScheme() *runtime.Scheme {
 	_ = gatewayv1.Install(s)
 	_ = horizonv1alpha1.AddToScheme(s)
 	_ = vpav1.AddToScheme(s)
+	_ = certmanagerv1.AddToScheme(s)
 	return s
 }
 
