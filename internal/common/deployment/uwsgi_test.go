@@ -922,3 +922,44 @@ func TestBuildUWSGICommand_RealParameterizations(t *testing.T) {
 		})
 	}
 }
+
+// The certificate changes the arguments of the socket and nothing else: the
+// command without TLS stays the one the parameterizations above pin, and the
+// flags a service adds after its socket keep their place.
+func TestBuildUWSGICommand_TLS(t *testing.T) {
+	const certificate = ":9292,/etc/c5c3/listener-tls/tls.crt,/etc/c5c3/listener-tls/tls.key"
+	params := UWSGICommandParams{
+		Bind:          ":9292",
+		ArgsAfterHTTP: []string{"--http-auto-chunked", "--http-chunked-input"},
+		WSGIFilePath:  "/var/lib/openstack/bin/glance-wsgi-api",
+	}
+	clearText := BuildUWSGICommand(params)
+
+	for _, tc := range []struct {
+		name   string
+		accept bool
+		want   []string
+	}{
+		{name: "HTTPS alone", want: []string{"--https", certificate}},
+		{name: "both protocols", accept: true, want: []string{"--https", certificate, "--https-accept-clear-text"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			p := params
+			p.TLS = &UWSGITLSParams{
+				CertFile:        "/etc/c5c3/listener-tls/tls.crt",
+				KeyFile:         "/etc/c5c3/listener-tls/tls.key",
+				AcceptClearText: tc.accept,
+			}
+
+			cmd := BuildUWSGICommand(p)
+
+			want := append([]string{"uwsgi"}, tc.want...)
+			want = append(want, clearText[3:]...)
+			g.Expect(cmd).To(gomega.Equal(want))
+			g.Expect(cmd).NotTo(gomega.ContainElement("--http"), "uWSGI opens one socket per --http and --https")
+		})
+	}
+
+	gomega.NewWithT(t).Expect(clearText[:3]).To(gomega.Equal([]string{"uwsgi", "--http", ":9292"}))
+}

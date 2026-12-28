@@ -29,13 +29,16 @@ type UWSGICommandParams struct {
 	// 1.
 	DefaultThreads int32
 
-	// Bind is the --http bind, ":5000" for an API every in-cluster client may
-	// reach or "127.0.0.1:5000" for one only a sidecar may reach.
+	// Bind is the bind of the socket, ":5000" for an API every in-cluster client
+	// may reach or "127.0.0.1:5000" for one only a sidecar may reach.
 	Bind string
 
-	// ArgsAfterHTTP are raw tokens emitted directly after --http <Bind>, for the
-	// transport flags a service needs on its HTTP socket. Nil or empty adds
-	// nothing.
+	// TLS makes the socket serve HTTPS. Nil serves HTTP.
+	TLS *UWSGITLSParams
+
+	// ArgsAfterHTTP are raw tokens emitted directly after the arguments of the
+	// socket (UWSGISocketArgs), for the transport flags a service needs on it.
+	// They act on an HTTPS socket as well. Nil or empty adds nothing.
 	ArgsAfterHTTP []string
 
 	// WSGIFilePath is the --wsgi-file value: the entry script the service image
@@ -52,6 +55,37 @@ type UWSGICommandParams struct {
 	// --harakiri, for the per-service flags that configure the WSGI application
 	// itself. Nil or empty adds nothing.
 	TrailingArgs []string
+}
+
+// UWSGITLSParams names the certificate a uWSGI socket serves HTTPS with. uWSGI
+// reads both files once at start, so a renewed certificate needs a new pod.
+type UWSGITLSParams struct {
+	// CertFile and KeyFile are the paths of the PEM certificate chain and of its
+	// private key in the container.
+	CertFile string
+	KeyFile  string
+	// AcceptClearText makes the socket answer HTTP beside HTTPS. The option comes
+	// from nix/lib/patches/uwsgi-2.0.31-https-accept-clear-text.patch.
+	AcceptClearText bool
+}
+
+// UWSGISocketArgs returns the arguments that open the socket of an API:
+// {"--http", bind} without TLS, and {"--https", "<bind>,<cert>,<key>"} with it,
+// followed by --https-accept-clear-text when the socket takes both protocols.
+// BuildUWSGICommand puts them first, and the horizon-operator does the same in
+// its own command. An image whose uWSGI is built without OpenSSL exits at start
+// on --https.
+//
+// Each call returns a new slice, so a caller may modify the result.
+func UWSGISocketArgs(bind string, tls *UWSGITLSParams) []string {
+	if tls == nil {
+		return []string{"--http", bind}
+	}
+	args := []string{"--https", bind + "," + tls.CertFile + "," + tls.KeyFile}
+	if tls.AcceptClearText {
+		args = append(args, "--https-accept-clear-text")
+	}
+	return args
 }
 
 // EffectiveUWSGIConcurrency resolves the worker topology of the rendered uWSGI
@@ -210,9 +244,10 @@ func UWSGIBufferSizeArgs() []string {
 //     then --processes and --threads;
 //   - the --harakiri cap when the spec sets a positive one, last in the command.
 //
-// Everything else comes from p and is emitted verbatim: the bind, the launch
-// mode, and the tokens in ArgsAfterHTTP and TrailingArgs. A service that needs
-// no extra flags gets none.
+// Everything else comes from p and is emitted verbatim: the bind, the
+// certificate of an HTTPS socket (UWSGISocketArgs), the launch mode, and the
+// tokens in ArgsAfterHTTP and TrailingArgs. A service that needs no extra flags
+// gets none.
 //
 // The launch mode is a single flag: --module p.Module when that field is set,
 // otherwise --wsgi-file p.WSGIFilePath. Neither flag is emitted with an empty
@@ -245,10 +280,7 @@ func BuildUWSGICommand(p UWSGICommandParams) []string {
 		}
 	}
 
-	cmd := []string{
-		"uwsgi",
-		"--http", p.Bind,
-	}
+	cmd := append([]string{"uwsgi"}, UWSGISocketArgs(p.Bind, p.TLS)...)
 	cmd = append(cmd, p.ArgsAfterHTTP...)
 	cmd = append(cmd, UWSGIBufferSizeArgs()...)
 	if httpKeepAlive {

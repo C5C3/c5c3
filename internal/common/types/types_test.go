@@ -587,3 +587,24 @@ func TestServiceUserSpec_WithDefaults(t *testing.T) {
 		})
 	}
 }
+
+// A block a client wrote past the CRD default carries no policy. It counts as
+// Refuse, so a listener never answers clear text that nobody asked for.
+func TestListenerTLSSpec_AcceptsClearText(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		spec *ListenerTLSSpec
+		want bool
+	}{
+		{name: "no block", spec: nil},
+		{name: "no policy", spec: &ListenerTLSSpec{}},
+		{name: "refuse", spec: &ListenerTLSSpec{ClearText: ListenerClearTextRefuse}},
+		{name: "accept", spec: &ListenerTLSSpec{ClearText: ListenerClearTextAccept}, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.spec.AcceptsClearText(); got != tc.want {
+				t.Errorf("AcceptsClearText() = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
