@@ -525,7 +525,7 @@ func TestPinNovaMetadataDeployment(t *testing.T) {
 			for _, release := range []string{"2026.1", "2026.2"} {
 				t.Run(release, func(t *testing.T) {
 					expectGolden(t, renderYAML(t, buildMetadataDeployment(atRelease(tc.nova(), release), workloadArtifacts(),
-						workloadTestDigests())),
+						workloadTestDigests(), nil)),
 						strings.ReplaceAll(tc.golden, "2026.1", release))
 				})
 			}

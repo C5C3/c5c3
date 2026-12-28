@@ -237,6 +237,9 @@ func (w ListenerTLSWalk) gatewayTrust(ctx context.Context, g gomega.Gomega) map[
 // finishes the rollouts.
 func (w ListenerTLSWalk) play(ctx context.Context, g gomega.Gomega, rollOut bool) {
 	inNamespace := client.InNamespace(w.CR.GetNamespace())
+	if w.Drive != nil {
+		w.Drive(ctx, g)
+	}
 	for _, l := range w.Listeners {
 		w.issueCertificate(ctx, g, l.Name)
 	}
@@ -259,9 +262,6 @@ func (w ListenerTLSWalk) play(ctx context.Context, g gomega.Gomega, rollOut bool
 			g.Expect(simulators.SimulateDeploymentReady(ctx, w.Client, client.ObjectKeyFromObject(deploy),
 				ptr.Deref(deploy.Spec.Replicas, 1))).To(gomega.Succeed())
 		}
-	}
-	if w.Drive != nil {
-		w.Drive(ctx, g)
 	}
 }
 

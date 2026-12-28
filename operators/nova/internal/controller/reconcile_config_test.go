@@ -27,6 +27,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/config"
 	"github.com/c5c3/cobaltcore/internal/common/database"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	novav1alpha1 "github.com/c5c3/cobaltcore/operators/nova/api/v1alpha1"
@@ -38,7 +39,7 @@ func renderConfig(t *testing.T, nova *novav1alpha1.Nova, objs ...client.Object) 
 	t.Helper()
 
 	r := newNovaTestReconciler(append([]client.Object{nova}, objs...)...)
-	_, art, err := r.reconcileConfig(context.Background(), r.Client, nova)
+	_, art, err := r.reconcileConfig(context.Background(), r.Client, nova, listenertls.Rendering{})
 	if err != nil {
 		t.Fatalf("rendering the config ConfigMap: %v", err)
 	}
@@ -349,7 +350,7 @@ func TestReconcileConfig_ControlCharKeepsLastGood(t *testing.T) {
 			metadataConfDataKey:   metadataOverlay,
 			schedulerConfDataKey:  schedulerOverlay(novav1alpha1.DefaultWorkers),
 			conductorConfDataKey:  conductorOverlay(novav1alpha1.DefaultWorkers),
-			novncproxyConfDataKey: novncproxyOverlay,
+			novncproxyConfDataKey: novncproxyOverlay(listenertls.Rendering{}),
 		},
 	}
 
@@ -366,7 +367,7 @@ func TestReconcileConfig_ControlCharKeepsLastGood(t *testing.T) {
 		nova := newNova()
 		r := newNovaTestReconciler(nova, liveDeployment(nova), liveConfigMap.DeepCopy())
 
-		res, art, err := r.reconcileConfig(context.Background(), r.Client, nova)
+		res, art, err := r.reconcileConfig(context.Background(), r.Client, nova, listenertls.Rendering{})
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(res.IsZero()).To(BeTrue())
 		g.Expect(art.configMapName).To(Equal("nova-config-old"))
@@ -395,7 +396,7 @@ func TestReconcileConfig_ControlCharKeepsLastGood(t *testing.T) {
 		nova := newNova()
 		r := newNovaTestReconciler(nova, liveDeployment(nova))
 
-		_, art, err := r.reconcileConfig(context.Background(), r.Client, nova)
+		_, art, err := r.reconcileConfig(context.Background(), r.Client, nova, listenertls.Rendering{})
 		g.Expect(err).To(MatchError(ContainSubstring("fetching last-good ConfigMap")))
 		g.Expect(art).To(Equal(configArtifacts{}))
 	})
@@ -421,7 +422,7 @@ func TestReconcileConfig_ControlCharKeepsLastGood(t *testing.T) {
 			Build()
 		r := &NovaReconciler{Client: c, Scheme: testScheme(), Recorder: record.NewFakeRecorder(10)}
 
-		_, art, err := r.reconcileConfig(context.Background(), r.Client, nova)
+		_, art, err := r.reconcileConfig(context.Background(), r.Client, nova, listenertls.Rendering{})
 		g.Expect(err).To(MatchError(boom))
 		g.Expect(err).To(MatchError(ContainSubstring("fetching Deployment")))
 		g.Expect(art).To(Equal(configArtifacts{}))
@@ -432,7 +433,7 @@ func TestReconcileConfig_ControlCharKeepsLastGood(t *testing.T) {
 		nova := newNova()
 		r := newNovaTestReconciler(nova)
 
-		_, art, err := r.reconcileConfig(context.Background(), r.Client, nova)
+		_, art, err := r.reconcileConfig(context.Background(), r.Client, nova, listenertls.Rendering{})
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(art.configMapName).To(BeEmpty())
 		g.Expect(art.dataKeys).To(BeEmpty())
@@ -443,7 +444,7 @@ func TestReconcileConfig_ControlCharKeepsLastGood(t *testing.T) {
 		nova := newNova()
 		r := newNovaTestReconciler(nova, novaAPIDeployment(nova, ""), liveConfigMap.DeepCopy())
 
-		_, art, err := r.reconcileConfig(context.Background(), r.Client, nova)
+		_, art, err := r.reconcileConfig(context.Background(), r.Client, nova, listenertls.Rendering{})
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(art).To(Equal(configArtifacts{}))
 	})
@@ -576,7 +577,7 @@ func TestReconcileConfig_ConfigMapFailuresMarkSecretsReady(t *testing.T) {
 	}).Build()
 	r := &NovaReconciler{Client: c, Scheme: testScheme(), Recorder: record.NewFakeRecorder(10)}
 
-	res, art, err := r.reconcileConfig(context.Background(), r.Client, nova)
+	res, art, err := r.reconcileConfig(context.Background(), r.Client, nova, listenertls.Rendering{})
 
 	g.Expect(err).To(MatchError(boom))
 	g.Expect(err).To(MatchError(ContainSubstring("creating config ConfigMap:")))
@@ -985,14 +986,14 @@ func TestOperatorDefaults_RegistryDriftGuard(t *testing.T) {
 
 	rendered := map[string]map[string]map[string]string{
 		// The maximal CR, so the forward check covers the conditional keys too.
-		"novaMaximal": operatorDefaults(novaMaximal(), "mc:11211"),
-		"novaMinimal": operatorDefaults(novaMinimal(), "mc:11211"),
+		"novaMaximal": operatorDefaults(novaMaximal(), "mc:11211", listenertls.Rendering{}),
+		"novaMinimal": operatorDefaults(novaMinimal(), "mc:11211", listenertls.Rendering{}),
 	}
 	overlays := map[string]string{
 		metadataConfDataKey:   metadataOverlay,
 		schedulerConfDataKey:  schedulerOverlay(novav1alpha1.DefaultWorkers),
 		conductorConfDataKey:  conductorOverlay(novav1alpha1.DefaultWorkers),
-		novncproxyConfDataKey: novncproxyOverlay,
+		novncproxyConfDataKey: novncproxyOverlay(listenertls.Rendering{}),
 	}
 	for name, overlay := range overlays {
 		sections := parseOverlaySections(t, overlay)
@@ -1077,7 +1078,7 @@ func TestReconcileConfig_CacheServers(t *testing.T) {
 				WithInterceptorFuncs(testutil.MemcachedGetInterceptor(&gets, nil)).Build()
 			r := &NovaReconciler{Client: c, Scheme: testScheme(), Recorder: record.NewFakeRecorder(10)}
 
-			_, art, err := r.reconcileConfig(context.Background(), r.Client, tc.nova)
+			_, art, err := r.reconcileConfig(context.Background(), r.Client, tc.nova, listenertls.Rendering{})
 			g.Expect(err).NotTo(HaveOccurred())
 
 			conf := renderedConfigMap(t, r, art.configMapName).Data[novaConfDataKey]
@@ -1095,7 +1096,7 @@ func TestReconcileConfig_CacheServers(t *testing.T) {
 			WithInterceptorFuncs(testutil.MemcachedGetInterceptor(&gets, context.DeadlineExceeded)).Build()
 		r := &NovaReconciler{Client: c, Scheme: testScheme(), Recorder: record.NewFakeRecorder(10)}
 
-		_, art, err := r.reconcileConfig(context.Background(), r.Client, nova)
+		_, art, err := r.reconcileConfig(context.Background(), r.Client, nova, listenertls.Rendering{})
 		g.Expect(err).To(MatchError(context.DeadlineExceeded))
 		g.Expect(err).To(MatchError(ContainSubstring("resolving cache servers")))
 		g.Expect(art).To(Equal(configArtifacts{}))

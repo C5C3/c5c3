@@ -355,8 +355,8 @@ func TestBuildNovaNetworkPolicy_PodSelectorCoversEveryComponent(t *testing.T) {
 	g.Expect(podSelector.MatchLabels).NotTo(HaveKey(naming.LabelKeyComponent))
 	selector := labels.SelectorFromSet(podSelector.MatchLabels)
 	covered := map[string]*appsv1.Deployment{
-		"API":           buildAPIDeployment(nova, art, workloadDigests{}),
-		"metadata":      buildMetadataDeployment(nova, art, workloadDigests{}),
+		"API":           buildAPIDeployment(nova, art, workloadDigests{}, nil),
+		"metadata":      buildMetadataDeployment(nova, art, workloadDigests{}, nil),
 		"scheduler":     buildSchedulerDeployment(nova, art, workloadDigests{}, testEgressPort),
 		"conductor":     buildConductorDeployment(nova, art, workloadDigests{}, testEgressPort),
 		"console proxy": buildConsoleProxyDeployment(nova, art, workloadDigests{}),

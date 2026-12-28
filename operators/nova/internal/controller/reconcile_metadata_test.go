@@ -14,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	novav1alpha1 "github.com/c5c3/cobaltcore/operators/nova/api/v1alpha1"
@@ -22,7 +23,7 @@ import (
 // readyMetadataDeployment returns the metadata Deployment the step builds, with
 // the status of a completed rollout.
 func readyMetadataDeployment(nova *novav1alpha1.Nova) *appsv1.Deployment {
-	return markDeploymentRolledOut(buildMetadataDeployment(nova, workloadArtifacts(), workloadDigests{}))
+	return markDeploymentRolledOut(buildMetadataDeployment(nova, workloadArtifacts(), workloadDigests{}, nil))
 }
 
 // TestBuildMetadataDeployment covers what separates the metadata API from the
@@ -33,7 +34,7 @@ func TestBuildMetadataDeployment(t *testing.T) {
 	g := NewGomegaWithT(t)
 	nova := validNova()
 
-	deploy := buildMetadataDeployment(nova, workloadArtifacts(), workloadTestDigests())
+	deploy := buildMetadataDeployment(nova, workloadArtifacts(), workloadTestDigests(), nil)
 	container := deploy.Spec.Template.Spec.Containers[0]
 
 	g.Expect(deploy.Name).To(Equal("nova-metadata"))
@@ -80,7 +81,7 @@ func TestMetadataContainer_SocketTimeoutEnv(t *testing.T) {
 	t.Run("the default bounds both database connections", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 
-		env := buildMetadataDeployment(validNova(), workloadArtifacts(), workloadTestDigests()).
+		env := buildMetadataDeployment(validNova(), workloadArtifacts(), workloadTestDigests(), nil).
 			Spec.Template.Spec.Containers[0].Env
 
 		g.Expect(len(env)).To(BeNumerically(">=", 2))
@@ -97,7 +98,7 @@ func TestMetadataContainer_SocketTimeoutEnv(t *testing.T) {
 			"database": {"connection_parameters": "read_timeout=60&write_timeout=60"},
 		}
 
-		names := envNames(buildMetadataDeployment(nova, workloadArtifacts(), workloadTestDigests()).
+		names := envNames(buildMetadataDeployment(nova, workloadArtifacts(), workloadTestDigests(), nil).
 			Spec.Template.Spec.Containers[0].Env)
 
 		g.Expect(names).NotTo(ContainElement("OS_DATABASE__CONNECTION_PARAMETERS"))
@@ -135,7 +136,7 @@ func TestReconcileMetadata_ReturnsZeroOutsideAnUpgrade(t *testing.T) {
 		nova := validNova()
 		r := newNovaTestReconciler(nova)
 
-		res, err := r.reconcileMetadata(ctx, r.Client, nova, workloadArtifacts(), workloadTestDigests())
+		res, err := r.reconcileMetadata(ctx, r.Client, nova, workloadArtifacts(), workloadTestDigests(), listenertls.Rendering{})
 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(res.IsZero()).To(BeTrue())
@@ -151,7 +152,7 @@ func TestReconcileMetadata_ReturnsZeroOutsideAnUpgrade(t *testing.T) {
 		nova := validNova()
 		r := newNovaTestReconciler(nova, readyMetadataDeployment(nova))
 
-		res, err := r.reconcileMetadata(ctx, r.Client, nova, workloadArtifacts(), workloadDigests{})
+		res, err := r.reconcileMetadata(ctx, r.Client, nova, workloadArtifacts(), workloadDigests{}, listenertls.Rendering{})
 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(res.IsZero()).To(BeTrue())
@@ -174,7 +175,7 @@ func TestReconcileMetadata_RollingUpdateHoldsUntilConverged(t *testing.T) {
 		surging.Status.Replicas++
 		r := newNovaTestReconciler(nova, surging)
 
-		res, err := r.reconcileMetadata(ctx, r.Client, nova, workloadArtifacts(), workloadDigests{})
+		res, err := r.reconcileMetadata(ctx, r.Client, nova, workloadArtifacts(), workloadDigests{}, listenertls.Rendering{})
 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
@@ -188,7 +189,7 @@ func TestReconcileMetadata_RollingUpdateHoldsUntilConverged(t *testing.T) {
 		nova := rollingUpdateNova()
 		r := newNovaTestReconciler(nova, readyMetadataDeployment(nova))
 
-		res, err := r.reconcileMetadata(ctx, r.Client, nova, workloadArtifacts(), workloadDigests{})
+		res, err := r.reconcileMetadata(ctx, r.Client, nova, workloadArtifacts(), workloadDigests{}, listenertls.Rendering{})
 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(res.IsZero()).To(BeTrue())
@@ -206,7 +207,7 @@ func TestReconcileMetadata_ApplyFailureWrapsTheError(t *testing.T) {
 	r := failingApplyReconciler(boom, "Deployment", metadataName(nova), nova)
 
 	_, err := r.reconcileMetadata(context.Background(), r.Client, nova,
-		workloadArtifacts(), workloadDigests{})
+		workloadArtifacts(), workloadDigests{}, listenertls.Rendering{})
 
 	g.Expect(err).To(MatchError(boom))
 	g.Expect(err).To(MatchError(ContainSubstring("ensuring metadata Deployment:")))
@@ -221,7 +222,7 @@ func TestReconcileMetadata_ServiceFailureWrapsTheError(t *testing.T) {
 	r := failingApplyReconciler(boom, "Service", metadataName(nova), nova)
 
 	_, err := r.reconcileMetadata(context.Background(), r.Client, nova,
-		workloadArtifacts(), workloadDigests{})
+		workloadArtifacts(), workloadDigests{}, listenertls.Rendering{})
 
 	g.Expect(err).To(MatchError(boom))
 	g.Expect(err).To(MatchError(ContainSubstring("ensuring metadata Service:")))
@@ -260,7 +261,7 @@ func TestBuildMetadataDeployment_RendersResourceDefaults(t *testing.T) {
 			nova := validNova()
 			tc.mutate(nova)
 
-			deploy := buildMetadataDeployment(nova, workloadArtifacts(), workloadDigests{})
+			deploy := buildMetadataDeployment(nova, workloadArtifacts(), workloadDigests{}, nil)
 
 			g.Expect(deploy.Spec.Template.Spec.Containers[0].Resources).To(Equal(testutil.RenderedResourceDefaults(tc.want)))
 		})

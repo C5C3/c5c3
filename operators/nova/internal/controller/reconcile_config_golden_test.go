@@ -21,6 +21,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/c5c3/cobaltcore/internal/common/cache"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	novav1alpha1 "github.com/c5c3/cobaltcore/operators/nova/api/v1alpha1"
 )
 
@@ -316,7 +317,7 @@ func TestPinNovaOverlays(t *testing.T) {
 	g := NewGomegaWithT(t)
 
 	g.Expect(metadataOverlay).To(Equal("[neutron]\nservice_metadata_proxy = true\n"))
-	g.Expect(novncproxyOverlay).To(Equal(
+	g.Expect(novncproxyOverlay(listenertls.Rendering{})).To(Equal(
 		"[DEFAULT]\nweb = /usr/share/novnc\n\n[api_database]\nconnection =\n\n" +
 			"[database]\nmax_retries = 10\n\n" +
 			"[vnc]\nnovncproxy_host = 0.0.0.0\nnovncproxy_port = 6080\n"))
@@ -336,11 +337,11 @@ func TestConsoleProxyReachesNoAPIDatabase(t *testing.T) {
 	g := NewGomegaWithT(t)
 	nova := validNova()
 
-	g.Expect(operatorDefaults(nova, cache.ResolveServers(&nova.Spec.Cache, nil))[apiDatabaseSection]["connection"]).To(
+	g.Expect(operatorDefaults(nova, cache.ResolveServers(&nova.Spec.Cache, nil), listenertls.Rendering{})[apiDatabaseSection]["connection"]).To(
 		Equal(dbConnectionPlaceholder), "the shared document carries the placeholder")
 	g.Expect(envNames(novaWorkloadEnv(validNova(), roleConsoleProxy))).NotTo(
 		ContainElement("OS_API_DATABASE__CONNECTION"), "the proxy gets no override for it")
-	g.Expect(novncproxyOverlay).To(ContainSubstring("[api_database]\nconnection =\n"),
+	g.Expect(novncproxyOverlay(listenertls.Rendering{})).To(ContainSubstring("[api_database]\nconnection =\n"),
 		"so the overlay, which oslo.config reads after the shared document, blanks it")
 }
 
@@ -353,9 +354,9 @@ func TestConsoleProxyLimitsItsConnectionAttempts(t *testing.T) {
 	g := NewGomegaWithT(t)
 	nova := validNova()
 
-	g.Expect(operatorDefaults(nova, cache.ResolveServers(&nova.Spec.Cache, nil))["database"]).To(
+	g.Expect(operatorDefaults(nova, cache.ResolveServers(&nova.Spec.Cache, nil), listenertls.Rendering{})["database"]).To(
 		HaveKeyWithValue("max_retries", "-1"), "the shared document lifts the limit")
-	g.Expect(parseOverlaySections(t, novncproxyOverlay)).To(
+	g.Expect(parseOverlaySections(t, novncproxyOverlay(listenertls.Rendering{}))).To(
 		HaveKeyWithValue("database", HaveKeyWithValue("max_retries", "10")),
 		"so the overlay, which oslo.config reads after the shared document, sets it again")
 }
@@ -371,10 +372,10 @@ func TestOperatorDefaults_IsAPureFunction(t *testing.T) {
 	before := nova.DeepCopy()
 
 	cacheServers := cache.ResolveServers(&nova.Spec.Cache, nil)
-	defaults := operatorDefaults(nova, cacheServers)
+	defaults := operatorDefaults(nova, cacheServers, listenertls.Rendering{})
 
 	g.Expect(defaults).To(HaveKey("DEFAULT"))
-	g.Expect(operatorDefaults(nova, cacheServers)).To(Equal(defaults),
+	g.Expect(operatorDefaults(nova, cacheServers, listenertls.Rendering{})).To(Equal(defaults),
 		"nothing in the renderer reaches the API server, so a second call over the same input repeats itself")
 	g.Expect(nova).To(Equal(before), "operatorDefaults must not write back into the spec it reads")
 }

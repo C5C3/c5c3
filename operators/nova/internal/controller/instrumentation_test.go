@@ -19,6 +19,7 @@ import (
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	"github.com/c5c3/cobaltcore/internal/common/instrumentation"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	"github.com/c5c3/cobaltcore/operators/nova/internal/metrics"
 )
 
@@ -33,6 +34,9 @@ func TestSubReconcilerConditionTypesCoversAllNames(t *testing.T) {
 	g := NewGomegaWithT(t)
 
 	known := append(slices.Clone(subConditionTypes), novaComputeSubConditionTypes...)
+	// A Nova that waits for a Gateway still serves its clients.
+	g.Expect(known).NotTo(ContainElement(listenertls.ConditionType))
+	known = append(known, listenertls.ConditionType)
 	for name, condType := range subReconcilerConditionTypes {
 		g.Expect(known).To(ContainElement(condType),
 			"sub_reconciler %q maps to condition_type %q, which neither subConditionTypes nor "+
@@ -68,7 +72,7 @@ func TestPipelineStepNamesAreMapped(t *testing.T) {
 	for _, step := range r.pipelineSteps(r.Client, validNova(), state) {
 		add(step.Name)
 	}
-	for _, sub := range r.parallelSteps(r.Client) {
+	for _, sub := range r.parallelSteps(r.Client, state) {
 		add(sub.Name)
 		g.Expect(subReconcilerConditionTypes[sub.Name]).To(Equal(sub.ConditionType),
 			"parallel member %q reports condition %q but the metrics map says %q",
@@ -110,7 +114,7 @@ func TestPipelineStepOrder(t *testing.T) {
 	}
 
 	g.Expect(names).To(Equal([]string{
-		"Secrets", "DatabaseTLS", "DBConnectionSecrets", "TransportURLSecret", "Config", "ComputeConfig",
+		"Secrets", "ListenerTLS", "DatabaseTLS", "DBConnectionSecrets", "TransportURLSecret", "Config", "ComputeConfig",
 		"Database", "NetworkPolicy", "Conductor", "Scheduler", "Metadata", "ConsoleProxy", "Deployment", "DBArchive",
 		// The trailing empty name is the parallel group, which self-instruments its
 		// members instead of reporting under one of its own.
@@ -118,7 +122,7 @@ func TestPipelineStepOrder(t *testing.T) {
 	}))
 
 	var members []string
-	for _, sub := range r.parallelSteps(r.Client) {
+	for _, sub := range r.parallelSteps(r.Client, state) {
 		members = append(members, sub.Name)
 	}
 	g.Expect(members).To(Equal([]string{

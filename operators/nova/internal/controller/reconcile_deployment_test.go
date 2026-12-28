@@ -26,6 +26,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
@@ -97,7 +98,7 @@ func markDeploymentRolledOut(deploy *appsv1.Deployment) *appsv1.Deployment {
 // readyAPIDeployment returns the API Deployment the step builds, with the status
 // of a completed rollout.
 func readyAPIDeployment(nova *novav1alpha1.Nova) *appsv1.Deployment {
-	return markDeploymentRolledOut(buildAPIDeployment(nova, workloadArtifacts(), workloadDigests{}))
+	return markDeploymentRolledOut(buildAPIDeployment(nova, workloadArtifacts(), workloadDigests{}, nil))
 }
 
 // readyRoleDeployments returns the four non-API Deployments with the status of a
@@ -106,7 +107,7 @@ func readyAPIDeployment(nova *novav1alpha1.Nova) *appsv1.Deployment {
 func readyRoleDeployments(nova *novav1alpha1.Nova) []client.Object {
 	art := workloadArtifacts()
 	return []client.Object{
-		markDeploymentRolledOut(buildMetadataDeployment(nova, art, workloadDigests{})),
+		markDeploymentRolledOut(buildMetadataDeployment(nova, art, workloadDigests{}, nil)),
 		markDeploymentRolledOut(buildSchedulerDeployment(nova, art, workloadDigests{}, testEgressPort)),
 		markDeploymentRolledOut(buildConductorDeployment(nova, art, workloadDigests{}, testEgressPort)),
 		markDeploymentRolledOut(buildConsoleProxyDeployment(nova, art, workloadDigests{})),
@@ -170,8 +171,8 @@ func TestBuildDeployments_StampTheConnectionCapSizing(t *testing.T) {
 	nova := validNova()
 	art := workloadArtifacts()
 	for name, deploy := range map[string]*appsv1.Deployment{
-		"api":          buildAPIDeployment(nova, art, workloadDigests{}),
-		"metadata":     buildMetadataDeployment(nova, art, workloadDigests{}),
+		"api":          buildAPIDeployment(nova, art, workloadDigests{}, nil),
+		"metadata":     buildMetadataDeployment(nova, art, workloadDigests{}, nil),
 		"scheduler":    buildSchedulerDeployment(nova, art, workloadDigests{}, testEgressPort),
 		"conductor":    buildConductorDeployment(nova, art, workloadDigests{}, testEgressPort),
 		"consoleproxy": buildConsoleProxyDeployment(nova, art, workloadDigests{}),
@@ -196,9 +197,9 @@ func TestTopologySpreadSelectorsMatchTheDeployments(t *testing.T) {
 
 	obj := nova.DeepCopy()
 	obj.Spec.API.Deployment.TopologySpreadConstraints = spreadOver(
-		buildAPIDeployment(nova, art, workloadDigests{}).Spec.Selector.MatchLabels)
+		buildAPIDeployment(nova, art, workloadDigests{}, nil).Spec.Selector.MatchLabels)
 	obj.Spec.Metadata.Deployment.TopologySpreadConstraints = spreadOver(
-		buildMetadataDeployment(nova, art, workloadDigests{}).Spec.Selector.MatchLabels)
+		buildMetadataDeployment(nova, art, workloadDigests{}, nil).Spec.Selector.MatchLabels)
 	obj.Spec.Scheduler.Deployment.TopologySpreadConstraints = spreadOver(
 		buildSchedulerDeployment(nova, art, workloadDigests{}, testEgressPort).Spec.Selector.MatchLabels)
 	obj.Spec.Conductor.Deployment.TopologySpreadConstraints = spreadOver(
@@ -241,7 +242,7 @@ func TestReconcileDeployment_CreatesWorkloadAndWaitsForRollout(t *testing.T) {
 	nova := validNova()
 	r := newNovaTestReconciler(nova)
 
-	res, err := r.reconcileDeployment(ctx, r.Client, nova, workloadArtifacts(), workloadTestDigests())
+	res, err := r.reconcileDeployment(ctx, r.Client, nova, workloadArtifacts(), workloadTestDigests(), listenertls.Rendering{})
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
@@ -268,7 +269,7 @@ func TestReconcileDeployment_ReadyStampsTheEndpoint(t *testing.T) {
 		nova := validNova()
 		r := newNovaTestReconciler(nova, readyAPIDeployment(nova))
 
-		res, err := r.reconcileDeployment(ctx, r.Client, nova, workloadArtifacts(), workloadDigests{})
+		res, err := r.reconcileDeployment(ctx, r.Client, nova, workloadArtifacts(), workloadDigests{}, listenertls.Rendering{})
 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(res.IsZero()).To(BeTrue())
@@ -284,11 +285,11 @@ func TestReconcileDeployment_ReadyStampsTheEndpoint(t *testing.T) {
 		nova.Spec.Gateway = nil
 		r := newNovaTestReconciler(nova, readyAPIDeployment(nova))
 
-		_, err := r.reconcileDeployment(ctx, r.Client, nova, workloadArtifacts(), workloadDigests{})
+		_, err := r.reconcileDeployment(ctx, r.Client, nova, workloadArtifacts(), workloadDigests{}, listenertls.Rendering{})
 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(nova.Status.Endpoint).To(Equal("http://nova.openstack.svc.cluster.local:8774"))
-		g.Expect(nova.Status.Endpoint).To(Equal(internalNovaURL(nova)))
+		g.Expect(nova.Status.Endpoint).To(Equal(internalNovaURL(nova, "http")))
 	})
 }
 
@@ -310,10 +311,10 @@ func TestRoles_NotReadyUntilRolledOut(t *testing.T) {
 		reconcile          func(*NovaReconciler, *novav1alpha1.Nova) (ctrl.Result, error)
 	}{
 		{"DeploymentReady", conditionReasonWaitingForDeployment, readyAPIDeployment, func(r *NovaReconciler, n *novav1alpha1.Nova) (ctrl.Result, error) {
-			return r.reconcileDeployment(ctx, r.Client, n, art, workloadDigests{})
+			return r.reconcileDeployment(ctx, r.Client, n, art, workloadDigests{}, listenertls.Rendering{})
 		}},
 		{"MetadataReady", conditionReasonWaitingForMetadata, readyMetadataDeployment, func(r *NovaReconciler, n *novav1alpha1.Nova) (ctrl.Result, error) {
-			return r.reconcileMetadata(ctx, r.Client, n, art, workloadDigests{})
+			return r.reconcileMetadata(ctx, r.Client, n, art, workloadDigests{}, listenertls.Rendering{})
 		}},
 		{"SchedulerReady", conditionReasonWaitingForScheduler, readySchedulerDeployment, func(r *NovaReconciler, n *novav1alpha1.Nova) (ctrl.Result, error) {
 			return r.reconcileScheduler(ctx, r.Client, n, art, workloadDigests{}, testEgressPort)
@@ -322,7 +323,7 @@ func TestRoles_NotReadyUntilRolledOut(t *testing.T) {
 			return r.reconcileConductor(ctx, r.Client, n, art, workloadDigests{}, testEgressPort)
 		}},
 		{"ConsoleProxyReady", conditionReasonWaitingForConsoleProxy, readyConsoleProxyDeployment, func(r *NovaReconciler, n *novav1alpha1.Nova) (ctrl.Result, error) {
-			return r.reconcileConsoleProxy(ctx, r.Client, n, art, workloadDigests{})
+			return r.reconcileConsoleProxy(ctx, r.Client, n, art, workloadDigests{}, listenertls.Rendering{})
 		}},
 	} {
 		t.Run(role.condition, func(t *testing.T) {
@@ -343,7 +344,7 @@ func TestRoles_NotReadyUntilRolledOut(t *testing.T) {
 				g.Expect(novaCondition(nova, role.condition)).To(And(HaveField("Status", metav1.ConditionFalse),
 					HaveField("ObservedGeneration", nova.Generation), reason), "stalled=%t", stall)
 				if role.condition == "DeploymentReady" {
-					g.Expect(nova.Status.Endpoint).To(Equal(novaStatusEndpoint(nova)))
+					g.Expect(nova.Status.Endpoint).To(Equal(novaStatusEndpoint(nova, "http")))
 				}
 			}
 		})
@@ -379,7 +380,7 @@ func TestReconcileDeployment_RollingUpdateHoldsUntilEveryRoleDrained(t *testing.
 			tc.mutate(conductor)
 			r := newNovaTestReconciler(append(roles, nova, readyAPIDeployment(nova))...)
 
-			res, err := r.reconcileDeployment(ctx, r.Client, nova, workloadArtifacts(), workloadDigests{})
+			res, err := r.reconcileDeployment(ctx, r.Client, nova, workloadArtifacts(), workloadDigests{}, listenertls.Rendering{})
 
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
@@ -399,7 +400,7 @@ func TestReconcileDeployment_RollingUpdateHoldsUntilEveryRoleDrained(t *testing.
 		surging.Status.Replicas++
 		r := newNovaTestReconciler(append(readyRoleDeployments(nova), nova, surging)...)
 
-		res, err := r.reconcileDeployment(ctx, r.Client, nova, workloadArtifacts(), workloadDigests{})
+		res, err := r.reconcileDeployment(ctx, r.Client, nova, workloadArtifacts(), workloadDigests{}, listenertls.Rendering{})
 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
@@ -411,7 +412,7 @@ func TestReconcileDeployment_RollingUpdateHoldsUntilEveryRoleDrained(t *testing.
 		nova := rollingUpdateNova()
 		r := newNovaTestReconciler(append(readyRoleDeployments(nova), nova, readyAPIDeployment(nova))...)
 
-		res, err := r.reconcileDeployment(ctx, r.Client, nova, workloadArtifacts(), workloadDigests{})
+		res, err := r.reconcileDeployment(ctx, r.Client, nova, workloadArtifacts(), workloadDigests{}, listenertls.Rendering{})
 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueNextPass))
@@ -439,7 +440,7 @@ func TestReconcileDeployment_RollingUpdateIgnoresTheDisabledProxy(t *testing.T) 
 	r := newNovaTestReconciler(append(roles, nova, readyAPIDeployment(nova))...)
 
 	res, err := r.reconcileDeployment(context.Background(), r.Client, nova,
-		workloadArtifacts(), workloadDigests{})
+		workloadArtifacts(), workloadDigests{}, listenertls.Rendering{})
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueNextPass))
@@ -467,7 +468,7 @@ func TestReconcileDeployment_ApplyFailureWrapsTheError(t *testing.T) {
 			r := failingApplyReconciler(boom, tc.kind, nova.Name, nova)
 
 			_, err := r.reconcileDeployment(context.Background(), r.Client, nova,
-				workloadArtifacts(), workloadDigests{})
+				workloadArtifacts(), workloadDigests{}, listenertls.Rendering{})
 
 			g.Expect(err).To(MatchError(boom))
 			g.Expect(err).To(MatchError(ContainSubstring(tc.wrap)))
@@ -502,7 +503,7 @@ func TestReconcileDeployment_RolloutGateReadFailureHoldsThePhase(t *testing.T) {
 	r := &NovaReconciler{Client: c, Scheme: testScheme(), Recorder: record.NewFakeRecorder(20)}
 
 	_, err := r.reconcileDeployment(context.Background(), r.Client, nova,
-		workloadArtifacts(), workloadDigests{})
+		workloadArtifacts(), workloadDigests{}, listenertls.Rendering{})
 
 	g.Expect(err).To(MatchError(boom))
 	g.Expect(err).To(MatchError(ContainSubstring(
@@ -721,11 +722,11 @@ func TestPodTemplateAnnotationsPerRole(t *testing.T) {
 	art := workloadArtifacts()
 	digests := workloadTestDigests()
 
-	api := buildAPIDeployment(nova, art, digests)
+	api := buildAPIDeployment(nova, art, digests, nil)
 	g.Expect(api.Spec.Template.Annotations).NotTo(HaveKey(installedReleaseAnnotation))
 
 	for name, deploy := range map[string]*appsv1.Deployment{
-		"metadata":   buildMetadataDeployment(nova, art, digests),
+		"metadata":   buildMetadataDeployment(nova, art, digests, nil),
 		"scheduler":  buildSchedulerDeployment(nova, art, digests, testEgressPort),
 		"conductor":  buildConductorDeployment(nova, art, digests, testEgressPort),
 		"novncproxy": buildConsoleProxyDeployment(nova, art, digests),
@@ -753,8 +754,8 @@ func TestUWSGIFrontEndsCarryAStartupProbe(t *testing.T) {
 		deploy *appsv1.Deployment
 		port   int
 	}{
-		"api":      {buildAPIDeployment(nova, art, digests), 8774},
-		"metadata": {buildMetadataDeployment(nova, art, digests), 8775},
+		"api":      {buildAPIDeployment(nova, art, digests, nil), 8774},
+		"metadata": {buildMetadataDeployment(nova, art, digests, nil), 8775},
 	} {
 		container := tc.deploy.Spec.Template.Spec.Containers[0]
 		probe := container.StartupProbe
@@ -785,8 +786,8 @@ func TestUWSGIFrontEndsLivenessDoesNotWaitOnAWorker(t *testing.T) {
 		deploy *appsv1.Deployment
 		port   int
 	}{
-		"api":      {buildAPIDeployment(nova, art, digests), 8774},
-		"metadata": {buildMetadataDeployment(nova, art, digests), 8775},
+		"api":      {buildAPIDeployment(nova, art, digests, nil), 8774},
+		"metadata": {buildMetadataDeployment(nova, art, digests, nil), 8775},
 	} {
 		container := tc.deploy.Spec.Template.Spec.Containers[0]
 		probe := container.LivenessProbe
@@ -816,7 +817,7 @@ func TestAPIContainer_SocketTimeoutEnv(t *testing.T) {
 	t.Run("the default bounds both database connections", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 
-		env := buildAPIDeployment(validNova(), workloadArtifacts(), workloadTestDigests()).
+		env := buildAPIDeployment(validNova(), workloadArtifacts(), workloadTestDigests(), nil).
 			Spec.Template.Spec.Containers[0].Env
 
 		g.Expect(len(env)).To(BeNumerically(">=", 2))
@@ -841,7 +842,7 @@ func TestAPIContainer_SocketTimeoutEnv(t *testing.T) {
 				tc.section: {"connection_parameters": "read_timeout=60&write_timeout=60"},
 			}
 
-			names := envNames(buildAPIDeployment(nova, workloadArtifacts(), workloadTestDigests()).
+			names := envNames(buildAPIDeployment(nova, workloadArtifacts(), workloadTestDigests(), nil).
 				Spec.Template.Spec.Containers[0].Env)
 
 			g.Expect(names).NotTo(ContainElement(tc.dropped))
@@ -885,7 +886,7 @@ func TestBuildAPIService_And_PDB(t *testing.T) {
 	g.Expect(pdb.Spec.Selector.MatchExpressions).To(Equal(naming.ExcludeJobPods()),
 		"Job pods carry no readiness probe, so counting them would raise disruptionsAllowed")
 
-	deploy := buildAPIDeployment(nova, workloadArtifacts(), workloadDigests{})
+	deploy := buildAPIDeployment(nova, workloadArtifacts(), workloadDigests{}, nil)
 	g.Expect(deploy.Spec.Selector.MatchLabels).To(Equal(want),
 		"the five Deployments of one CR must not adopt each other's pods")
 }
@@ -957,10 +958,10 @@ func TestNovaStatusEndpoint(t *testing.T) {
 	g := NewGomegaWithT(t)
 	nova := validNova()
 
-	g.Expect(novaStatusEndpoint(nova)).To(Equal("https://nova.example.com/"))
+	g.Expect(novaStatusEndpoint(nova, "http")).To(Equal("https://nova.example.com/"))
 
 	nova.Spec.Gateway = nil
-	g.Expect(novaStatusEndpoint(nova)).To(Equal("http://nova.openstack.svc.cluster.local:8774"))
+	g.Expect(novaStatusEndpoint(nova, "http")).To(Equal("http://nova.openstack.svc.cluster.local:8774"))
 }
 
 // TestBuildAPIDeployment_RendersResourceDefaults verifies that an admitted CR
@@ -997,7 +998,7 @@ func TestBuildAPIDeployment_RendersResourceDefaults(t *testing.T) {
 			nova := validNova()
 			tc.mutate(nova)
 
-			deploy := buildAPIDeployment(nova, workloadArtifacts(), workloadDigests{})
+			deploy := buildAPIDeployment(nova, workloadArtifacts(), workloadDigests{}, nil)
 
 			g.Expect(deploy.Spec.Template.Spec.Containers[0].Resources).To(Equal(testutil.RenderedResourceDefaults(tc.want)))
 		})
@@ -1195,7 +1196,7 @@ func TestNovaUWSGICommand_ThreadDefaults(t *testing.T) {
 			name:   "API, webhook-created block",
 			mutate: func(n *novav1alpha1.Nova) { n.Spec.API.UWSGI = webhookBlock() },
 			build: func(n *novav1alpha1.Nova) *appsv1.Deployment {
-				return buildAPIDeployment(n, workloadArtifacts(), workloadDigests{})
+				return buildAPIDeployment(n, workloadArtifacts(), workloadDigests{}, nil)
 			},
 			want: "4",
 		},
@@ -1203,7 +1204,7 @@ func TestNovaUWSGICommand_ThreadDefaults(t *testing.T) {
 			name:   "API, absent block",
 			mutate: func(n *novav1alpha1.Nova) { n.Spec.API.UWSGI = nil },
 			build: func(n *novav1alpha1.Nova) *appsv1.Deployment {
-				return buildAPIDeployment(n, workloadArtifacts(), workloadDigests{})
+				return buildAPIDeployment(n, workloadArtifacts(), workloadDigests{}, nil)
 			},
 			want: "4",
 		},
@@ -1211,7 +1212,7 @@ func TestNovaUWSGICommand_ThreadDefaults(t *testing.T) {
 			name:   "API, stored one thread",
 			mutate: func(n *novav1alpha1.Nova) { n.Spec.API.UWSGI = stored() },
 			build: func(n *novav1alpha1.Nova) *appsv1.Deployment {
-				return buildAPIDeployment(n, workloadArtifacts(), workloadDigests{})
+				return buildAPIDeployment(n, workloadArtifacts(), workloadDigests{}, nil)
 			},
 			want: "1",
 		},
@@ -1219,7 +1220,7 @@ func TestNovaUWSGICommand_ThreadDefaults(t *testing.T) {
 			name:   "metadata, webhook-created block",
 			mutate: func(n *novav1alpha1.Nova) { n.Spec.Metadata.UWSGI = webhookBlock() },
 			build: func(n *novav1alpha1.Nova) *appsv1.Deployment {
-				return buildMetadataDeployment(n, workloadArtifacts(), workloadDigests{})
+				return buildMetadataDeployment(n, workloadArtifacts(), workloadDigests{}, nil)
 			},
 			want: "4",
 		},
@@ -1227,7 +1228,7 @@ func TestNovaUWSGICommand_ThreadDefaults(t *testing.T) {
 			name:   "metadata, stored one thread",
 			mutate: func(n *novav1alpha1.Nova) { n.Spec.Metadata.UWSGI = stored() },
 			build: func(n *novav1alpha1.Nova) *appsv1.Deployment {
-				return buildMetadataDeployment(n, workloadArtifacts(), workloadDigests{})
+				return buildMetadataDeployment(n, workloadArtifacts(), workloadDigests{}, nil)
 			},
 			want: "1",
 		},

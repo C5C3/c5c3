@@ -107,6 +107,8 @@ func TestSetupWithManager_AllControllersStart(t *testing.T) {
 		"registerController callback must have constructed the NovaCompute reconciler")
 	g.Expect(nova.gatewayAPIAvailable).To(BeTrue(),
 		"SetupWithManager must detect the Gateway API HTTPRoute CRD served from fake_crds/gateway-api")
+	g.Expect(nova.backendTLSPolicyAvailable).To(BeTrue(),
+		"SetupWithManager must detect the BackendTLSPolicy CRD served from fake_crds/gateway-api")
 	g.Expect(nova.certManagerAvailable).To(BeTrue(),
 		"SetupWithManager must detect the cert-manager CRD served from fake_crds/cert-manager")
 	g.Expect(nova.vpaAvailable).To(BeTrue(),

@@ -192,10 +192,17 @@ type NovaReconciler struct {
 
 	// certManagerAvailable is set during SetupWithManager from the management
 	// cluster's RESTMapper and reports whether it serves the cert-manager
-	// Certificate kind. It gates the local Certificate watch, and it tells
-	// reconcileDatabaseTLS whether a client certificate can exist there. Only a
-	// MariaDB that names a client issuer needs one.
+	// Certificate kind. It gates the local Certificate watch, and it tells the
+	// steps DatabaseTLS and ListenerTLS whether a certificate can exist there. Only
+	// a MariaDB that names a client issuer and spec.tls need one.
 	certManagerAvailable bool
+
+	// backendTLSPolicyAvailable is set during SetupWithManager from the management
+	// cluster's RESTMapper and reports whether it serves the
+	// gateway.networking.k8s.io/v1 BackendTLSPolicy kind. It gates the local watch,
+	// and it tells the step ListenerTLS whether a Gateway can reach a local API that
+	// refuses clear text.
+	backendTLSPolicyAvailable bool
 
 	// healthProbeCache memoizes the last successful Nova API probe per CR
 	// (shared TTL probe cache) so a steady-state reconcile does not fire a
@@ -257,6 +264,7 @@ var NovaRemoteChildKinds = []schema.GroupVersionKind{
 	deployment.VPAGVK,
 	networkingv1.SchemeGroupVersion.WithKind("NetworkPolicy"),
 	httpRouteGVK,
+	gateway.BackendTLSPolicyGVK,
 	database.CertificateGVK,
 	mariadbv1alpha1.GroupVersion.WithKind("Database"),
 	mariadbv1alpha1.GroupVersion.WithKind("User"),
@@ -267,13 +275,13 @@ var NovaRemoteChildKinds = []schema.GroupVersionKind{
 // holds them with a finalizer.
 // +kubebuilder:rbac:groups=nova.openstack.c5c3.io,resources=novas,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=nova.openstack.c5c3.io,resources=novas/status,verbs=get;update
-// Unexercised by the e2e suites; used by operators/nova/internal/controller/reconcile_deployment.go:195 (reconcileDeployment) to update novas/finalizers.
+// Unexercised by the e2e suites; used by operators/nova/internal/controller/reconcile_deployment.go:196 (reconcileDeployment) to update novas/finalizers.
 // +kubebuilder:rbac:groups=nova.openstack.c5c3.io,resources=novas/finalizers,verbs=update
 // configmaps carry the rendered nova.conf and its role overlays; secrets covers
 // the derived db-connection, transport-url and compute-contract Secrets.
-// Unexercised by the e2e suites; used by operators/nova/internal/controller/reconcile_consoleproxy.go:134 (deleteConsoleProxy) to delete services.
+// Unexercised by the e2e suites; used by operators/nova/internal/controller/reconcile_consoleproxy.go:136 (deleteConsoleProxy) to delete services.
 // +kubebuilder:rbac:groups=core,resources=services,verbs=get;list;watch;create;patch;delete
-// Unexercised by the e2e suites; used by operators/nova/internal/controller/reconcile_config.go:314 (pruneConfigHistory) to delete configmaps.
+// Unexercised by the e2e suites; used by operators/nova/internal/controller/reconcile_config.go:327 (pruneConfigHistory) to delete configmaps.
 // +kubebuilder:rbac:groups=core,resources=configmaps,verbs=get;list;watch;create;delete
 // Unexercised by the e2e suites; used by internal/common/messaging/messaging.go:428 (ensureDerivedSecret) to update secrets.
 // +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch;create;update;patch;delete
@@ -284,7 +292,7 @@ var NovaRemoteChildKinds = []schema.GroupVersionKind{
 // +kubebuilder:rbac:groups=core,resources=pods,verbs=get;list
 // deployments carry the API, the metadata API, the scheduler, the conductor and
 // the console proxy.
-// Unexercised by the e2e suites; used by operators/nova/internal/controller/reconcile_consoleproxy.go:127 (deleteConsoleProxy) to delete deployments.
+// Unexercised by the e2e suites; used by operators/nova/internal/controller/reconcile_consoleproxy.go:129 (deleteConsoleProxy) to delete deployments.
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;patch;delete
 // jobs covers the db-sync of both schemas and the expand/migrate/contract
 // phases; cronjobs covers the recurring archive of soft-deleted rows.
@@ -300,8 +308,8 @@ var NovaRemoteChildKinds = []schema.GroupVersionKind{
 // names (an uncached Get) and to re-render nova.conf when the list changes.
 // +kubebuilder:rbac:groups=memcached.c5c3.io,resources=memcacheds,verbs=get;list;watch
 // Required so the operator can issue the client Certificates Nova presents to a
-// MariaDB that names a client issuer, and delete them when the connection no
-// longer needs them.
+// MariaDB that names a client issuer and the certificates of spec.tls, and delete
+// each when nothing needs it any more.
 // Unexercised by the e2e suites; used by operators/nova/internal/controller/reconcile_databasetls.go:31 (reconcileDatabaseTLS) to update and delete certificates.
 // +kubebuilder:rbac:groups=cert-manager.io,resources=certificates,verbs=get;list;watch;create;update;delete
 // In managed messaging mode the transport URL is derived from the named
@@ -320,7 +328,7 @@ var NovaRemoteChildKinds = []schema.GroupVersionKind{
 // the shared cluster-scoped ClusterSecretStore (default) or a namespaced
 // SecretStore, so both kinds must be watchable.
 // +kubebuilder:rbac:groups=external-secrets.io,resources=clustersecretstores;secretstores,verbs=get;list;watch
-// Unexercised by the e2e suites; used by operators/nova/internal/controller/reconcile_deployment.go:207 (reconcileDeployment) to delete poddisruptionbudgets.
+// Unexercised by the e2e suites; used by operators/nova/internal/controller/reconcile_deployment.go:211 (reconcileDeployment) to delete poddisruptionbudgets.
 // +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;patch;delete
 // Unexercised by the e2e suites; used by operators/nova/internal/controller/reconcile_hpa.go:32 (reconcileHPA) to create and patch horizontalpodautoscalers.
 // +kubebuilder:rbac:groups=autoscaling,resources=horizontalpodautoscalers,verbs=get;list;watch;create;patch;delete
@@ -335,6 +343,12 @@ var NovaRemoteChildKinds = []schema.GroupVersionKind{
 // Required so the operator can observe the Accepted condition set by the
 // upstream Gateway controller and reflect it in the three route conditions.
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=httproutes/status,verbs=get
+// Required so a Gateway verifies an API or the console proxy when it refuses clear text.
+// Unexercised by the e2e suites of this operator; used by internal/common/gateway/backendtls.go:98 (EnsureBackendTLSPolicies) to create, patch and delete backendtlspolicies.
+// +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=backendtlspolicies,verbs=get;list;watch;create;patch;delete
+// Required so the operator can observe the Accepted and ResolvedRefs conditions
+// the Gateway controller sets, before an API or the console proxy refuses clear text.
+// +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=backendtlspolicies/status,verbs=get
 // Required for the webhook to validate that spec.priorityClassName references
 // an existing PriorityClass at admission time.
 // Unexercised by the e2e suites; used by internal/common/validation/validation.go:312 (PriorityClassExists) to get priorityclasses.
@@ -408,7 +422,7 @@ func (r *NovaReconciler) reconcileService(ctx context.Context, children client.C
 	}
 	result = healthcheck.ScheduleReprobe(result, err, &r.healthProbeCache,
 		client.ObjectKeyFromObject(nova))
-	return commonreconcile.ShortestRequeue(result, state.messagingPoll), err
+	return commonreconcile.ShortestRequeue(result, state.messagingPoll, state.listenerPoll), err
 }
 
 // forget drops what the operator keeps in memory for a Nova that is gone: its
@@ -444,6 +458,10 @@ type pipelineState struct {
 	// messagingPoll is the recheck of a managed bus. The step that resolves the bus
 	// cannot return it, because a non-zero result stops the pipeline.
 	messagingPoll ctrl.Result
+	// listeners is what the ListenerTLS step decided for the three listeners, and
+	// listenerPoll the recheck it asks for without stopping the pipeline.
+	listeners    novaListeners
+	listenerPoll ctrl.Result
 	// values are the credential values and the trust bundle the Secrets step read.
 	// The compute-config step writes the service-user password, the metadata shared
 	// secret and the bundle into the contract, and the workload steps mount the
@@ -516,6 +534,15 @@ func (r *NovaReconciler) pipelineSteps(children client.Client, nova *novav1alpha
 			state.metadataSecretDigest = secrets.AdminPasswordDigest(values.metadataSharedSecret)
 			return res, nil
 		}},
+		// reconcileListenerTLS decides which protocols the compute API, the metadata API
+		// and the console proxy serve. The steps behind it render that decision into the
+		// configuration, the pods and the URLs. A wait for the Gateway or a rollout does
+		// not stop the pipeline.
+		{Name: "ListenerTLS", Fn: func(ctx context.Context) (ctrl.Result, error) {
+			listeners, result, err := r.reconcileListenerTLS(ctx, children, nova)
+			state.listeners, state.listenerPoll = listeners, result.Recheck
+			return result.Stop, err
+		}},
 		// reconcileDatabaseTLS resolves how Nova connects to its two databases into
 		// status.apiDatabaseTLS and status.databaseTLS and issues the client
 		// certificates. It runs after Secrets and before DBConnectionSecrets, the
@@ -549,7 +576,7 @@ func (r *NovaReconciler) pipelineSteps(children client.Client, nova *novav1alpha
 		// immutable ConfigMap. It self-marks SecretsReady=False on failure via
 		// markConfigFailed, so the wrapper only threads the result.
 		{Name: "Config", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
-			res, state.art, err = r.reconcileConfig(ctx, children, nova)
+			res, state.art, err = r.reconcileConfig(ctx, children, nova, state.listeners.console)
 			return res, err
 		}},
 		// reconcileComputeConfig publishes the contract a compute cluster joins on:
@@ -585,17 +612,17 @@ func (r *NovaReconciler) pipelineSteps(children client.Client, nova *novav1alpha
 		// reconcileMetadata projects the nova-metadata-api Deployment and its
 		// Service, which the Neutron metadata agent proxies to.
 		{Name: "Metadata", Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcileMetadata(ctx, children, nova, state.art, state.digests())
+			return r.reconcileMetadata(ctx, children, nova, state.art, state.digests(), state.listeners.metadata)
 		}},
 		// reconcileConsoleProxy projects the nova-novncproxy Deployment and its
 		// Service, or removes them when the console is switched off.
 		{Name: "ConsoleProxy", Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcileConsoleProxy(ctx, children, nova, state.art, state.digests())
+			return r.reconcileConsoleProxy(ctx, children, nova, state.art, state.digests(), state.listeners.console)
 		}},
 		// reconcileDeployment projects the API Deployment, its Service and the
 		// PodDisruptionBudget, and stamps status.endpoint.
 		{Name: "Deployment", Fn: func(ctx context.Context) (ctrl.Result, error) {
-			res, err := r.reconcileDeployment(ctx, children, nova, state.art, state.digests())
+			res, err := r.reconcileDeployment(ctx, children, nova, state.art, state.digests(), state.listeners.api)
 			state.workloadsApplied = err == nil && res.IsZero()
 			return res, err
 		}},
@@ -611,19 +638,20 @@ func (r *NovaReconciler) pipelineSteps(children client.Client, nova *novav1alpha
 		// Each member sets exactly one condition type; the group self-instruments its
 		// members, so this step carries no sub_reconciler name.
 		{Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcileParallelGroup(ctx, nova, r.parallelSteps(children))
+			return r.reconcileParallelGroup(ctx, nova, r.parallelSteps(children, state))
 		}},
 	}
 }
 
 // parallelSteps returns the members of the post-deployment parallel group. Each
 // member sets exactly one condition type and receives its own copy of the CR, so
-// none of them reads a value another one produces.
+// none of them reads a value another one produces. state carries the outputs the
+// earlier steps produced in the same pass.
 //
 // It is a method rather than a literal inside pipelineSteps so the drift guard
 // can enumerate the member names and their condition types without running a
 // reconcile.
-func (r *NovaReconciler) parallelSteps(children client.Client,
+func (r *NovaReconciler) parallelSteps(children client.Client, state *pipelineState,
 ) []commonreconcile.ParallelStep[*novav1alpha1.Nova] {
 	return []commonreconcile.ParallelStep[*novav1alpha1.Nova]{
 		{
@@ -651,7 +679,7 @@ func (r *NovaReconciler) parallelSteps(children client.Client,
 			Name:          "HealthCheck",
 			ConditionType: conditionTypeNovaAPIReady,
 			Fn: func(ctx context.Context, n *novav1alpha1.Nova) (ctrl.Result, error) {
-				return r.reconcileHealthCheck(ctx, n)
+				return r.reconcileHealthCheck(ctx, n, probedListener(n, state.listeners.api))
 			},
 		},
 		{
@@ -804,6 +832,11 @@ func (r *NovaReconciler) setupWithOptions(mgr mcmanager.Manager, opts crcontroll
 		setupLog.Info("Gateway API not installed; HTTPRoute watch disabled, the gateway blocks will be rejected via the route conditions")
 	}
 
+	r.backendTLSPolicyAvailable, err = gateway.ProbeBackendTLSPolicy(local.GetRESTMapper(), setupLog)
+	if err != nil {
+		return err
+	}
+
 	r.vpaAvailable, err = vpawatch.ProbeLocal(local.GetRESTMapper(), setupLog)
 	if err != nil {
 		return err
@@ -823,8 +856,8 @@ func (r *NovaReconciler) setupWithOptions(mgr mcmanager.Manager, opts crcontroll
 	}
 
 	// Detect cert-manager: the operator issues a certificate only for a MariaDB
-	// that names a client issuer, so it must run on clusters without it, where an
-	// unconditional watch would fail the controller at Start.
+	// that names a client issuer and for spec.tls, so it must run on clusters
+	// without it, where an unconditional watch would fail the controller at Start.
 	r.certManagerAvailable, err = gateway.IsGVKAvailable(local.GetRESTMapper(), database.CertificateGVK)
 	if err != nil {
 		return err
@@ -832,7 +865,7 @@ func (r *NovaReconciler) setupWithOptions(mgr mcmanager.Manager, opts crcontroll
 	if r.certManagerAvailable {
 		setupLog.Info("cert-manager detected; enabling the Certificate watch")
 	} else {
-		setupLog.Info("cert-manager not installed; Certificate watch disabled, no database client certificate can be issued")
+		setupLog.Info("cert-manager not installed; Certificate watch disabled, no database client certificate and no listener certificate can be issued")
 	}
 
 	// Register the field indexer before Watches so the Secret mapper can rely on
@@ -881,6 +914,10 @@ func (r *NovaReconciler) setupWithOptions(mgr mcmanager.Manager, opts crcontroll
 
 	if r.gatewayAPIAvailable {
 		b = b.Owns(&gatewayv1.HTTPRoute{}, engageLocal, engageNoProviders)
+	}
+
+	if r.backendTLSPolicyAvailable {
+		b = b.Owns(&gatewayv1.BackendTLSPolicy{}, engageLocal, engageNoProviders)
 	}
 
 	if r.certManagerAvailable {

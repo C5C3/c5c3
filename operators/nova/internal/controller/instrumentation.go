@@ -11,6 +11,7 @@ import (
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	"github.com/c5c3/cobaltcore/internal/common/instrumentation"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	"github.com/c5c3/cobaltcore/operators/nova/internal/metrics"
 )
 
@@ -25,6 +26,9 @@ import (
 // back to instrumentation.ConditionTypeUnknown ("UNKNOWN") rather than an empty
 // label so the drift surfaces in alerts.
 //
+// ListenerTLSReady is the one value outside those lists: a Nova that waits for a Gateway
+// still serves its clients, so it must not hold Ready.
+//
 // "DBConnectionSecrets", "TransportURLSecret" and "Config" deliberately reuse
 // "SecretsReady" rather than introducing a dedicated ConfigReady condition. All
 // three sub-reconcilers produce artefacts consumed by every downstream
@@ -38,6 +42,7 @@ import (
 //nolint:gosec // G101 false positive: "Secrets"/"SecretsReady" are symbolic
 var subReconcilerConditionTypes = map[string]string{
 	"Secrets":             "SecretsReady",
+	"ListenerTLS":         listenertls.ConditionType,
 	"DatabaseTLS":         conditionTypeDatabaseTLSReady,
 	"DBConnectionSecrets": "SecretsReady",
 	"TransportURLSecret":  "SecretsReady",

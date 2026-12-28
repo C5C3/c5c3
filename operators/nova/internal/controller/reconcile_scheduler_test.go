@@ -116,7 +116,7 @@ func TestBuildRoleDeployments_KeepTheirOwnReplicaCount(t *testing.T) {
 			name:     "metadata",
 			replicas: func(nova *novav1alpha1.Nova) *int32 { return &nova.Spec.Metadata.Deployment.Replicas },
 			build: func(nova *novav1alpha1.Nova) *appsv1.Deployment {
-				return buildMetadataDeployment(nova, art, workloadDigests{})
+				return buildMetadataDeployment(nova, art, workloadDigests{}, nil)
 			},
 		},
 		{

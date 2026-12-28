@@ -17,6 +17,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	novav1alpha1 "github.com/c5c3/cobaltcore/operators/nova/api/v1alpha1"
@@ -57,7 +58,7 @@ func consoleProxyName(nova *novav1alpha1.Nova) string {
 // result outside an upgrade whatever the readiness is, and polling during the
 // RollingUpdate phase until the rollout has converged.
 func (r *NovaReconciler) reconcileConsoleProxy(ctx context.Context, children client.Client,
-	nova *novav1alpha1.Nova, art configArtifacts, digests workloadDigests,
+	nova *novav1alpha1.Nova, art configArtifacts, digests workloadDigests, listener listenertls.Rendering,
 ) (ctrl.Result, error) {
 	if !nova.Spec.ConsoleProxyEnabled() {
 		if err := deleteConsoleProxy(ctx, children, nova); err != nil {
@@ -74,6 +75,7 @@ func (r *NovaReconciler) reconcileConsoleProxy(ctx context.Context, children cli
 	}
 
 	deploy := buildConsoleProxyDeployment(nova, art, digests)
+	listener.ApplyTo(&deploy.Spec.Template, componentConsoleProxy)
 	ready, err := deployment.EnsureDeployment(ctx, children, r.Scheme, nova, deploy)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("ensuring console proxy Deployment: %w", err)

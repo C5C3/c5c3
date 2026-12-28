@@ -41,6 +41,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/config"
 	"github.com/c5c3/cobaltcore/internal/common/keystoneauth"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
@@ -219,7 +220,9 @@ func computeFragment(nova *novav1alpha1.Nova, remote bool) map[string]map[string
 		// version to the ones that have not, which is what live migration and
 		// resize do between two computes.
 		"upgrade_levels": {"compute": "auto"},
-		"vnc":            vncSection(nova),
+		// nova-compute hands the console URL to users. It says https as soon as status.tls
+		// is set, so every pool has rolled out with it before the proxy refuses clear text.
+		"vnc": vncSection(nova, listenertls.StatusScheme(nova.Status.TLS)),
 	}
 
 	// The two optional siblings, gated exactly as they are in the shared
@@ -319,8 +322,9 @@ func (r *NovaReconciler) reconcileComputeConfig(ctx context.Context, children cl
 
 	name := computeConfigSecretName(nova)
 	// No endpoint CA bundle: this contract's catalog rows are in-cluster
-	// Services over plain HTTP. A spec.keystoneEndpoint that uses https is
-	// verified against the system trust store, as it is for the control plane.
+	// Services, whose CA is in the trust bundle of values. Without that bundle a
+	// spec.keystoneEndpoint that uses https is verified against the system trust
+	// store, as it is for the control plane.
 	if err := r.applyComputeContract(ctx, children, nova, name, componentComputeConfig,
 		sections, bus.transportURL, bus.caBundle, nil, values); err != nil {
 		markComputeConfigFalse(nova, conditionReasonComputeConfigError, err.Error())

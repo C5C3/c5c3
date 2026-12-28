@@ -469,6 +469,7 @@ func TestReconcileDeleteRemoteChildren_SweepsEveryLabelledChild(t *testing.T) {
 		owned(&gatewayv1.HTTPRoute{}, testNovaName),
 		owned(&gatewayv1.HTTPRoute{}, testNovaName+"-metadata"),
 		owned(&gatewayv1.HTTPRoute{}, testNovaName+"-console"),
+		owned(&gatewayv1.BackendTLSPolicy{}, testNovaName),
 		owned(&certmanagerv1.Certificate{}, testNovaName+"-db-client"),
 		owned(&mariadbv1alpha1.Database{}, testNovaName),
 		owned(&mariadbv1alpha1.User{}, testNovaName),

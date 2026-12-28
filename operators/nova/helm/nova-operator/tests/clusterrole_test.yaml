@@ -207,7 +207,7 @@ tests:
               - list
               - watch
 
-  - it: should grant read-only on httproutes/status
+  - it: should grant read-only on the status of httproutes and backendtlspolicies
     asserts:
       - contains:
           path: rules
@@ -215,9 +215,30 @@ tests:
             apiGroups:
               - gateway.networking.k8s.io
             resources:
+              - backendtlspolicies/status
               - httproutes/status
             verbs:
               - get
+
+  # The operator writes one BackendTLSPolicy per route when spec.tls refuses clear
+  # text.
+  - it: should grant write access on httproutes and backendtlspolicies
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups:
+              - gateway.networking.k8s.io
+            resources:
+              - backendtlspolicies
+              - httproutes
+            verbs:
+              - create
+              - delete
+              - get
+              - list
+              - patch
+              - watch
 
   - it: should grant read-only on priorityclasses for webhook validation
     asserts:

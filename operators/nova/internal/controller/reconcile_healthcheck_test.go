@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/c5c3/cobaltcore/internal/common/healthcheck"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	mctestutil "github.com/c5c3/cobaltcore/internal/common/testutil/multicluster"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 )
@@ -50,8 +51,8 @@ func TestNovaHealthCheckURL(t *testing.T) {
 	g := NewGomegaWithT(t)
 	nova := validNova()
 
-	g.Expect(novaHealthCheckURL(nova)).To(Equal(probeEndpoint))
-	g.Expect(novaHealthCheckURL(nova)).To(HavePrefix(internalNovaURL(nova)),
+	g.Expect(novaHealthCheckURL(nova, "http")).To(Equal(probeEndpoint))
+	g.Expect(novaHealthCheckURL(nova, "http")).To(HavePrefix(internalNovaURL(nova, "http")),
 		"the probe dials the Service, not the hostname status.endpoint advertises")
 }
 
@@ -62,7 +63,7 @@ func TestReconcileHealthCheck_EndpointNotConfigured(t *testing.T) {
 	stub := &stubDoer{status: http.StatusOK}
 	r.HTTPClient = stub
 
-	res, err := r.reconcileHealthCheck(context.Background(), nova)
+	res, err := r.reconcileHealthCheck(context.Background(), nova, listenertls.Rendering{})
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.RequeueAfter).To(Equal(healthcheck.RequeueHealthCheck))
@@ -83,7 +84,7 @@ func TestReconcileHealthCheck_Healthy(t *testing.T) {
 	r := newNovaTestReconciler(nova)
 	r.HTTPClient = stub
 
-	res, err := r.reconcileHealthCheck(context.Background(), nova)
+	res, err := r.reconcileHealthCheck(context.Background(), nova, listenertls.Rendering{})
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue())
@@ -106,7 +107,7 @@ func TestReconcileHealthCheck_Non2xxUnhealthy(t *testing.T) {
 		body:   "no endpoints available for service \"nova\"",
 	}
 
-	res, err := r.reconcileHealthCheck(context.Background(), nova)
+	res, err := r.reconcileHealthCheck(context.Background(), nova, listenertls.Rendering{})
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.RequeueAfter).To(Equal(healthcheck.RequeueHealthCheck))
@@ -144,7 +145,7 @@ func TestReconcileHealthCheck_TransportErrorsClassified(t *testing.T) {
 			r := newNovaTestReconciler(nova)
 			r.HTTPClient = &stubDoer{err: tc.err}
 
-			res, err := r.reconcileHealthCheck(context.Background(), nova)
+			res, err := r.reconcileHealthCheck(context.Background(), nova, listenertls.Rendering{})
 
 			g.Expect(err).NotTo(HaveOccurred(), "an unreachable API requeues rather than failing the pass")
 			g.Expect(res.RequeueAfter).To(Equal(healthcheck.RequeueHealthCheck))
@@ -165,18 +166,18 @@ func TestReconcileHealthCheck_CacheHitSkipsProbe(t *testing.T) {
 	r.HTTPClient = stub
 
 	// First pass probes and populates the cache.
-	_, err := r.reconcileHealthCheck(context.Background(), nova)
+	_, err := r.reconcileHealthCheck(context.Background(), nova, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	stub.lastURL = ""
 
 	// Second pass within the TTL serves from cache, firing no HTTP GET.
-	_, err = r.reconcileHealthCheck(context.Background(), nova)
+	_, err = r.reconcileHealthCheck(context.Background(), nova, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(stub.lastURL).To(BeEmpty(), "cache hit must not fire a probe")
 
 	// Eviction forces the next pass to re-probe.
 	r.healthProbeCache.Evict(client.ObjectKeyFromObject(nova))
-	_, err = r.reconcileHealthCheck(context.Background(), nova)
+	_, err = r.reconcileHealthCheck(context.Background(), nova, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(stub.lastURL).To(Equal(probeEndpoint), "eviction must force a re-probe")
 }
@@ -192,7 +193,7 @@ func TestReconcileHealthCheck_PlacedCR_UnbuildableTransportNamesTheCluster(t *te
 	r := newNovaTestReconciler(nova)
 	r.Resolver = mctestutil.ResolverFor(mctestutil.TargetCluster{})
 
-	_, err := r.reconcileHealthCheck(context.Background(), nova)
+	_, err := r.reconcileHealthCheck(context.Background(), nova, listenertls.Rendering{})
 
 	g.Expect(err).To(MatchError(ContainSubstring(
 		`resolving the health-probe transport for target cluster "remote-a"`)))
