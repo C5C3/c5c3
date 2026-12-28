@@ -231,11 +231,37 @@ expected_kind_config() {
     "$ACTION_YAML" "CLUSTER_NAME: \${{ inputs.cluster-name }}"
   assert_file_matches "the config reaches the script" \
     "$ACTION_YAML" "KIND_CONFIG: \${{ inputs.config }}"
-  # The registry-mirror patch goes in at creation: a job that turns the cache
-  # on in its env must reach hack/ci-create-kind-cluster.sh with it.
-  # Anchored, so a commented-out line does not count.
-  assert_file_matches "the registry cache flag reaches the script" \
-    "$ACTION_YAML" "^ *WITH_REGISTRY_CACHE: \${{ env.WITH_REGISTRY_CACHE }}$"
+}
+
+# ---------------------------------------------------------------------------
+# Test D1: the registry cache needs a config to patch
+# ---------------------------------------------------------------------------
+
+# registry_cache_flag <job env value> <config> — Echo the WITH_REGISTRY_CACHE
+# the action hands hack/ci-create-kind-cluster.sh. In a GitHub expression as in
+# Python, || and && return one of their operands and an empty string is false,
+# so Python evaluates the expression the action carries. Anchored, so a
+# commented-out line does not count.
+registry_cache_flag() {
+  python3 -I -c '
+import re, sys
+from types import SimpleNamespace as NS
+action, job_env, config = sys.argv[1:]
+expr = re.search(r"^ *WITH_REGISTRY_CACHE: \$\{\{ (.*) \}\}$", open(action).read(), re.M)[1]
+print(eval(expr.replace("||", "or").replace("&&", "and"),
+           {"env": NS(WITH_REGISTRY_CACHE=job_env), "inputs": NS(config=config)}))
+' "$ACTION_YAML" "$1" "$2"
+}
+
+@test "the registry cache is on for a cluster with a config and off for a bare one" {
+  assert_eq "a step that passes a config" "true" \
+    "$(registry_cache_flag "" hack/kind-config.yaml)"
+  # The mirror patch goes into the config, and the script refuses the flag
+  # without one. In run 52266022018 that ended e2e-orders-multicluster at its
+  # bare target cluster.
+  assert_eq "a step that passes none" "false" "$(registry_cache_flag "" "")"
+  assert_eq "a job whose env turns it off" "false" \
+    "$(registry_cache_flag false hack/kind-config.yaml)"
 }
 
 # ---------------------------------------------------------------------------

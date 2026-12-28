@@ -41,12 +41,14 @@
 # caller today, which leaves them empty and lets the script's own defaults (2
 # attempts, a 60s wait, matching what helm/kind-action waited for) apply.
 #
-# WITH_REGISTRY_CACHE is threaded the same way. e2e-chaos and e2e-chaos-random
-# set it to "true" in their job env, and the script then creates the cluster
-# from a copy of `config` with the containerd registry-mirror patch, without
-# which the pull-through caches that make deploy-infra starts stay unused.
-# Every other caller leaves it unset, and the script hands `config` to kind
-# as it is.
+# WITH_REGISTRY_CACHE is on unless the calling job's env says otherwise: the
+# script creates the cluster from a copy of `config` with the containerd
+# registry-mirror patch, without which the pull-through caches that make
+# deploy-infra starts stay unused. setup-e2e-infra has the same default, and the
+# two have to agree. e2e-infra sets it to "false" in its job env, and the script
+# then hands `config` to kind as it is. A step without a `config`, such as the one
+# for the target cluster of e2e-orders-multicluster, gets "false" as well: there
+# is no file the patch could go into.
 #
 # The kind version is the KIND_VERSION of hack/install-test-deps.sh, the one
 # pin of kind: local development installs it, and every CI job creates its
@@ -132,7 +134,7 @@ runs:
         # script's defaults then apply.
         KIND_CREATE_ATTEMPTS: ${{ env.KIND_CREATE_ATTEMPTS }}
         KIND_WAIT: ${{ env.KIND_WAIT }}
-        # Opt-in flag, empty unless the calling job sets it; the script
-        # defaults to false.
-        WITH_REGISTRY_CACHE: ${{ env.WITH_REGISTRY_CACHE }}
+        # On for a cluster with a config unless the calling job's env turns it
+        # off; see the header.
+        WITH_REGISTRY_CACHE: ${{ env.WITH_REGISTRY_CACHE || (inputs.config != '' && 'true' || 'false') }}
       run: hack/ci-create-kind-cluster.sh

@@ -768,11 +768,10 @@ with that image and flavor. [CI Workflow: e2e-chaos-random](../ci-cd/ci-workflow
 lists the job's steps and artifacts.
 
 This job and the `e2e-chaos` matrix run through the registry pull-through
-caches of `hack/deploy-infra.sh`: both set `WITH_REGISTRY_CACHE: "true"` in
-their job `env`. The self-hosted runners keep the five proxies and their
-volumes between jobs, so a runner that carried a chaos job before reads the
-image layers that job pulled from its own disk; tags still resolve against the
-origin registry. Registry 2.8.3 deletes a cached blob 7 days after it fetched
+caches of `hack/deploy-infra.sh`, like every kind job of the CI except
+`e2e-infra`. The self-hosted runners keep the five proxies and their
+volumes between jobs, so a runner reads the image layers its earlier jobs
+pulled from its own disk; tags still resolve against the origin registry. Registry 2.8.3 deletes a cached blob 7 days after it fetched
 it. The `Setup E2E infrastructure` log has
 one line per proxy, `already running` when an earlier job left it running,
 `started` when this job started it and `replaced` when the running one had

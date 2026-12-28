@@ -420,10 +420,9 @@ so containerd falls back to the origin registry whenever a cache is down.
 The cache is **off by default**. The default `make deploy-infra` (flag unset)
 is unaffected: the containerd mirror patch is injected only into the
 deploy-time kind config, never into the checked-in `hack/kind-config.yaml`. In
-CI, the `e2e-chaos` and `e2e-chaos-random` jobs turn it on. The self-hosted
-runners keep the proxies and their volumes between jobs, so a runner that ran
-one of those jobs before serves the image layers it pulled then from its own
-disk. Every other CI job runs without the cache.
+CI, every job that creates a kind cluster turns it on, except `e2e-infra`. The
+self-hosted runners keep the proxies and their volumes between jobs, so a runner
+serves the image layers its earlier jobs pulled from its own disk.
 
 A plain `make teardown-infra` **leaves the caches running** for the next deploy.
 To reclaim the disk and start cold, purge them explicitly:

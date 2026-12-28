@@ -1154,6 +1154,12 @@ End-to-end infrastructure deployment and Chainsaw test. Deploys the full
 infrastructure stack (Flux, cert-manager, MariaDB, ESO, OpenBao) to a kind cluster and
 validates health of all operators, CRs, and ExternalSecrets.
 
+The job sets `WITH_REGISTRY_CACHE: "false"`, so it pulls from the origin
+registries. It is the only kind job without the
+[registry cache](#composite-action-create-kind-cluster): it covers the default
+`make deploy-infra`, and it still comes up when a defect in the caches breaks
+the other jobs.
+
 **Dependencies:** `needs: [changes]`
 **Condition:** `if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork != true && needs.changes.outputs.e2e-infra == 'true'`
 
@@ -1575,23 +1581,6 @@ and run serially. The `multinode` leg keeps singleton services on the
 control-plane node so it can fault the workers, then restores them before
 diagnostics and coverage collection.
 
-Both chaos jobs, `e2e-chaos` and [e2e-chaos-random](#e2e-chaos-random), set
-`WITH_REGISTRY_CACHE: "true"` in their job `env`. The
-[create-kind-cluster](#composite-action-create-kind-cluster) action then
-creates the cluster with the containerd registry-mirror patch, and
-`make deploy-infra` starts the five pull-through proxies of
-`hack/deploy-infra.sh` on the runner, or reuses the ones an earlier job left
-running. It replaces a running proxy whose image or settings differ from those
-of the checkout and keeps its volume, so a change to them reaches a runner with
-its next chaos job. The proxies and their volumes stay on the self-hosted
-runner, so its next chaos job reads the image layers earlier jobs pulled from
-them; tags still resolve against the origin registry. The proxies run with
-storage deletion on, so registry 2.8.3 deletes a cached blob 7 days after it
-fetched it, which bounds each volume. They run without the registry's in-memory
-descriptor cache, because that cache answers for a deleted blob with an empty
-body instead of fetching it again. The other jobs leave the flag unset and pull
-from the origin registries.
-
 Each leg's timeout allows for cluster setup, serial suites and a stalled
 suite's catch and cleanup. If the job times out first, Chainsaw can lose the
 chance to write JUnit. The [nightly report](#report-nightly-chaos) tracks
@@ -1692,9 +1681,7 @@ The job runs on `self-hosted` with `timeout-minutes: 120`, the wall the author
 of #1395 set in place of the 90 minutes of D6 of #1386: the plane takes about
 50 minutes to come up, as in `e2e-controlplane`, and the run takes the
 2-minute warm-up, the 30-minute window, the 10-minute tail and its checks.
-`OPERATOR_REPLICAS: "1"` deploys one replica per operator, and
-`WITH_REGISTRY_CACHE: "true"` runs the job through the registry caches, as in
-[e2e-chaos](#e2e-chaos).
+`OPERATOR_REPLICAS: "1"` deploys one replica per operator.
 
 | Step | Action | Details |
 | --- | --- | --- |
@@ -3378,17 +3365,36 @@ Before each retry, and before the step fails for good, the script prints the nod
 containers on the host and the tail of their logs. The cluster never came up, so
 `hack/ci-dump-diagnostics.sh` has no API server to read instead.
 
-**The registry cache.** A job that sets `WITH_REGISTRY_CACHE: "true"` in its
-`env` gets its cluster from a copy of `config` that carries the containerd
-`config_path` patch. The script sources `hack/deploy-infra.sh` in a subshell
+**The registry cache.** Every cluster this action creates from a `config` pulls
+through the registry caches of `hack/deploy-infra.sh`, unless the job's `env`
+sets `WITH_REGISTRY_CACHE: "false"`. Only [e2e-infra](#e2e-infra) does. This
+action and [setup-e2e-infra](#composite-action-setup-e2e-infra) both default the
+flag to `"true"`. A step without a `config`, such as the one that creates the
+target cluster of [e2e-orders-multicluster](#e2e-orders-multicluster), gets
+`"false"`: there is no file to patch the registry mirror into.
+
+`make deploy-infra` starts the five pull-through proxies on the runner, or
+reuses the ones an earlier job left running. It replaces a running proxy whose
+image or settings differ from those of the checkout and keeps its volume, so a
+change to them reaches a runner with its next job. The proxies and their volumes
+stay on the self-hosted runner, so its next job reads the image layers earlier
+jobs pulled from them; tags still resolve against the origin registry. The
+proxies run with storage deletion on, so registry 2.8.3 deletes a cached blob 7
+days after it fetched it, which bounds each volume. They run without the
+registry's in-memory descriptor cache, because that cache answers for a deleted
+blob with an empty body instead of fetching it again.
+
+With the flag on, the cluster comes from a copy of `config` that carries the
+containerd `config_path` patch. The script sources `hack/deploy-infra.sh` in a subshell
 and calls its `render_kind_config`, so the patch is written in one place, and
 then checks the copy for `/etc/containerd/certs.d`. The copy is a temporary
-file that every attempt uses and that the script removes on exit. With the
-flag and an empty `config` the step exits 2 with
+file that every attempt uses and that the script removes on exit. When the
+job's `env` turns the flag on for a step without a `config`, the step exits 2
+with
 `::error::WITH_REGISTRY_CACHE=true needs KIND_CONFIG: the mirror patch goes into that file.`
 A render that fails, for example without mikefarah yq on the runner, exits 1
 with `::error::rendering the kind config for the registry cache failed.`
-before any cluster exists. Without the flag, `config` reaches kind as it is.
+before any cluster exists. With the flag off, `config` reaches kind as it is.
 
 **The teardown.** Every cluster-bound job ends with a
 `hack/ci-delete-kind-cluster.sh` step, guarded by `if: always()`. It runs the
@@ -3477,9 +3483,11 @@ environment variables.
 The `Deploy infrastructure stack` step threads the opt-in flags `WITH_CHAOS_MESH`,
 `WITH_PROMETHEUS`, `WITH_OVN_KERNEL_MODULES`, `WITH_NFS`, `WITH_METRICS_SERVER`,
 `WITH_VPA` and `WITH_MESSAGING` from the calling step's `env`; an unset flag
-reaches `hack/deploy-infra.sh` empty and takes its `false` default. It also
-threads `WITH_REGISTRY_CACHE`, which `e2e-chaos` and `e2e-chaos-random` set in
-their job `env`, because the create-kind-cluster action reads it as well.
+reaches `hack/deploy-infra.sh` empty and takes its `false` default.
+`WITH_REGISTRY_CACHE` is the exception: the step passes `true` unless the job's
+`env` turns it off, as the
+[create-kind-cluster](#composite-action-create-kind-cluster) action does for a
+cluster with a `config`.
 `WITH_VPA=true` implies `WITH_METRICS_SERVER=true` inside the script, whatever
 the calling step sets.
 
