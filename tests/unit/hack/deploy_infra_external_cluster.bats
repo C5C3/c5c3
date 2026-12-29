@@ -6,8 +6,8 @@
 # Verify the external-cluster mode of hack/deploy-infra.sh (EXTERNAL_CLUSTER=true):
 #   1. EXTERNAL_CLUSTER and EXTERNAL_OVERLAY default and pass through verbatim,
 #      and the derived OVERLAY_ROOT and PUBLIC_PORT follow the mode.
-#   2. preflight_checks in external mode needs only kubectl and jq, still needs
-#      yq under WITH_CONTROLPLANE=true, refuses each of the four kind-bound
+#   2. preflight_checks in external mode needs only kubectl, jq and curl, still
+#      needs yq under WITH_CONTROLPLANE=true, refuses each of the four kind-bound
 #      opt-ins by name, accepts WITH_NFS=true only for an overlay with an
 #      nfs/ kustomization, WITH_CHAOS_MESH=true only for one with a
 #      chaos-mesh/ kustomization, WITH_DIZZY=true only for one with a
@@ -362,9 +362,9 @@ NODES_NOT_READY='{"items":[
   local tmp
   tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
 
-  make_stub_path "$tmp/kubectl-jq" kubectl jq
+  make_stub_path "$tmp/kubectl-jq" kubectl jq curl
   run run_preflight "$tmp/kubectl-jq" EXTERNAL_CLUSTER=true
-  assert_eq "passes with only kubectl and jq on PATH" "0" "$status"
+  assert_eq "passes with only kubectl, jq and curl on PATH" "0" "$status"
   assert_contains "reports success" "$output" "Pre-flight checks passed."
   assert_contains "logs the kubeconfig context" "$output" "Kubeconfig context  : lab-forge"
   assert_contains "logs the API server URL" "$output" "API server          : https://api.lab.example"
@@ -386,7 +386,7 @@ NODES_NOT_READY='{"items":[
   # stub renders an overlay whose CR is openstack/lab; the yq that reads the
   # render is the real one.
   if command -v yq >/dev/null 2>&1; then
-    make_stub_path "$tmp/kubectl-jq-yq" kubectl jq
+    make_stub_path "$tmp/kubectl-jq-yq" kubectl jq curl
     ln -s "$(command -v yq)" "$tmp/kubectl-jq-yq/yq"
     mkdir -p "$tmp/lab/base" "$tmp/lab/infrastructure" "$tmp/lab/controlplane"
     : >"$tmp/lab/base/kustomization.yaml"
@@ -579,7 +579,7 @@ YAML
 @test "preflight_checks under EXTERNAL_CLUSTER=true refuses each kind-bound opt-in by name" {
   local tmp flag
   tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
-  make_stub_path "$tmp/bin" kubectl jq
+  make_stub_path "$tmp/bin" kubectl jq curl
 
   # WITH_VPA=true folds into WITH_METRICS_SERVER=true at the top of the script,
   # so it has to be checked first to be named at all.
@@ -627,7 +627,7 @@ YAML
 @test "preflight_checks under EXTERNAL_CLUSTER=true accepts WITH_NFS=true only with an nfs/ kustomization" {
   local tmp
   tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
-  make_stub_path "$tmp/bin" kubectl jq
+  make_stub_path "$tmp/bin" kubectl jq curl
 
   stub_calls_clear
   run run_preflight "$tmp/bin" EXTERNAL_CLUSTER=true WITH_NFS=true
@@ -678,7 +678,7 @@ YAML
 @test "preflight_checks under EXTERNAL_CLUSTER=true accepts WITH_CHAOS_MESH=true only with a chaos-mesh/ kustomization" {
   local tmp
   tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
-  make_stub_path "$tmp/bin" kubectl jq
+  make_stub_path "$tmp/bin" kubectl jq curl
 
   stub_calls_clear
   run run_preflight "$tmp/bin" EXTERNAL_CLUSTER=true WITH_CHAOS_MESH=true
@@ -733,7 +733,7 @@ YAML
 @test "preflight_checks under EXTERNAL_CLUSTER=true accepts WITH_DIZZY=true only with a dizzy/ kustomization" {
   local tmp
   tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
-  make_stub_path "$tmp/bin" kubectl jq
+  make_stub_path "$tmp/bin" kubectl jq curl
 
   stub_calls_clear
   run run_preflight "$tmp/bin" EXTERNAL_CLUSTER=true WITH_DIZZY=true
@@ -787,7 +787,7 @@ YAML
 @test "preflight_checks under EXTERNAL_CLUSTER=true accepts WITH_PROMETHEUS=true only with a prometheus/ kustomization" {
   local tmp
   tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
-  make_stub_path "$tmp/bin" kubectl jq
+  make_stub_path "$tmp/bin" kubectl jq curl
 
   stub_calls_clear
   run run_preflight "$tmp/bin" EXTERNAL_CLUSTER=true WITH_PROMETHEUS=true
@@ -843,12 +843,12 @@ YAML
   local tmp
   tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
 
-  make_stub_path "$tmp/no-docker" kind kubectl jq
+  make_stub_path "$tmp/no-docker" kind kubectl jq curl
   run run_preflight "$tmp/no-docker"
   assert_nonzero_exit "the kind mode fails without docker" "$status"
   assert_contains "names docker as missing" "$output" "'docker' is not installed"
 
-  make_stub_path "$tmp/no-kind" docker kubectl jq
+  make_stub_path "$tmp/no-kind" docker kubectl jq curl
   run run_preflight "$tmp/no-kind" EXTERNAL_CLUSTER=yes
   assert_nonzero_exit "EXTERNAL_CLUSTER=yes keeps the kind mode and fails without kind" "$status"
   assert_contains "names kind as missing" "$output" "'kind' is not installed"

@@ -29,7 +29,7 @@ the local-build path, the production HelmRelease, E2E and Tempest, see
 - [Git](https://git-scm.com/downloads) on `PATH` to clone the repository
 - `make` on `PATH` for `install-test-deps`, `deploy-infra`, and `teardown-infra`
 - OpenStack CLI ([`python-openstackclient`](https://docs.openstack.org/python-openstackclient/latest/)) on `PATH` for the authenticated token check in Step 6
-- [`curl`](https://curl.se/download.html) on `PATH` for the API checks in Step 6
+- [`curl`](https://curl.se/download.html) on `PATH` for `deploy-infra` and the API checks in Step 6
 - Pinned `kind` and `kubectl` on `PATH`; `make install-test-deps` installs them:
 
   ```bash

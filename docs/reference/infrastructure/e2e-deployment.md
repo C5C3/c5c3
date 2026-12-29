@@ -40,9 +40,10 @@ is applied.
 | flux | **Optional** — the Flux CLI is no longer required by `make deploy-infra`; bootstrap uses flux-operator + FluxInstance. Opt in with `WITH_FLUX_CLI=true make install-test-deps` for ad-hoc `flux logs` debugging. |
 | chainsaw | Kyverno Chainsaw for E2E test execution |
 | jq | JSON processor used by deployment scripts |
+| curl | Downloads the flux-operator manifest in Step 2 |
 
 `make install-test-deps` installs chainsaw, kind and kubectl, and flux on request;
-Docker and jq come from the package manager of the system.
+Docker, jq and curl come from the package manager of the system.
 
 ## Makefile Targets
 
@@ -419,8 +420,8 @@ figure describes every step under its number.
 ![The run of make deploy-infra as eight numbered steps from top to bottom, with the opt-ins beside the step each one changes. Before Step 1 the script runs its preflight checks and, in kind mode, loads the kernel modules some opt-ins need. Step 1 forks: kind mode creates the cluster from hack/kind-config.yaml or keeps the one that exists, and EXTERNAL_CLUSTER=true creates none and checks the cluster of the current context. Step 2 installs the flux-operator, the Namespaces and the FluxInstance, waits for the FluxInstance to be Ready, and installs the Gateway API and Envoy Gateway CRDs. Step 3 applies the base overlay, deploy/overlays/kind/base or base/ of EXTERNAL_OVERLAY. Step 4 waits for the releases in four phases: cert-manager and its webhook, the five TLS prerequisites, the infrastructure releases, and the Kustomization rabbitmq-cluster-operator. Once the operator CRDs are registered, Step 5 applies the infrastructure overlay and waits for the Gateway openstack-gw to be Programmed. Step 6 waits for the OpenBao pods to run. Step 7 initialises, unseals and configures OpenBao and waits for its pods to be Ready. Step 8 waits for the ExternalSecrets keystone-admin, keystone-db and mariadb-root-password. After Step 8 the script waits for the proving OpenBao instance, for Garage and, without a ControlPlane, for the MariaDB openstack-db. The opt-in boxes: KIND_HOST_PORT, KIND_CONFIG, SKIP_KIND_CREATE and WITH_REGISTRY_CACHE act on the cluster creation. WITH_CHAOS_MESH, WITH_PROMETHEUS, WITH_DIZZY, WITH_NFS, WITH_CEPH, WITH_METRICS_SERVER, WITH_VPA and WITH_FRR_K8S each add an overlay in Step 3 and a release to the wait of Step 4. WITH_CEPH also applies ceph/cluster in Step 5 and, after Step 8, waits for the Ceph cluster and syncs its client keys. WITH_CONTROLPLANE resumes the service-operator releases in Step 3, leaves MariaDB, Memcached and the three ExternalSecrets out of Step 5, skips the wait of Step 8, and ends with the operator stack Ready and a dry-run of the ControlPlane admitted. WITH_MESSAGING adds a RabbitMQ broker after Step 5.](../../diagrams/deploy-infra-run.svg)
 
 Before Step 1 the script runs its preflight checks: the tools on the `PATH`
-(`docker`, `kind`, `kubectl` and `jq`, under `EXTERNAL_CLUSTER=true` only
-`kubectl` and `jq`), the flag combinations it refuses, and under
+(`docker`, `kind`, `kubectl`, `jq` and `curl`, under `EXTERNAL_CLUSTER=true`
+only `kubectl`, `jq` and `curl`), the flag combinations it refuses, and under
 `EXTERNAL_CLUSTER=true` the directories of the overlay. In kind mode it then
 runs `modprobe` on the host for `WITH_CHAOS_MESH`, `WITH_OVN_KERNEL_MODULES`
 and `WITH_NFS`.
@@ -435,8 +436,9 @@ and `WITH_NFS`.
    Step 2 the script refuses a cluster deployed before the relocation to
    `shared-services`, and under `WITH_REGISTRY_CACHE=true` it starts the
    pull-through caches.
-2. **Install Flux.** `kubectl apply -f` of the flux-operator `install.yaml`,
-   of `deploy/bases/operators/namespaces.yaml` and of
+2. **Install Flux.** `curl` downloads the flux-operator `install.yaml` and
+   repeats a failed download up to six times. `kubectl apply -f` then applies
+   that file, `deploy/bases/operators/namespaces.yaml` and
    `deploy/bases/flux/fluxinstance.yaml`. `wait_for_fluxinstance` polls the
    `Ready` condition for `HELMRELEASE_TIMEOUT` seconds. Two CRD installs
    follow, each a `kubectl apply --server-side` of an upstream file:

@@ -317,7 +317,7 @@ osd_deployments() {
 @test "preflight_checks refuses WITH_CEPH=true in kind mode and for an overlay without both Ceph kustomizations" {
   local tmp
   tmp="$(mktemp -d "$BATS_TEST_TMPDIR/preflight.XXXXXX")"
-  make_stub_path docker kind kubectl jq
+  make_stub_path docker kind kubectl jq curl
 
   run run_preflight WITH_CEPH=true
   assert_eq "WITH_CEPH=true is refused in kind mode" "1" "$status"

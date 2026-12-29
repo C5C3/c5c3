@@ -66,7 +66,7 @@ run_preflight_with_controlplane() {
 @test "preflight_checks passes without flux on PATH" {
   # Provide every required tool EXCEPT flux. `docker info` must succeed,
   # so the stub returns 0 unconditionally.
-  make_stub_path docker kind kubectl jq
+  make_stub_path docker kind kubectl jq curl
 
   run run_preflight
 
@@ -94,7 +94,7 @@ run_preflight_with_controlplane() {
 @test "preflight_checks fails when WITH_CONTROLPLANE=true and yq is missing" {
   # Every base tool present, but NOT yq — the WITH_CONTROLPLANE path needs it to
   # drop MariaDB/Memcached from the infrastructure overlay in Step 5.
-  make_stub_path docker kind kubectl jq
+  make_stub_path docker kind kubectl jq curl
 
   run run_preflight_with_controlplane
 
@@ -106,7 +106,7 @@ run_preflight_with_controlplane() {
 # Test 4: preflight passes when WITH_CONTROLPLANE=true and yq is present
 # ---------------------------------------------------------------------------
 @test "preflight_checks passes when WITH_CONTROLPLANE=true and yq is present" {
-  make_stub_path docker kind kubectl jq
+  make_stub_path docker kind kubectl jq curl
   # A current mikefarah/yq as far as the preflight probes it: strenv resolves.
   stub_script yq <<'STUB'
 echo "${YQ_PROBE:-}"
@@ -122,7 +122,7 @@ STUB
 # Test 5: preflight fails when WITH_CONTROLPLANE=true and yq is the jq wrapper
 # ---------------------------------------------------------------------------
 @test "preflight_checks fails when WITH_CONTROLPLANE=true and yq is not mikefarah/yq v4.40.1 or newer" {
-  make_stub_path docker kind kubectl jq
+  make_stub_path docker kind kubectl jq curl
   # The jq wrapper Debian packages as yq: it hands the expression to jq, which
   # does not know strenv.
   stub_script yq <<'STUB'

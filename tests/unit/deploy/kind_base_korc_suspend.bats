@@ -149,6 +149,8 @@ run_main_to_first_helmrelease_wait() {
   # Failing, it reaches no registry and main() logs a warning and goes on.
   stub_on docker '*' --rc 1
   stub_on curl '*' --rc 1
+  # Step 2 downloads the flux-operator manifest.
+  stub_on curl '* https://github.com/controlplaneio-fluxcd/flux-operator/*'
 
   (
     export PATH="$STUB_DIR/bin:$PATH" SKIP_KIND_CREATE=true HELMRELEASE_TIMEOUT=1
