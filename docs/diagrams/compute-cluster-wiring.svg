@@ -42,14 +42,13 @@
 <rect x="400" y="723" width="204" height="34" rx="17" fill="#FDFCF9" stroke="#7D8794" stroke-width="2"/>
 <text x="502" y="748.64" font-size="24" font-weight="600" fill="#2B3440" text-anchor="middle">message broker</text>
 <text x="400" y="784.2" font-size="20" font-weight="400" fill="#55606E">external TLS listener</text>
-<text x="400" y="810.2" font-size="20" font-weight="400" fill="#55606E">provided by the owner</text>
+<text x="400" y="810.2" font-size="20" font-weight="400" fill="#55606E">published by the platform</text>
 <path d="M88 866 H192 L208 882 V914 H88 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
 <polyline points="192,866 192,882 208,882" fill="none" stroke="#B0387F" stroke-width="2"/>
 <text x="148" y="898.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">bus URL</text>
-<rect x="104" y="828" width="104" height="30" rx="15" fill="#FDFCF9" stroke="#17202B" stroke-width="2"/>
-<text x="156" y="849.48" font-size="18" font-weight="700" fill="#17202B" text-anchor="middle">by hand</text>
-<text x="224" y="884.2" font-size="20" font-weight="400" fill="#55606E">named by services.nova.remoteCompute.transportURLSecretRef</text>
-<text x="224" y="910.2" font-size="20" font-weight="400" fill="#55606E">key transport_url: the external TLS listener of the broker</text>
+<text x="224" y="858.2" font-size="20" font-weight="400" fill="#55606E">brownfield bus: by hand, named by</text>
+<text x="224" y="884.2" font-size="20" font-weight="400" fill="#55606E">services.nova.remoteCompute.transportURLSecretRef</text>
+<text x="224" y="910.2" font-size="20" font-weight="400" fill="#55606E">managed bus: built from Secret {cp}-nova-remote-compute</text>
 <path d="M88 996 H482 L498 1012 V1044 H88 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
 <polyline points="482,996 482,1012 498,1012" fill="none" stroke="#B0387F" stroke-width="2"/>
 <text x="293" y="1028.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">{cp}-nova-remote-compute-config</text>

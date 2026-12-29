@@ -245,7 +245,7 @@ namespace-scoped List, mirroring the keystone operator's
 | Aspect | Value |
 | --- | --- |
 | Index key | `ControlPlaneSecretNameIndexKey = "spec.korc.adminCredential.passwordSecretRef.name"` (exported package-level constant in `operators/c5c3/internal/controller/controlplane_controller.go`) |
-| Indexed fields | `spec.korc.adminCredential.passwordSecretRef.name` (the effective admin-password Secret), the CA bundle of the Keystone endpoint K-ORC dials, while `spec.services.nova.remoteCompute` is set its `transportURLSecretRef.name` and the `endpointCABundleSecretRef.name` it may carry, the hypervisor operator's consumer Secret while `spec.services.nova.hypervisorOperator` is set, the error tracking DSN Secret of every deployed service outside the ControlPlane's namespace (`errorTrackingTargets` and `errorTrackingSource`; for a co-located service its own operator watches that Secret), and while `spec.services.keystone.adoption` is set the Secrets the adoption reads: both import Secrets, the database Secret `spec.infrastructure.database.secretRef.name` and the Secrets of the `tls` block beside it, the Secrets of `databaseMove.source.tls`, the user's admin password Secret and the operator's `{name}-keystone-admin-credentials`, and the Secrets `spec.certificateAuthority.additionalTrustBundleSecretRefs` names, deduplicated. The extractor (`controlPlaneSecretNameExtractor`) returns an empty slice when the name is unset so an unset field does not pollute the index, and returns `nil` if invoked with the wrong type rather than panicking. |
+| Indexed fields | `spec.korc.adminCredential.passwordSecretRef.name` (the effective admin-password Secret), the CA bundle of the Keystone endpoint K-ORC dials, while `spec.services.nova.remoteCompute` is set the `transportURLSecretRef.name` and the `endpointCABundleSecretRef.name` it may carry, the remote contract `{name}-nova-remote-compute-config` and, beside a managed bus, the password Secret `{name}-nova-remote-compute`, the hypervisor operator's consumer Secret while `spec.services.nova.hypervisorOperator` is set, the error tracking DSN Secret of every deployed service outside the ControlPlane's namespace (`errorTrackingTargets` and `errorTrackingSource`; for a co-located service its own operator watches that Secret), and while `spec.services.keystone.adoption` is set the Secrets the adoption reads: both import Secrets, the database Secret `spec.infrastructure.database.secretRef.name` and the Secrets of the `tls` block beside it, the Secrets of `databaseMove.source.tls`, the user's admin password Secret and the operator's `{name}-keystone-admin-credentials`, and the Secrets `spec.certificateAuthority.additionalTrustBundleSecretRefs` names, deduplicated. The extractor (`controlPlaneSecretNameExtractor`) returns an empty slice when the name is unset so an unset field does not pollute the index, and returns `nil` if invoked with the wrong type rather than panicking. |
 | Registration site | `SetupWithManager` → `registerControlPlaneSecretNameIndex(ctx, local.GetFieldIndexer())`, invoked **before** the `Watches(Secret, …)` chain. It goes on the **local** field indexer rather than the multicluster manager's: with a provider configured, that one registers its indexes against the target clusters, which hold no `ControlPlane` CR, and applying it while engaging a cluster would fail that engagement. Every request the legs emit is pinned to the management cluster, so a remote event still resolves its CR through this index. Any error from `IndexField` is wrapped with the index key and propagated, so manager startup aborts loudly if registration fails. |
 | Lookup site | `secretToControlPlaneMapper(local.GetClient())` — performs a namespace-scoped `client.List` with `client.MatchingFields{ControlPlaneSecretNameIndexKey: secret.Name}`. On List error the error is logged via `log.FromContext` and the mapper returns `nil` per the `handler.MapFunc` contract (it must not return errors). |
 | Result | Each matching ControlPlane in the Secret's namespace is enqueued as a `reconcile.Request`; an event matching no ControlPlane returns `nil`. |
@@ -366,6 +366,10 @@ cache:
   them. It also deletes the pods of the Messaging Topology Operator when the trust of
   that operator changes. The grant covers every namespace, because the bus stands
   beside its ControlPlane.
+
+The grants on `users` and `permissions` of `rabbitmq.com` are in the marker block of
+the `RabbitMQVhost` reconciler. The ControlPlane reconciler uses them too, for the
+broker user of the compute clusters ([reconcileNova](#reconcilenova)).
 
 The `issuers` and `clusterissuers` grants serve `reconcileCertificateAuthority`:
 it creates the Issuers of the internal CA, deletes them once
@@ -595,14 +599,20 @@ replaced trust anchor leaves the bundle, up to 24 hours ahead.
 `reconcileCertificateAuthority` cannot ask for that pass itself: a prefix step
 that requeues ends the pass there.
 
-**DatabaseTLS and MessagingTLS, after both phases.** The pipeline and these steps are
-the three members of an outer `RunSequentialGroup`, so the steps also run in a pass
-the prefix ended. DBCredentials waits for a credential that OpenBao reads from the
+**DatabaseTLS and MessagingTLS, after both phases.** The pipeline, an unnamed step and
+these two are the four members of an outer `RunSequentialGroup`, so the steps also run in
+a pass the prefix ended. DBCredentials waits for a credential that OpenBao reads from the
 MariaDB, and a MariaDB that refuses clear text answers OpenBao only once this
 step has written the CA into the connection. Inside the pipeline the two would
 wait for each other. A bus whose nodes do not come back from a restart ends every
 pass at Infrastructure, and `reconcileMessagingTLS` has to be able to take the change
 back.
+
+The unnamed step is `revokeNovaRemoteBrokerUser`. It takes the login of the compute
+clusters off a managed bus once `services.nova.remoteCompute` is gone (see
+[reconcileNova](#reconcilenova)). Nova is behind Keystone, and that login must not stay
+valid for as long as an outage lasts. The step sets no condition when it succeeds. When
+it fails, it sets `NovaReady` to `False` under `NovaRemoteMessagingError`.
 
 ```go
 pipeline := []commonreconcile.Step{
@@ -635,6 +645,9 @@ result, err := commonreconcile.RunSequentialGroup(ctx, instrumenter.Instrument,
     []commonreconcile.Step{
         {Fn: func(ctx context.Context) (ctrl.Result, error) {
             return commonreconcile.RunPipeline(ctx, instrumenter.Instrument, pipeline)
+        }},
+        {Fn: func(ctx context.Context) (ctrl.Result, error) {
+            return r.revokeNovaRemoteBrokerUser(ctx, &cp)
         }},
         {Name: "DatabaseTLS", Fn: func(ctx context.Context) (ctrl.Result, error) {
             return r.reconcileDatabaseTLS(ctx, &cp)
@@ -3762,11 +3775,11 @@ unowned, and the finalizer sweeps it by those labels.
 
 | Aspect | Value |
 | --- | --- |
-| File | `reconcile_nova.go`, `reconcile_service_messaging.go`, `reconcile_nova_dbcredentials.go`, `reconcile_nova_metadata_secret.go`, `reconcile_nova_remote_compute.go`, `reconcile_nova_hypervisor_operator.go`, `reconcile_nova_metadata_agent.go`, `reconcile_error_tracking.go` |
+| File | `reconcile_nova.go`, `reconcile_service_messaging.go`, `reconcile_nova_dbcredentials.go`, `reconcile_nova_metadata_secret.go`, `reconcile_nova_remote_compute.go`, `nova_remote_broker_user.go`, `reconcile_nova_hypervisor_operator.go`, `reconcile_nova_metadata_agent.go`, `reconcile_error_tracking.go` |
 | Condition | `NovaReady` |
 | Gate | `KeystoneReady == True` (Nova validates every token against the Keystone child), `PlacementReady == True` (the conductor claims every instance's resources in Placement before it boots) **and** the `AccountReady` of the `KeystoneService` registration it projects (see [Built-in service registrations](#built-in-service-registrations)). Neutron and Glance are required at admission but gate nothing here, and Cinder and Barbican are optional siblings |
-| Projects / Owns | one `Nova` child named `{controlplane.Name}-nova` (`novaNameSuffix`) in `cp.NovaNamespace()`; the bus delivery beside it, a `{controlplane.Name}-nova-messaging` Secret, or `{controlplane.Name}-nova-messaging-tls` for the TLS address of a managed bus (key `transport_url`), and, only while Nova connects with TLS, a `{controlplane.Name}-nova-messaging-ca` Secret (key `ca.crt`); only while `services.nova.remoteCompute` is set, a `{controlplane.Name}-nova-remote-messaging` Secret (key `transport_url`) carrying the handed external bus URL, and, only while that block also sets `endpointCABundleSecretRef`, a `{controlplane.Name}-nova-remote-endpoint-ca` Secret (key `ca.crt`) carrying the handed bundle; the `{controlplane.Name}-nova` `KeystoneService` registration; the generated metadata shared secret, an ESO `Password` generator and an `ExternalSecret` both named `{controlplane.Name}-nova-metadata-secret`, unless `services.nova.metadataSharedSecretRef` names one instead; and, on a managed database only, **two** per-ControlPlane DB-credential chains in the same namespace. In **Dynamic** mode (the managed-shared default) each chain carries a ServiceAccount (`nova-api-db-creds` / `nova-cell-db-creds`), an mTLS client Certificate (`{controlplane.Name}-nova-api-db-openbao-client` / `{controlplane.Name}-nova-db-openbao-client`), a `VaultDynamicSecret` generator reading `database/mariadb/creds/nova-api-{nova-namespace}` (auth role `nova-api-db`) or `database/mariadb/creds/nova-cell-{nova-namespace}` (auth role `nova-cell-db`), and a generator-backed `ExternalSecret` (`{controlplane.Name}-nova-api-db-credentials` / `{controlplane.Name}-nova-db-credentials`); in the **Static** opt-out a KV-backed `ExternalSecret` of the same name reading `openstack/nova/{nova-namespace}/{controlplane.Name}/api-db` or `…/db` (properties `username`, `password`); while `services.nova.hypervisorOperator` is set, the account-only `{controlplane.Name}-nova-hypervisor-operator` `KeystoneService` registration and the `{controlplane.Name}-nova-hypervisor-operator-auth` Secret beside the child, plus a copy of that Secret on every compute-config mirror target; and a `{controlplane.Name}-nova-metadata-agent-secret` Secret (key `shared_secret`) in the OVN central's namespace on every cluster a `NeutronMetadataAgent` of the plane names it on, never deleted by the plane; beside the child, only while error tracking is on and Nova runs outside the ControlPlane's namespace, a `{controlplane.Name}-nova-error-tracking` Secret (key `dsn`) with a copy of the DSN. Only when `spec.services.nova` is set |
-| Requeue | `keystoneInfraGateRequeueAfter` = **5s** while gated on `KeystoneReady` or `PlacementReady`; `infraRequeueAfter` = **15s** while the bus material, the handed remote bus URL or the handed endpoint CA bundle is not there, while the backing services or the bus do not resolve, while a compute-config mirror cannot be served, while the child is not Ready, while the hypervisor operator's password has not landed or a target does not resolve, and while the compute contract carries no metadata shared secret for an agent's copy or an agent's cluster does not resolve; `korcRequeueAfter` = **10s** while the `nova` or the hypervisor operator's account is not yet Ready; `dbCredentialsRequeueAfter` = **10s** while either Dynamic DB credential has not landed |
+| Projects / Owns | one `Nova` child named `{controlplane.Name}-nova` (`novaNameSuffix`) in `cp.NovaNamespace()`; the bus delivery beside it, a `{controlplane.Name}-nova-messaging` Secret, or `{controlplane.Name}-nova-messaging-tls` for the TLS address of a managed bus (key `transport_url`), and, only while Nova connects with TLS, a `{controlplane.Name}-nova-messaging-ca` Secret (key `ca.crt`); only while `services.nova.remoteCompute` is set, a `{controlplane.Name}-nova-remote-messaging` Secret (key `transport_url`) carrying the bus URL of the compute clusters, beside a managed bus the password Secret, the `User` and the `Permission` of their broker user in the ControlPlane's namespace, all named `{controlplane.Name}-nova-remote-compute`, and, only while that block also sets `endpointCABundleSecretRef`, a `{controlplane.Name}-nova-remote-endpoint-ca` Secret (key `ca.crt`) carrying the handed bundle; the `{controlplane.Name}-nova` `KeystoneService` registration; the generated metadata shared secret, an ESO `Password` generator and an `ExternalSecret` both named `{controlplane.Name}-nova-metadata-secret`, unless `services.nova.metadataSharedSecretRef` names one instead; and, on a managed database only, **two** per-ControlPlane DB-credential chains in the same namespace. In **Dynamic** mode (the managed-shared default) each chain carries a ServiceAccount (`nova-api-db-creds` / `nova-cell-db-creds`), an mTLS client Certificate (`{controlplane.Name}-nova-api-db-openbao-client` / `{controlplane.Name}-nova-db-openbao-client`), a `VaultDynamicSecret` generator reading `database/mariadb/creds/nova-api-{nova-namespace}` (auth role `nova-api-db`) or `database/mariadb/creds/nova-cell-{nova-namespace}` (auth role `nova-cell-db`), and a generator-backed `ExternalSecret` (`{controlplane.Name}-nova-api-db-credentials` / `{controlplane.Name}-nova-db-credentials`); in the **Static** opt-out a KV-backed `ExternalSecret` of the same name reading `openstack/nova/{nova-namespace}/{controlplane.Name}/api-db` or `…/db` (properties `username`, `password`); while `services.nova.hypervisorOperator` is set, the account-only `{controlplane.Name}-nova-hypervisor-operator` `KeystoneService` registration and the `{controlplane.Name}-nova-hypervisor-operator-auth` Secret beside the child, plus a copy of that Secret on every compute-config mirror target; and a `{controlplane.Name}-nova-metadata-agent-secret` Secret (key `shared_secret`) in the OVN central's namespace on every cluster a `NeutronMetadataAgent` of the plane names it on, never deleted by the plane; beside the child, only while error tracking is on and Nova runs outside the ControlPlane's namespace, a `{controlplane.Name}-nova-error-tracking` Secret (key `dsn`) with a copy of the DSN. Only when `spec.services.nova` is set |
+| Requeue | `keystoneInfraGateRequeueAfter` = **5s** while gated on `KeystoneReady` or `PlacementReady`; `infraRequeueAfter` = **15s** while the bus material, the bus URL of the compute clusters or the handed endpoint CA bundle is not there, while the backing services or the bus do not resolve, while a compute-config mirror cannot be served, while the child is not Ready, while the hypervisor operator's password has not landed or a target does not resolve, and while the compute contract carries no metadata shared secret for an agent's copy or an agent's cluster does not resolve; `korcRequeueAfter` = **10s** while the `nova` or the hypervisor operator's account is not yet Ready; `dbCredentialsRequeueAfter` = **10s** while either Dynamic DB credential has not landed |
 
 `reconcileNova` runs in a fixed order: the not-managed branch first, then a
 nil-safety fail-safe on the resolved database, cache and shared bus (a
@@ -3855,10 +3868,13 @@ services:
   otherwise the public Keystone URL (`keystonePublicEndpoint`) paired with the
   `{controlplane.Name}-nova-remote-messaging` Secret
   `reconcileNovaRemoteMessaging` wrote beside the child right after the shared
-  bus. Clearing the ControlPlane block reverts the child, and
-  `reapNovaRemoteMessaging` deletes the delivered Secret beside the CA-mirror
-  reap, once the child reports `observedGeneration >= generation`, because the
-  nova operator reads it on every pass until then. While the block sets
+  bus. Beside a brownfield bus that function copies the URL of the handed Secret.
+  Beside a managed bus `managedRemoteTransportURL` builds it from
+  `publishedMessagingTLSEndpoint` and the login of the broker user described
+  below. Clearing the ControlPlane block reverts the child. Once the child reports
+  `observedGeneration >= generation`, `reapNovaRemoteMessaging` deletes the delivered
+  Secret, because the nova operator reads it on every pass until then. While the block
+  sets
   `endpointCABundleSecretRef`, the child's reference names the
   `{controlplane.Name}-nova-remote-endpoint-ca` Secret, key `ca.crt`.
   `reconcileNovaRemoteEndpointCA` writes that Secret right after the remote bus
@@ -3946,12 +3962,14 @@ compute cluster reaches; the mirror keeps the in-cluster contract's name, the
 one a NovaCompute reads from its Nova's `status.computeConfigSecretRef`. A
 target that cannot be served parks `NovaReady` rather than failing the pass: the
 control plane is up, but a compute cluster that never receives the contract
-registers no hypervisor.
+registers no hypervisor. While `remoteCompute` is set, the Secret index of the
+ControlPlane holds the name of the remote contract. A change of the contract
+therefore starts a pass and does not wait for the ten-minute resync.
 
 The figure shows the mirror beside the other Secrets a compute cluster
 receives, and the addresses its components dial.
 
-![What crosses between a control-plane cluster and a compute cluster. Five Secrets exist on the compute cluster. The c5c3-operator mirrors the remote compute contract there as {cp}-nova-compute-config, copies {cp}-nova-hypervisor-operator-auth, and writes {cp}-nova-metadata-agent-secret from two keys of the compute contract. The ovn-operator copies the client certificate {central}-client as {chassis}-ovn-client. The CA bundle of the metadata Gateway is not delivered: the owner of the compute cluster places it. The CA bundle of the public endpoints, when the ControlPlane is handed one, travels in the mirrored contract and in the hypervisor operator's auth Secret. The trust bundle of the ControlPlane travels in the mirrored contract and in {cp}-nova-metadata-agent-secret. On the control-plane cluster the nova-operator writes both compute contracts, and the bus URL in the remote one comes from a Secret a person provides. Every component on the compute cluster dials a public address. nova-compute reaches the external TLS listener of the message broker and, through the Gateway, the public Keystone endpoint and the public catalog rows. The hypervisor operator reaches Keystone through the Gateway. The metadata agent reaches the Nova metadata API over https on the hostname of services.nova.metadataGateway and the Southbound members on their node ports. ovn-controller dials the Southbound node ports, or the node port of the relay when it is published. The nova-, neutron- and ovn-operator write the DaemonSets and ConfigMaps through the registered target cluster.](../../diagrams/compute-cluster-wiring.svg)
+![What crosses between a control-plane cluster and a compute cluster. Five Secrets exist on the compute cluster. The c5c3-operator mirrors the remote compute contract there as {cp}-nova-compute-config, copies {cp}-nova-hypervisor-operator-auth, and writes {cp}-nova-metadata-agent-secret from two keys of the compute contract. The ovn-operator copies the client certificate {central}-client as {chassis}-ovn-client. The CA bundle of the metadata Gateway is not delivered: the owner of the compute cluster places it. The CA bundle of the public endpoints, when the ControlPlane is handed one, travels in the mirrored contract and in the hypervisor operator's auth Secret. The trust bundle of the ControlPlane travels in the mirrored contract and in {cp}-nova-metadata-agent-secret. On the control-plane cluster the nova-operator writes both compute contracts, and the bus URL in the remote one comes from a Secret a person provides for a brownfield bus. For a managed bus the c5c3-operator builds it from the login in {cp}-nova-remote-compute. Every component on the compute cluster dials a public address. nova-compute reaches the external TLS listener of the message broker and, through the Gateway, the public Keystone endpoint and the public catalog rows. The hypervisor operator reaches Keystone through the Gateway. The metadata agent reaches the Nova metadata API over https on the hostname of services.nova.metadataGateway and the Southbound members on their node ports. ovn-controller dials the Southbound node ports, or the node port of the relay when it is published. The nova-, neutron- and ovn-operator write the DaemonSets and ConfigMaps through the registered target cluster.](../../diagrams/compute-cluster-wiring.svg)
 
 The plane records no per-cluster mirror state in its status. A mirror left
 behind by the last pool of a cluster is reaped by that
@@ -3959,6 +3977,47 @@ pool's own teardown, which deletes the Secret only while it carries the mirror
 label. A `NovaCompute` watch wakes the plane whose Nova a pool names, narrowed to
 pools being created, deleted or starting to be deleted, so a pool's status polls
 do not reconcile the plane.
+
+**The broker user of the compute clusters.** Beside a managed bus
+`managedRemoteTransportURL` checks four things in this order, and each one that is
+missing ends the pass before the Nova child is written:
+
+1. The address. `spec.infrastructure.publishedMessagingTLSEndpoint` has to be a host
+   and a port.
+2. TLS. The services of the ControlPlane have to connect to the bus with TLS already,
+   because the Nova CRD refuses `spec.remoteCompute` without a `tls` block. For an
+   existing bus this wait ends in the phase `WaitingForServices` of
+   [reconcileMessagingTLS](#reconcilemessagingtls). The phases before it do not wait
+   for the Nova.
+3. The broker user. `ensureNovaRemoteBrokerUser` writes the password Secret, then the
+   `User`, and the `Permission` only once the `User` is `Ready`. It deletes a
+   `Permission` that is older than its `User`, and the next pass applies it again. When
+   somebody deletes the `User`, the broker drops the user's permissions with it, and the
+   Messaging Topology Operator does not grant them to the user of a new `User`. The old
+   `Permission` stays `Ready` all the same.
+4. The URL.
+
+The three objects lie in the ControlPlane's namespace on the management cluster, where
+the Messaging Topology Operator works. The step applies the `User` and the
+`Permission` only when one is absent, has another owner or differs. The admission
+webhook of the Messaging Topology Operator has one pod behind it, and the API server
+refuses every write of these kinds while that pod restarts.
+
+Nobody has a copy of the password. When somebody deletes the Secret, its watch starts
+a pass that generates a new one. The Messaging Topology Operator gives it to the
+broker, and the URL reaches the compute clusters through the delivered Secret, the
+remote contract and its mirrors.
+
+Once `services.nova.remoteCompute` is gone, `revokeNovaRemoteBrokerUser` deletes the
+`Permission`, the `User` and the password Secret. It runs behind the pipeline on every
+pass (see [Execution Model](#execution-model)), so it waits for no other condition: the
+login lies on every hypervisor, and no pod of the control plane uses it. It does not
+wait for the cluster of a placed Nova either, because the three objects lie on the
+management cluster. When all of `services.nova` is gone, it deletes them only with
+`c5c3.io/allow-nova-deletion: "true"`, because the `Nova` child is preserved otherwise.
+`reapNovaRemoteMessaging` repeats the removal before it deletes the delivered Secret. A
+removal that failed therefore leaves one of the two Secrets, and the next pass finds the
+user by it.
 
 **The hypervisor-operator leg.** While `services.nova.hypervisorOperator` is set,
 `reconcileNovaHypervisorOperator` runs after the mirror loop and takes its
@@ -4039,9 +4098,11 @@ Unsetting `spec.services.nova` deletes nothing on its own. With
 child, both DB-credential chains (each `ExternalSecret`, its `VaultDynamicSecret`,
 its client Certificate and its ServiceAccount), the metadata `ExternalSecret` and
 the `Password` generator behind it, the four messaging Secrets (the shared bus
-in clear text and with TLS, its CA mirror, and the remote bus URL), the endpoint CA Secret, the hypervisor operator's registration
-and auth Secret, and finally the `KeystoneService` registration, whose finalizer
-is what tears the compute catalog rows, the service user and its project down.
+in clear text and with TLS, its CA mirror, and the remote bus URL), beside a managed
+bus the broker user of the compute clusters, the endpoint CA Secret, the hypervisor
+operator's registration and auth Secret, and finally the `KeystoneService`
+registration, whose finalizer is what tears the compute catalog rows, the service
+user and its project down.
 The auth Secret's copies on compute clusters are each `NovaCompute`'s own
 teardown to reap, and the metadata shared-secret copies each
 `NeutronMetadataAgent`'s. The materialised metadata Secret
@@ -4071,8 +4132,10 @@ unowned, and the finalizer sweeps it by those labels.
 | the CA certificates of the bus are not there: the Secret the `tls` block names, the trust anchors of the ControlPlane for an owned bus, or `ca.crt` beside the server certificate of an adopted one. The Secret of a bus named by `clusterRef` also has to hold PEM certificates and nothing else | False | `WaitingForMessagingCABundle` | requeue 15s |
 | `clusterRef` names a `RabbitmqCluster` without `spec.tls.secretName` that the ControlPlane does not own | False | `MessagingServesNoTLS` | requeue 15s; nothing is written until it serves TLS or `messaging.tls.mode` is `disabled` |
 | resolving the URL, writing a messaging Secret, or reaping one the child has stopped naming fails | False | `NovaMessagingError` | returns the error |
-| `services.nova.remoteCompute` is set but the handed Secret or its key is missing or empty | False | `WaitingForRemoteMessaging` | requeue 15s; the message is prefixed `services.nova.remoteCompute.transportURLSecretRef:` and no Nova child is written this pass |
-| the handed URL is not a `rabbit://` URL, or writing or reaping `{controlplane.Name}-nova-remote-messaging` fails | False | `NovaRemoteMessagingError` | returns the error, which names the scheme and never the URL |
+| beside a brownfield bus the handed Secret or its key is missing or empty | False | `WaitingForRemoteMessaging` | requeue 15s; the message is prefixed `services.nova.remoteCompute.transportURLSecretRef:` and no Nova child is written this pass |
+| beside a managed bus the published address is empty, the services do not connect with TLS yet, the `User` or the `Permission` is not `Ready` or is being deleted, the `Permission` is older than its `User`, or the cluster does not serve their kinds | False | `WaitingForRemoteMessaging` | requeue 15s; the message names what is missing, and no Nova child is written this pass |
+| the published address is not a host and a port, or the Messaging Topology Operator reports `FailedCreateOrUpdate` for the `User` or the `Permission` | False | `NovaRemoteMessagingError` | requeue 15s; the message carries the reason |
+| the handed URL is not a `rabbit://` URL, or reading, writing or deleting the broker user's objects or `{controlplane.Name}-nova-remote-messaging` fails | False | `NovaRemoteMessagingError` | returns the error, which names the scheme and never the URL or the password |
 | `services.nova.remoteCompute.endpointCABundleSecretRef` is set but the handed Secret is missing, or its key is absent or empty | False | `WaitingForRemoteEndpointCA` | requeue 15s; the message is prefixed `services.nova.remoteCompute.endpointCABundleSecretRef:` and no Nova child is written this pass |
 | reading the handed bundle fails otherwise, or writing or reaping `{controlplane.Name}-nova-remote-endpoint-ca` fails | False | `NovaRemoteEndpointCAError` | returns the error |
 | the cluster the Nova namespace resolves to is unavailable | False | `TargetClusterUnavailable` | the resolver's own message; a wait, not a failed reconcile. Requeue 15s from the error tracking copy, the bus delivery, the metadata secret and the compute-config mirror, 10s from the registration mirror and the DB credentials |
@@ -5016,7 +5079,9 @@ the resource. The pods of a `NovaCompute` read the address from the compute cont
 The gate waits until `NovaReady` reports the contract on every cluster, and then two
 minutes more (`messagingPoolSettle`), because a pool reports the pods of the former
 contract as ready until its controller has seen the new one. For a pool with the update
-strategy `OnDelete`, the message says that somebody has to delete the pods. While
+strategy `OnDelete`, the message says that somebody has to delete the pods. With
+`services.nova.remoteCompute` a pool on another cluster gets the TLS address from the
+remote contract, and the same gate holds the bus until that pool is ready. While
 `spec.services.nova` is unset, `NovaReady` is `True` although nothing copies the contract
 to another cluster, so a pool with a `targetClusterRef` holds the bus until the service
 is declared again or the pool is deleted. That `True` does not count for a service that is
@@ -5474,8 +5539,20 @@ projected. On deletion it:
    tenant, and the RBAC it granted in the namespace, until no `OpenBaoCluster`
    is left there.
 
-   `removeTopologyTrust` then takes the key of the ControlPlane out of the Secret
-   `c5c3-messaging-trust`, which every ControlPlane with a bus of its own shares.
+   `releaseNovaRemoteBrokerUser` then deletes the broker user of the compute clusters
+   from an adopted bus, because that broker and its logins stay after the ControlPlane
+   is gone. It holds the finalizer until the Messaging Topology Operator has released
+   the `User`, reported as `InfrastructureReady=False/FinalizingMessaging`. It gives up
+   `messagingTeardownDeadline` (3 minutes) after the deletion of the `User`. A
+   **Warning** `MessagingTeardownStalled` then names the `User`, the
+   `RabbitmqCluster` and the command `rabbitmqctl delete_user` for the login that may
+   still be on the broker. The step does nothing for a bus the ControlPlane owns, for a
+   missing `RabbitmqCluster` and for a brownfield bus.
+
+   `removeTopologyTrust` takes the key of the ControlPlane out of the Secret
+   `c5c3-messaging-trust`, which every ControlPlane with a bus of its own shares. It
+   runs after the step above, because the Messaging Topology Operator needs the CA of
+   the bus to delete the user.
 
    `deleteCertificateAuthorityResidue` deletes the Certificates
    `{controlplane}-internal-ca` and `{controlplane}-ca-probe` and their Secrets
@@ -5533,7 +5610,8 @@ projected. On deletion it:
    `messagingTeardownDeadline` (3 minutes from the deletion timestamp) a
    **Warning** `MessagingTeardownStalled` names the broker and the release
    proceeds on the cascade, so a wedged cluster-operator cannot make the
-   ControlPlane undeletable. The escape paths below release without either wait.
+   ControlPlane undeletable. The escape paths below release without either wait. The
+   wait for the broker user in step 5 applies to them too.
    The remote-children finalizer goes in the same update, because by then every
    placed namespace has been swept or its cluster abandoned. A **Normal**
    `ORCTeardownComplete` event follows a successful update, unless the escape in
@@ -6116,8 +6194,9 @@ a suspended ControlPlane starts no pass, and an annotation change does.
 | `messaging_topology_trust_test.go` | The trust of the Messaging Topology Operator: one key for each ControlPlane, one restart for each change, a crash between the two, a pod without the mount, the removal |
 | `reconcile_cinder_test.go` | Cinder projection, the Keystone and registration gates, the satellite projection and prune, the derived Glance/Barbican/internal-tenant fields, the replica pins, the orphan teardown |
 | `reconcile_cinder_dbcredentials_test.go` | Cinder DB-credential names, OpenBao paths, and the effective mode |
-| `reconcile_nova_test.go` | Nova projection, the Keystone and Placement gates, the registration gate, the two database blocks and their shared mode, the console-proxy shapes, the replica pins, the compute-config mirror seam and its remote source, the remote-compute projection and reap, the orphan teardown |
-| `reconcile_nova_remote_compute_test.go` | The remote bus delivery: the projected `spec.remoteCompute`, the handed URL landing in `{controlplane.Name}-nova-remote-messaging` at home and on a target, its rotation, the waits and errors, and the reap once the child has converged. The endpoint CA bundle the same way: no write without the reference, the handed key and bytes, a changed bundle, a placed Nova, the read and write errors, and the reap after the reference or the block is gone |
+| `reconcile_nova_test.go` | Nova projection, the Keystone and Placement gates, the registration gate, the two database blocks and their shared mode, the console-proxy shapes, the replica pins, the compute-config mirror seam and its remote source, the remote-compute projection and reap, a remote contract on a managed bus, the orphan teardown with the broker user |
+| `nova_remote_broker_user_test.go` | The broker user of the compute clusters: the order of Secret, `User` and `Permission`, a pass that writes nothing, repairs, a deletion in progress, a new password, a foreign Secret, a missing or refusing Messaging Topology Operator, API errors, the removal |
+| `reconcile_nova_remote_compute_test.go` | The remote bus delivery: the URL of a managed bus with its waits, errors and reap, the projected `spec.remoteCompute`, the handed URL landing in `{controlplane.Name}-nova-remote-messaging` at home and on a target, its rotation, the waits and errors, the reap once the child has converged, and the removal of the broker user on a pass that ends before Nova, without the cluster of the Nova, and with all of `services.nova` gone. The endpoint CA bundle the same way: no write without the reference, the handed key and bytes, a changed bundle, a placed Nova, the read and write errors, and the reap after the reference or the block is gone |
 | `reconcile_nova_dbcredentials_test.go` | The two Nova DB-credential targets: names, OpenBao roles and paths, and the one effective mode both carry |
 | `reconcile_nova_metadata_secret_test.go` | The generated metadata shared secret: the `Password` generator, the non-refreshing ExternalSecret and its `shared_secret` rewrite, the resolved reference, the pair a reference to the generated Secret keeps, and the reap once `metadataSharedSecretRef` names another Secret, on the target cluster as well as at home |
 | `reconcile_nova_hypervisor_operator_test.go` | The hypervisor operator's account: the registration and its name budget, the relayed registration wait, the password wait and read failure, the seven-key auth Secret, the eighth key `ca.crt` in every copy with its wait and read failure, one copy per compute cluster, a failed or unresolvable target, a foreign auth Secret refused beside the Nova and on a compute cluster, a Nova in a dedicated namespace or on a target cluster, rotation, and the prune with its ownership and mirror-label gates, its uncached reads and the placed Nova's `ExternalSecret` |
@@ -6235,6 +6314,8 @@ operators/c5c3/
     │   │                                        generator + ExternalSecret, resolve and prune)
     │   ├── reconcile_nova_remote_compute.go    The remote bus and endpoint CA delivery, the
     │   │                                        projected spec.remoteCompute, and their reaps
+    │   ├── nova_remote_broker_user.go          The broker user of the compute clusters on a managed
+    │   │                                        bus, its URL, removal and release
     │   ├── reconcile_nova_hypervisor_operator.go The hypervisor operator's account: registration,
     │   │                                        auth Secret, its copies, prune
     │   ├── reconcile_nova_metadata_agent.go    The metadata shared-secret copy for the agents
@@ -6314,6 +6395,7 @@ operators/c5c3/
     │   ├── reconcile_cinder_dbcredentials_test.go Cinder DB-credential tests
     │   ├── reconcile_nova_dbcredentials_test.go Nova DB-credential tests
     │   ├── reconcile_nova_metadata_secret_test.go Nova metadata shared-secret tests
+    │   ├── nova_remote_broker_user_test.go     Tests of the compute clusters' broker user
     │   ├── reconcile_nova_remote_compute_test.go Nova remote bus delivery tests
     │   ├── reconcile_nova_hypervisor_operator_test.go Hypervisor-operator account tests
     │   ├── reconcile_nova_metadata_agent_test.go Metadata-agent shared-secret copy tests

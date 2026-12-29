@@ -4,8 +4,9 @@
 
 # The RabbitMQ Messaging Topology Operator serves the rabbitmq.com/v1beta1
 # Vhost, User and Permission CRDs (and the other topology kinds) that the
-# c5c3-operator writes for every RabbitMQVhost order, against the RabbitmqCluster
-# the ControlPlane declares for spec.infrastructure.messaging.
+# c5c3-operator writes against the RabbitmqCluster the ControlPlane declares for
+# spec.infrastructure.messaging: all three for every RabbitMQVhost order, and a
+# User and a Permission for the compute clusters (services.nova.remoteCompute).
 #
 # DECISION: GitRepository, not HelmRepository or OCIRepository, for the reason
 # sources/rabbitmq-cluster-operator.yaml gives: upstream ships no Helm chart,

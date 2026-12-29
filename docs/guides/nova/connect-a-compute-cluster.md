@@ -14,10 +14,11 @@ A compute cluster runs `nova-compute` on its hypervisor nodes, beside
 openstack-hypervisor-operator (hvo) and kvm-node-agent. The ControlPlane
 delivers three things there: the mirror of the compute contract, hvo's auth
 Secret, and a copy of the metadata shared secret. The owner of the compute
-cluster provides the hosts, libvirt with its TLS PKI, the external listener of
-the message broker, and the installs of hvo and kvm-node-agent. This guide
-attaches one compute cluster. Repeat steps 4 to 7 for every further cluster,
-with names of its own for the chassis, the agent and the pool.
+cluster provides the hosts, libvirt with its TLS PKI, and the installs of hvo and
+kvm-node-agent. The platform makes the TLS listener of the message bus reachable
+from the compute nodes. This guide attaches one compute cluster. Repeat steps 4 to 7
+for every further cluster, with names of its own for the chassis, the agent and the
+pool.
 
 The [multi-cluster target picture](../../architecture/index.md#attached-clusters)
 shows where such a cluster sits: one of several compute clusters attached to
@@ -39,11 +40,8 @@ Follow that tutorial through the **Boot a first server** checks in Step 7, so
 has published `controlplane-nova-compute-config`. The devstack is the
 management side, and its names are the ones this guide uses: the ControlPlane
 `controlplane`, the Nova `controlplane-nova` and the `OVNCentral`
-`controlplane-ovn`, all in the namespace `openstack`. A ControlPlane does not hand
-the address and the CA of its managed RabbitMQ to a compute cluster, so admission
-refuses the `remoteCompute` block of step 1 there with
-`requires a brownfield bus with tls (...)` (see
-[ServiceNovaRemoteComputeSpec](../../reference/c5c3/controlplane-crd.md#servicenovaremotecomputespec)).
+`controlplane-ovn`, all in the namespace `openstack`. Its message bus is managed, so
+step 1 uses the variant for a managed bus there.
 :::
 
 - A compute cluster registered as in
@@ -59,10 +57,13 @@ refuses the `remoteCompute` block of step 1 there with
   management cluster; commands without `--context` run there. Check it with
   `kubectl config current-context`. The pool's namespace on the compute
   cluster is the Nova's, `openstack`.
-- A brownfield broker in `spec.infrastructure.messaging`, with a `tls` block that
-  names a `caBundleSecretRef`, which
-  the platform exposes to the compute nodes with a certificate that names the
-  external address.
+- A message bus in `spec.infrastructure.messaging` whose TLS listener the compute
+  nodes can reach, with a certificate that names the external address:
+  - A managed bus (`clusterRef`) needs the RabbitMQ Messaging Topology Operator,
+    which the deploy stack installs. When the ControlPlane owns the bus, it adds the
+    published address to the certificate. The owner of an adopted bus has to add it.
+  - A brownfield bus (`secretRef`) needs a `tls` block that names a
+    `caBundleSecretRef`. The platform exposes the broker and its certificate.
 - Keystone published over `https`, and Placement, Neutron and Glance, and
   Cinder and Barbican when declared, published with a `publicEndpoint` or a
   `gateway`. The webhook requires both once step 1 sets `remoteCompute`. The
@@ -105,12 +106,14 @@ arrives in the Nova namespace under the in-cluster name,
 which on the devstack is `openstack` as well.
 
 The figure shows the three Secrets with their writers, the two Secrets the
-owners provide, and the address every component on the compute cluster dials.
+owners provide (on a managed bus the c5c3-operator builds the bus URL from the login in
+`{cp}-nova-remote-compute`), and the address every component on the compute cluster
+dials.
 `{cp}` is `controlplane`, `{ns}` is `openstack`, `{central}` is
 `controlplane-ovn`, `{chassis}` is `controlplane-compute-chassis`, `{agent}` is
 `controlplane-compute-metadata` and `{pool}` is `controlplane-compute-a` here.
 
-![What crosses between a control-plane cluster and a compute cluster. Five Secrets exist on the compute cluster. The c5c3-operator mirrors the remote compute contract there as {cp}-nova-compute-config, copies {cp}-nova-hypervisor-operator-auth, and writes {cp}-nova-metadata-agent-secret from two keys of the compute contract. The ovn-operator copies the client certificate {central}-client as {chassis}-ovn-client. The CA bundle of the metadata Gateway is not delivered: the owner of the compute cluster places it. The CA bundle of the public endpoints, when the ControlPlane is handed one, travels in the mirrored contract and in the hypervisor operator's auth Secret. The trust bundle of the ControlPlane travels in the mirrored contract and in {cp}-nova-metadata-agent-secret. On the control-plane cluster the nova-operator writes both compute contracts, and the bus URL in the remote one comes from a Secret a person provides. Every component on the compute cluster dials a public address. nova-compute reaches the external TLS listener of the message broker and, through the Gateway, the public Keystone endpoint and the public catalog rows. The hypervisor operator reaches Keystone through the Gateway. The metadata agent reaches the Nova metadata API over https on the hostname of services.nova.metadataGateway and the Southbound members on their node ports. ovn-controller dials the Southbound node ports, or the node port of the relay when it is published. The nova-, neutron- and ovn-operator write the DaemonSets and ConfigMaps through the registered target cluster.](../../diagrams/compute-cluster-wiring.svg)
+![What crosses between a control-plane cluster and a compute cluster. Five Secrets exist on the compute cluster. The c5c3-operator mirrors the remote compute contract there as {cp}-nova-compute-config, copies {cp}-nova-hypervisor-operator-auth, and writes {cp}-nova-metadata-agent-secret from two keys of the compute contract. The ovn-operator copies the client certificate {central}-client as {chassis}-ovn-client. The CA bundle of the metadata Gateway is not delivered: the owner of the compute cluster places it. The CA bundle of the public endpoints, when the ControlPlane is handed one, travels in the mirrored contract and in the hypervisor operator's auth Secret. The trust bundle of the ControlPlane travels in the mirrored contract and in {cp}-nova-metadata-agent-secret. On the control-plane cluster the nova-operator writes both compute contracts, and the bus URL in the remote one comes from a Secret a person provides for a brownfield bus. For a managed bus the c5c3-operator builds it from the login in {cp}-nova-remote-compute. Every component on the compute cluster dials a public address. nova-compute reaches the external TLS listener of the message broker and, through the Gateway, the public Keystone endpoint and the public catalog rows. The hypervisor operator reaches Keystone through the Gateway. The metadata agent reaches the Nova metadata API over https on the hostname of services.nova.metadataGateway and the Southbound members on their node ports. ovn-controller dials the Southbound node ports, or the node port of the relay when it is published. The nova-, neutron- and ovn-operator write the DaemonSets and ConfigMaps through the registered target cluster.](../../diagrams/compute-cluster-wiring.svg)
 
 On the management cluster the contract is `controlplane-nova-compute-config` in
 `openstack`, and the child names it in `status.computeConfigSecretRef`. It
@@ -155,15 +158,65 @@ terminal you share, and do not attach it to a ticket.
 
 ## Steps
 
-### 1. Hand the ControlPlane the external bus URL
+### 1. Hand over the message bus
+
+A `nova-compute` on the compute cluster connects to the message bus from outside.
+This step gives the ControlPlane the address, and the ControlPlane then publishes a
+second contract, the remote one, for compute clusters. The commands differ between a
+managed and a brownfield bus.
+
+For a Gateway certificate from a private CA, store the bundle of the prerequisites
+first, for either kind of bus. With a certificate from a public CA, leave out this
+Secret and `endpointCABundleSecretRef` in the patch below:
+
+```bash
+kubectl create secret generic controlplane-nova-endpoint-ca -n openstack \
+  --from-file=ca.crt=gateway-ca.crt
+```
+
+#### A managed bus
+
+Publish port 5671 of the bus where the compute nodes can reach it. A NodePort or a
+LoadBalancer passes TLS through to the broker, which a proxy that terminates TLS does
+not. Do not publish port 15671, the management API: no compute node needs it. On the
+devstack a NodePort beside the Service of the bus publishes the port:
+
+```bash
+kubectl expose service openstack-rabbitmq --type=NodePort \
+  --name=openstack-rabbitmq-public --port=5671 -n openstack
+NODE_IP=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
+BUS_PORT=$(kubectl get service openstack-rabbitmq-public -n openstack -o jsonpath='{.spec.ports[0].nodePort}')
+```
+
+Then set the address and `remoteCompute` in one patch, because admission refuses the
+block without the address:
+
+```bash
+kubectl patch controlplane controlplane -n openstack --type merge -p "{\"spec\":{
+  \"infrastructure\":{\"publishedMessagingTLSEndpoint\":\"${NODE_IP}:${BUS_PORT}\"},
+  \"services\":{\"nova\":{\"remoteCompute\":{
+    \"endpointCABundleSecretRef\":{\"name\":\"controlplane-nova-endpoint-ca\"}}}}}}"
+kubectl wait nova/controlplane-nova -n openstack --timeout=5m \
+  --for=jsonpath='{.status.remoteComputeConfigSecretRef.name}'=controlplane-nova-remote-compute-config
+```
+
+The ControlPlane creates the broker user `controlplane-nova-remote-compute` and
+builds the URL from it. The user is no administrator, but it can read and write every
+queue the services of the ControlPlane use. All compute clusters of the ControlPlane
+share it (see
+[The broker user of the compute clusters](../../reference/c5c3/controlplane-crd.md#the-broker-user-of-the-compute-clusters)).
+
+The URL changes at once, and the certificate follows after cert-manager has issued it
+and the kubelet has refreshed the mounted Secret, which can take a few minutes. A
+compute that connects before that refuses the certificate and tries again until it
+matches. The same happens when you change the address later.
+
+#### A brownfield bus
 
 The URL is `rabbit://<user>:<password>@<external address>:<TLS port>/<vhost>`,
 with the user, the password and the vhost of the Secret
 `spec.infrastructure.messaging.secretRef` names. Read it without echoing it and
-store it. For a Gateway certificate from a private CA, also store the bundle of
-the prerequisites. Then name both Secrets in the ControlPlane. With a
-certificate from a public CA, leave out the second Secret and
-`endpointCABundleSecretRef`:
+store it. Then name both Secrets in the ControlPlane:
 
 ```bash
 printf 'external bus URL: '
@@ -172,8 +225,6 @@ printf '\n'
 printf '%s' "$REMOTE_TRANSPORT_URL" | kubectl create secret generic \
   controlplane-nova-remote-transport -n openstack --from-file=transport_url=/dev/stdin
 unset REMOTE_TRANSPORT_URL
-kubectl create secret generic controlplane-nova-endpoint-ca -n openstack \
-  --from-file=ca.crt=gateway-ca.crt
 kubectl patch controlplane controlplane -n openstack --type merge \
   -p '{"spec":{"services":{"nova":{"remoteCompute":{
     "transportURLSecretRef":{"name":"controlplane-nova-remote-transport"},
@@ -182,22 +233,25 @@ kubectl wait nova/controlplane-nova -n openstack --timeout=5m \
   --for=jsonpath='{.status.remoteComputeConfigSecretRef.name}'=controlplane-nova-remote-compute-config
 ```
 
+#### What the Nova publishes
+
 The Nova child then publishes the remote contract,
 `controlplane-nova-remote-compute-config`: every `auth_url` names the public
 Keystone URL, every client section resolves the `public` catalog rows, and
-`transport_url` is the URL you handed over. `endpoint-ca.crt` is the bundle, and
+`transport_url` is the external URL of the bus. `endpoint-ca.crt` is the bundle, and
 the client sections verify those endpoints with it in place of the system trust
 store (see
-[The remote contract](../../reference/nova/nova-crd.md#the-remote-contract)). A
-missing Secret, or a missing key in it, holds `NovaReady=False`: under
-`WaitingForRemoteMessaging` for the URL, and under `WaitingForRemoteEndpointCA`
-for the bundle. A bundle without a PEM certificate holds the Nova child at
-`ComputeConfigReady=False`, under `WaitingForRemoteEndpointCA` as well. The
-message names the field. The bundle needs the nova operator and its CRDs at the
-version of this guide (see
+[The remote contract](../../reference/nova/nova-crd.md#the-remote-contract)).
+
+While something is missing, `NovaReady` is `False`: under `WaitingForRemoteMessaging`
+for the URL, and under `WaitingForRemoteEndpointCA` for the bundle. The message names
+the field or, on a managed bus, the object it waits for. A bundle without a PEM
+certificate holds the Nova child at `ComputeConfigReady=False`, under
+`WaitingForRemoteEndpointCA` as well. The bundle needs the nova operator and its CRDs
+at the version of this guide (see
 [ServiceNovaRemoteComputeSpec](../../reference/c5c3/controlplane-crd.md#servicenovaremotecomputespec)).
 
-::: warning Protect both Secrets
+::: warning Protect these Secrets
 Whoever can write `controlplane-nova-endpoint-ca` chooses the servers every
 compute sends the password of the `nova` service user to. Grant write access to
 it like access to that password.
@@ -206,9 +260,14 @@ The URL in `controlplane-nova-remote-transport` carries the broker password.
 Deliver that Secret from the deployment's secret
 store, for example through an `ExternalSecret`, and keep the URL off shared
 terminals. By hand, pipe it in as above: on kubectl's command line, any local
-user reads it from `/proc/<pid>/cmdline` while the command runs. Clearing
-`remoteCompute` later switches the mirror on every compute cluster back to the
-in-cluster contract, whose addresses those clusters cannot reach.
+user reads it from `/proc/<pid>/cmdline` while the command runs. On a managed bus,
+`controlplane-nova-remote-compute` holds the password the ControlPlane generated.
+
+Clearing `remoteCompute` later cuts off every compute cluster: the mirror there
+switches back to the in-cluster contract, whose addresses those clusters cannot
+reach. On a managed bus the ControlPlane also deletes the broker user, and the broker
+closes its connections. It does so at once, also while Keystone, Placement or Nova is
+not ready.
 :::
 
 ### 2. Provision the hypervisor operator's account
@@ -801,6 +860,46 @@ such as publishing the console proxy. The pool hashes the contract's data into
 its pod template, so every such change rolls it. A `RollingUpdate` pool restarts
 its pods on its own, and an `OnDelete` pool waits for its pods to be deleted.
 
+On a managed bus, delete the password Secret of the compute clusters' broker user to
+rotate it:
+
+```bash
+kubectl delete secret controlplane-nova-remote-compute -n openstack
+```
+
+The ControlPlane generates a new password, and `NovaReady` can be `False` for a
+moment while the Messaging Topology Operator finds no Secret. Two things follow for
+the compute clusters:
+
+- Connections that are open stay open. The broker refuses a new connection with the
+  old password. A `nova-compute` that loses its connection then keeps running and gets
+  no more messages. One that starts with the old password exits, and the kubelet
+  restarts it. Both work again once their pod has the new contract.
+- The old password stops working for all compute clusters at once. A pool that rolls
+  many nodes slowly runs with it for that long. Delete the pods of an `OnDelete` pool
+  soon after the rotation.
+
+The ControlPlane generates the new password only while Keystone and Placement are
+ready. Until then the broker accepts the old one. If that password has leaked, do not
+wait. Give the broker a password that nobody knows, close the open connections, and
+delete the Secret last:
+
+```bash
+openssl rand -hex 32 | kubectl exec -i -n openstack openstack-rabbitmq-server-0 -c rabbitmq -- \
+  rabbitmqctl change_password controlplane-nova-remote-compute
+kubectl exec -n openstack openstack-rabbitmq-server-0 -c rabbitmq -- \
+  rabbitmqctl close_all_user_connections controlplane-nova-remote-compute "password leaked"
+kubectl delete secret controlplane-nova-remote-compute -n openstack
+```
+
+This cuts off every compute cluster until the ControlPlane has generated the new
+password and the pools have rolled. Keep the order. If you delete the Secret first,
+your password can replace the generated one on the broker, and no compute cluster can
+log in until you delete the Secret again.
+
+On a brownfield bus the owner of the broker rotates the login, and you put the new
+URL into `controlplane-nova-remote-transport`.
+
 A changed CA bundle in `controlplane-nova-endpoint-ca` is part of the contract's
 data, so it rolls the pools that way too. It also reaches the file hvo mounts,
 but hvo reads that file only when it starts. Move the Gateway to a new CA in this
@@ -848,13 +947,36 @@ mirror and the auth copy there, each with a `ComputeConfigMirrorReaped` event,
 and the teardown of the last agent that names the metadata copy deletes that
 one.
 
+All compute clusters of a ControlPlane share one broker login, and a detached
+cluster has seen its password. After you detach one of several clusters, rotate
+that login as [Rotation](#rotation) describes. The new password closes no connection
+that is already open, so a client on the detached cluster could keep its access. Once
+the remaining pools have rolled, close every connection of the login. On a managed bus:
+
+```bash
+kubectl exec -n openstack openstack-rabbitmq-server-0 -c rabbitmq -- \
+  rabbitmqctl close_all_user_connections controlplane-nova-remote-compute "password rotated"
+```
+
+The computes of the remaining clusters connect again with the new password. On a
+brownfield bus the owner of the broker closes the connections.
+
+After you detach the last cluster, remove `services.nova.remoteCompute` from the
+ControlPlane. On a managed bus the ControlPlane then deletes the broker user. You can
+then delete the Service that publishes port 5671, unless a `RabbitMQVhost` order on
+another cluster uses the published address.
+
 ## What this repository tests
 
-No suite crosses a cluster boundary with Nova, exposes a broker, serves a
-Gateway certificate from a private CA, or runs hvo,
-so steps 1 and 2 and steps 5 to 7 are the contract as written. Three narrower
-checks cover the bundle. The suites read `endpoint-ca.crt` and its options in the
-remote contract, and a pool's own bundle in its pod, both on one cluster. The
+No suite crosses a cluster boundary with Nova, serves a Gateway certificate from a
+private CA, or runs hvo, so step 2 and steps 5 to 7 are the contract as written. Step
+1 is covered for a managed bus that is published from the start, on one cluster: a Nova
+client connects to the bus with the remote contract, through a rotation and until
+`remoteCompute` is removed. No suite adds the address to a running bus. For a brownfield
+bus the suites read the remote contract and connect to
+no broker. Three narrower checks cover the bundle. The suites read `endpoint-ca.crt`
+and its options in the remote contract, and a pool's own bundle in its pod, both on
+one cluster. The
 image build of hvo logs in to a local TLS server with `OS_CACERT`. A unit test
 renders the release of step 7 against the pinned chart
 (`tests/unit/deploy/metal_stack_hypervisor.bats`). hvo and
@@ -912,6 +1034,8 @@ this guide puts together:
 
 - hvo's account, its auth Secret and the fixture overlay
   (`full-controlplane-keystone`);
+- the broker user of the compute clusters on a published managed bus, its rotation
+  and its removal (`remote-compute`);
 - the content of the remote contract, with the CA bundle of the public endpoints
   (`remote-compute-contract`);
 - a pool that consumes the contract on the management cluster
@@ -927,6 +1051,7 @@ this guide puts together:
 
 ```bash
 chainsaw test --test-dir tests/e2e/c5c3/full-controlplane-keystone
+chainsaw test --test-dir tests/e2e/c5c3/remote-compute
 chainsaw test --test-dir tests/e2e/nova/remote-compute-contract
 chainsaw test --test-dir tests/e2e/nova/compute-node-pool
 chainsaw test --test-dir tests/e2e/neutron/metadata-agent

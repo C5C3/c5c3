@@ -2093,23 +2093,23 @@ The images are loaded into kind in one call so shared layers are saved and
 imported once.
 
 The job runs the full chain first and then the registration, order, health,
-certificate, security, isolation, deletion and message bus TLS suites. Each runs
-separately on the shared kind node and writes its own JUnit report. The suites
-fail if stack prerequisites are missing. See the
+certificate, security, isolation, deletion, message bus TLS and remote compute
+suites. Each runs separately on the shared kind node and writes its own JUnit
+report. The suites fail if stack prerequisites are missing. See the
 [suite inventory](../testing/controlplane-e2e-tests.md#test-suite-inventory)
 for what each suite verifies.
 
 The 480-minute job timeout leaves room for setup, serial suites and a stalled
 suite to finish its diagnostics and cleanup. The estimate includes 45 minutes
-for setup, 190 for the full-chain ceiling, 105 for the other passing suites and up
-to 110 for one other stalled suite, 450 in total. Two CI runs in December 2026
-spent 26 minutes on setup, 31 and 35 on the full chain and 77 on the ten suites
-from `keystone-service-foreign-namespace` to `deletion-orchestration`. No CI run
-has measured `messaging-tls` yet. It took 18 minutes on a 16-core workstation,
-where the ten suites took 63. Recheck these estimates against CI runs when
-changing the suite list or timeouts. The suite budget test checks that catch and
-finally scripts pin their timeouts and each suite's ceiling fits within the job
-timeout.
+for setup, 190 for the full-chain ceiling, 125 for the other passing suites and up
+to 110 for one other stalled suite, 470 in total. Three CI runs in December 2026
+(52411817993, 52335133450 and 52185439121) spent 31 to 32 minutes on the full
+chain, 76 to 77 on the ten suites from `keystone-service-foreign-namespace` to
+`deletion-orchestration`, and 20 to 24 on `messaging-tls`. No CI run has measured
+`remote-compute` yet. It took 15 minutes on a 16-core workstation and is estimated at
+15 to 20. Recheck these estimates against CI runs when changing the suite list or
+timeouts. The suite budget test checks that catch and finally scripts pin their
+timeouts and each suite's ceiling fits within the job timeout.
 
 The `e2e-controlplane-junit-report` artifact contains the suite results.
 `rbac-usage-e2e-controlplane` covers the ControlPlane reconciler against live

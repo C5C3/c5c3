@@ -71,7 +71,7 @@ created.
 | `openbao-operator-system` | openbao-operator controller. It stays out of `shared-services` so the shared OpenBao cluster and the operator that manages per-service instances keep separate lifecycles |
 | `c5c3-system` | c5c3-operator controller; the `ControlPlane` and its child CRs are created in the `ControlPlane`'s own namespace |
 | `orc-system` | K-ORC (OpenStack Resource Controller) and its installer resources |
-| `rabbitmq-system` | RabbitMQ Cluster Operator and RabbitMQ Messaging Topology Operator controllers and their webhook certificates. A `RabbitmqCluster` a ControlPlane declares, and the `Vhost`, `User` and `Permission` CRs of a `RabbitMQVhost` order, live in that ControlPlane's own namespace, not here |
+| `rabbitmq-system` | RabbitMQ Cluster Operator and RabbitMQ Messaging Topology Operator controllers and their webhook certificates. A `RabbitmqCluster` a ControlPlane declares, the `Vhost`, `User` and `Permission` CRs of a `RabbitMQVhost` order, and the `User` and `Permission` of the compute clusters, live in that ControlPlane's own namespace, not here |
 
 `shared-services` is a trust zone because it holds the credentials that unlock
 every other secret in the stack — `openbao-init-keys` (the root token and all
@@ -978,7 +978,10 @@ The RabbitMQ Messaging Topology Operator serves the `rabbitmq.com/v1beta1`
 topology CRDs. The c5c3-operator writes three of them for every
 [`RabbitMQVhost`](../c5c3/rabbitmqvhost-crd.md) order: a `Vhost`, and per
 credential generation a `User` and a `Permission`, all in the ControlPlane's
-namespace beside the `RabbitmqCluster` they name. This operator creates them on
+namespace beside the `RabbitmqCluster` they name. For a ControlPlane with
+[`services.nova.remoteCompute`](../c5c3/controlplane-crd.md#the-broker-user-of-the-compute-clusters)
+on a managed bus it writes one more `User` and `Permission` there, the login of the
+compute clusters. This operator creates them on
 the broker through its management API, with the admin credential the
 `RabbitmqCluster` reports in its `status.binding` Secret.
 

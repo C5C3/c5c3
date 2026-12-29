@@ -66,9 +66,11 @@ a Keystone-only plane of its own. Steps eight to eleven run
 `openstack`, where the full-chain plane stays, seeds their OpenBao paths and
 onboards their database-engine roles itself, and deletes its planes before the
 next step starts. A twelfth step runs `messaging-tls`, which moves a three-node
-bus from clear text to TLS and back in a plane of its own. The twelve suites run
-in sequence because the shared chainsaw config sets `failFast`, so one
-invocation over the directories would let a failure in any abort the others. See the
+bus from clear text to TLS and back in a plane of its own. A thirteenth runs
+`remote-compute`, where a Nova client connects to the published bus with the login
+of the compute clusters. The thirteen suites run in sequence because the shared
+chainsaw config sets `failFast`, so one invocation over the directories would let a
+failure in any abort the others. See the
 [CI workflow reference](../ci-cd/ci-workflow.md) for the job definition.
 
 The chart-level suite `c5c3-operator-metrics` lives in
@@ -121,12 +123,13 @@ images of that release as well as those of the start release: kind-loaded, as th
 | [sizing-profile](#sizing-profile) | `cp` (ephemeral namespace) + `SizingProfile` `sizing-<namespace>` | Sizing from a cluster-scoped `SizingProfile`: the managed backing services take the resolved sizing, a profile edit reaches them, a second cache replica brings soft anti-affinity and a budget that disabling removes again, and a deleted profile turns `SizingReady` False |
 | [messaging](#messaging) | `cp` (ephemeral namespace) + `RabbitMQVhost` `workflow` / `workflow-delete` | The shared RabbitMQ bus: provisioned from `spec.infrastructure.messaging` with no service declared, owned, sized from the `Minimal` profile, gating `InfrastructureReady` on `AllReplicasReady`, and frozen against removal; it serves TLS alone, with a certificate that verifies on 5671 and 15671 and refused clear text; a vhost order from an assigned namespace is delivered and proven with `rabbitmqctl`, its Secret is repaired, its user rotates on the schedule with both users valid during the grace period and by hand, deletion keeps the vhost under `Retain` and removes it under `Delete`, and withdrawing the assignment freezes the order |
 | [messaging-tls](#messaging-tls) | `cp` (ephemeral namespace) + `RabbitMQVhost` `walk` | An existing three-node bus moves to TLS while Cinder and the client of a vhost order use it: every phase of `status.messagingTLS`, no failed publish and both Cinder services up until clear text ends, a hold until `messagingClearText: Refuse` and one until the restart annotation, the joint restart with its measured length and every confirmed message read back, and the way back with `tls.mode: disabled` |
+| [remote-compute](#remote-compute) | `cp` (ephemeral namespace) | `services.nova.remoteCompute` beside a managed bus: a broker user without tags, the remote contract with the published address, a client that gets answers from the nova-conductor over TLS alone, a new password that a second client uses while the first keeps its connection, the removal of the user with its connections, and the deletion of the plane while the user exists |
 | [dedicated-namespaces](#dedicated-namespaces) | `cp` (ephemeral namespace) | Per-service dedicated namespaces: Managed/External lifecycles, backing-service placement, ownership labels, per-namespace tenant stores, a trust bundle, a copy of the CA and a Ready Issuer per dedicated namespace, and the deletion sweep |
 | [multi-controlplane](#multi-controlplane) | `controlplane-a`, `controlplane-b` | Per-CR admin-credential isolation across two tenants; rotation non-interference |
 | [c5c3-operator-metrics](#c5c3-operator-metrics) | — (operator-level) | A second chart release with `monitoring.serviceMonitor.enabled` renders the ServiceMonitor, the Service it selects serves the Prometheus exposition on port `metrics` at `/metrics`, and both go away on uninstall. It runs in the `e2e-operator (c5c3)` job and needs no stack |
 | env-key-material | — (operator-level) | The c5c3-operator pod in `c5c3-system` reads no Secret into env, and its manager's process environment, read from an ephemeral container by `tests/e2e/lib/assert-operator-env-clean.sh`, holds no key material. Unlike the ControlPlane suites it needs no stack: it runs on the `e2e-operator` c5c3 leg, which loads `keystone:2026.1` as the shell of the scan |
 | [secret-store-scoping](#secret-store-scoping) | — (namespace-only) | Per-ControlPlane OpenBao identity via a namespaced `SecretStore`; OpenBao-enforced cross-tenant isolation |
-| invalid-cr | multiple (rejected) | The `ControlPlane` admission rules, one rejected CR per rule (fixtures `00` to `238`), and the transitions between accepted revisions. Fixtures `215` to `228` cover error tracking: the schema and CEL rules on `spec.errorTracking` and on the Keystone override, and for every service an override whose `ignoreLoggers` list exceeds 64 entries only together with the shared list (`218` for Keystone, `222` to `228` for the others). Fixtures `235` to `238` cover the message bus: an unknown `tls.mode`, a `tls` block beside a `secretRef` without a CA bundle, an unknown `messagingClearText`, and a malformed `publishedMessagingTLSEndpoint`. Generated by its `_generate.py` and guarded by `make verify-invalid-cr-fixtures` |
+| invalid-cr | multiple (rejected) | The `ControlPlane` admission rules, one rejected CR per rule (fixtures `00` to `240`), and the transitions between accepted revisions. Fixtures `215` to `228` cover error tracking: the schema and CEL rules on `spec.errorTracking` and on the Keystone override, and for every service an override whose `ignoreLoggers` list exceeds 64 entries only together with the shared list (`218` for Keystone, `222` to `228` for the others). Fixtures `235` to `238` cover the message bus: an unknown `tls.mode`, a `tls` block beside a `secretRef` without a CA bundle, an unknown `messagingClearText`, and a malformed `publishedMessagingTLSEndpoint`. Generated by its `_generate.py` and guarded by `make verify-invalid-cr-fixtures` |
 | invalid-keystoneservice-cr | multiple (rejected) | Every `KeystoneService` CEL `XValidation` and webhook rejection path pinned to a deterministic admission failure. Generated by its `_generate.py` and guarded by `make verify-invalid-cr-fixtures` |
 | invalid-keystoneuser-cr | multiple (rejected) | Every `KeystoneUser` CRD rule pinned to a deterministic admission failure (fixtures `00` to `11`); the kind has no webhook. Generated by its `_generate.py` and guarded by `make verify-invalid-cr-fixtures` |
 | invalid-keystoneproject-cr | multiple (rejected) | Every `KeystoneProject` CRD rule pinned to a deterministic admission failure (fixtures `00` to `09`); the kind has no webhook. Generated by its `_generate.py` and guarded by `make verify-invalid-cr-fixtures` |
@@ -1233,6 +1236,50 @@ fails under `E2E_REQUIRE_CONTROLPLANE_STACK=true`. It is the twelfth chainsaw
 step of the `e2e-controlplane` CI job, reporting as
 `chainsaw-report-messaging-tls`, and its `exec` budget is 60 minutes.
 
+### remote-compute
+
+Connects a Nova client to a managed bus the way a compute cluster does. The plane
+`cp` in chainsaw's ephemeral namespace has a Keystone, a Placement and a Nova with
+`remoteCompute: {}`, and a managed bus of one node. The NodePort Service
+`cp-rabbitmq-public` publishes port 5671 of that bus, and
+`publishedMessagingTLSEndpoint` names the InternalIP of the node with that port. The
+suite creates the Service before the plane, so the first certificate of the bus
+carries the address.
+
+Admission asks for a published Keystone, Placement, Glance and Neutron. Their
+addresses under `example.test` exist for that rule, and nothing dials them. Glance
+names an S3 Secret and Neutron an `OVNCentral` that do not exist, so both stay not
+ready, and the suite waits for `NovaReady` and not for `Ready`.
+
+The pod `remote-client` runs `conductor_ping.py` in the Nova image. It reads the
+remote contract, plus a lock directory that the contract leaves to the compute
+deployment, and it pings the nova-conductor every five seconds. A `nova-compute` would
+exit at start, because it needs a Keystone it reaches over `https`.
+
+1. **Contract**: the `User` and the `Permission` `cp-nova-remote-compute` are
+   `Ready`, the broker lists the user without tags, and `transport_url` names the
+   user and the published address. The client gets answers, the broker shows the user
+   on port 5671 with TLS and on no other port, and `probe-bus-tls.sh` finds the
+   clear-text ports closed.
+2. **Rotation**: the suite deletes the Secret `cp-nova-remote-compute`. The URL in
+   the remote contract changes, a second client gets answers with the new password,
+   and the first one still gets answers over the connection it has.
+3. **Removal**: the suite removes `remoteCompute`. The `User`, the `Permission`,
+   their Secrets, the remote contract, the broker user and its connections go, and
+   `NovaReady` stays `True`.
+4. **Deletion**: the suite sets `remoteCompute` again and deletes the plane once the
+   `User` and the `Permission` are `Ready`. Both go with the bus.
+5. **Log**: the suite searches its own output for the three passwords and for a URL
+   with a password. It detects a changed URL by its digest, and it prints a URL only
+   without its password.
+
+The suite needs the stack of [messaging](#messaging) and running keystone-,
+placement-, nova- and c5c3-operators. Without them it prints a SKIP line, or fails
+under `E2E_REQUIRE_CONTROLPLANE_STACK=true`. It is the thirteenth chainsaw step of
+the `e2e-controlplane` CI job, reporting as `chainsaw-report-remote-compute`, and its
+`exec` budget is 35 minutes. No suite runs the login on a second cluster. The
+c5c3-operator's multi-cluster envtest covers the copy of the contract there.
+
 ### dedicated-namespaces
 
 Asserts per-service
@@ -2230,6 +2277,11 @@ tests/e2e/c5c3/
 ├── pod-security-restricted/
 │   ├── chainsaw-test.yaml              Managed ControlPlane under restricted:latest
 │   └── 00-controlplane-cr.yaml         Keystone-only ControlPlane (cp; single-replica database)
+├── remote-compute/
+│   ├── chainsaw-test.yaml              The login of the compute clusters on a published managed bus
+│   ├── 00-controlplane-cr.yaml         ControlPlane CR (cp; ephemeral namespace; @BUS_ENDPOINT@ token)
+│   ├── 01-remote-client-pod.yaml       The client pod (@NAME@ token)
+│   └── conductor_ping.py               Pings the nova-conductor over the bus every five seconds
 ├── secret-store-scoping/
 │   └── chainsaw-test.yaml              Per-tenant OpenBao identity + isolation
 └── sizing-profile/
