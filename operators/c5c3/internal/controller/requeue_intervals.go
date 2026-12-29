@@ -228,6 +228,12 @@ const (
 	// preStop drain, so a healthy teardown takes seconds; the bound is for a
 	// cluster-operator that is absent or wedged, where holding on would trade an
 	// orphaned broker for an undeletable ControlPlane.
+	//
+	// It also bounds the wait for the broker user of the compute clusters on a bus
+	// the ControlPlane did not create (releaseNovaRemoteBrokerUser). That one counts
+	// from the deletion timestamp of the User: the namespace sweep before it can take
+	// longer than this bound, and the Messaging Topology Operator would then get no
+	// time at all.
 	messagingTeardownDeadline = 3 * time.Minute
 
 	// crdRecheckInterval is the cadence at which the crdWatchGate re-probes

@@ -5,22 +5,28 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"testing"
 	"time"
 
+	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
@@ -322,6 +328,50 @@ func TestReconcileNovaRemoteMessaging_PlacedNovaWritesOnTheTarget(t *testing.T) 
 		[]byte(novaRemoteTransportURL)))
 	g.Expect(apierrors.IsNotFound(r.Get(ctx, deliveredRemoteMessagingKey(cp), &corev1.Secret{}))).To(BeTrue(),
 		"nothing may be written on the management cluster")
+}
+
+// placedManagedRemoteComputeControlPlane is placedNovaControlPlane on the managed bus of
+// managedRemoteComputeControlPlane, which stays in the ControlPlane's namespace.
+func placedManagedRemoteComputeControlPlane() *c5c3v1alpha1.ControlPlane {
+	cp := placedNovaControlPlane("compute-target")
+	managed := managedRemoteComputeControlPlane()
+	cp.Spec.Infrastructure.Messaging = managed.Spec.Infrastructure.Messaging
+	cp.Spec.Infrastructure.PublishedMessagingTLSEndpoint = managed.Spec.Infrastructure.PublishedMessagingTLSEndpoint
+	cp.Spec.Services.Nova.RemoteCompute = managed.Spec.Services.Nova.RemoteCompute
+	return cp
+}
+
+// TestReconcileNovaRemoteMessaging_PlacedNovaOnTheManagedBus covers the two places of a
+// Nova outside the ControlPlane's namespace: the broker user stays beside the bus, and
+// the URL goes to the Nova's namespace on the Nova's cluster.
+func TestReconcileNovaRemoteMessaging_PlacedNovaOnTheManagedBus(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	cp := placedManagedRemoteComputeControlPlane()
+	r := newBrokerUserReconciler(t, interceptor.Funcs{}, append(readyBrokerUser(cp, "kept-password"), cp)...)
+	target := fake.NewClientBuilder().WithScheme(r.Scheme).Build()
+	r.Resolver = &childrenResolver{children: target}
+
+	_, halt, err := r.reconcileNovaRemoteMessaging(ctx, cp, true)
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(halt).To(BeFalse())
+	delivered := &corev1.Secret{}
+	g.Expect(target.Get(ctx, types.NamespacedName{
+		Namespace: "compute", Name: "cp-nova-remote-messaging",
+	}, delivered)).To(Succeed())
+	g.Expect(string(delivered.Data[commonv1.DefaultTransportURLSecretKey])).To(
+		Equal(managedRemoteTransportURLOf("kept-password", "bus.example.test:30671")))
+	secrets := &corev1.SecretList{}
+	g.Expect(target.List(ctx, secrets)).To(Succeed())
+	g.Expect(secrets.Items).To(HaveLen(1), "the password Secret belongs beside the bus")
+	for _, gvk := range []schema.GroupVersionKind{messaging.UserGVK, messaging.PermissionGVK} {
+		list := &unstructured.UnstructuredList{}
+		list.SetGroupVersionKind(gvk)
+		g.Expect(target.List(ctx, list)).To(Succeed())
+		g.Expect(list.Items).To(BeEmpty(), "no Messaging Topology Operator of the bus runs there")
+	}
+	expectBrokerUser(t, r.Client, true)
 }
 
 // managedRemoteTransportURLOf returns the URL the compute clusters get for password at
@@ -684,6 +734,401 @@ func TestReapNovaRemoteMessaging(t *testing.T) {
 			"deleting the stale nova remote messaging Secret default/cp-nova-remote-messaging:"))
 		g.Expect(novaCondition(t, cp).Reason).To(Equal(reasonNovaRemoteMessagingError))
 	})
+}
+
+// clearedManagedRemoteComputeControlPlane is managedRemoteComputeControlPlane after
+// services.nova.remoteCompute was removed.
+func clearedManagedRemoteComputeControlPlane() *c5c3v1alpha1.ControlPlane {
+	cp := managedRemoteComputeControlPlane()
+	cp.Spec.Services.Nova.RemoteCompute = nil
+	return cp
+}
+
+// recordedDeletes appends the kind and name of every deleted object to deleted.
+func recordedDeletes(deleted *[]string) interceptor.Funcs {
+	return interceptor.Funcs{
+		Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			*deleted = append(*deleted, cmp.Or(kindOf(obj), "Secret")+" "+obj.GetName())
+			return cl.Delete(ctx, obj, opts...)
+		},
+	}
+}
+
+// failingSecretRead fails every read of the Secret name with err.
+func failingSecretRead(name string, err error) func(
+	context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption,
+) error {
+	return func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object,
+		opts ...client.GetOption,
+	) error {
+		if kindOf(obj) == "" && key.Name == name {
+			return err
+		}
+		return cl.Get(ctx, key, obj, opts...)
+	}
+}
+
+// expectBrokerUser asserts that the User, the Permission and the password Secret of the
+// compute clusters are all there, or that all are gone.
+func expectBrokerUser(t *testing.T, c client.Client, present bool) {
+	t.Helper()
+	g := NewGomegaWithT(t)
+	g.Expect(getBrokerUserSecret(t, c) != nil).To(Equal(present), "the password Secret")
+	for _, gvk := range []schema.GroupVersionKind{messaging.UserGVK, messaging.PermissionGVK} {
+		g.Expect(rvTopology(t, c, gvk, "cp-nova-remote-compute") != nil).To(Equal(present), "the %s", gvk.Kind)
+	}
+}
+
+// TestReapNovaRemoteMessaging_ManagedBus covers the removal of the broker user that the
+// reap repeats before it deletes the delivered Secret. That one goes last, so either
+// Secret of a removal that stopped halfway starts it again.
+func TestReapNovaRemoteMessaging_ManagedBus(t *testing.T) {
+	ctx := context.Background()
+	boom := apierrors.NewInternalError(errors.New("etcd is down"))
+
+	t.Run("after the child has converged, the delivered Secret last", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := clearedManagedRemoteComputeControlPlane()
+		var deleted []string
+		r := newBrokerUserReconciler(t, recordedDeletes(&deleted),
+			append(readyBrokerUser(cp, "kept"), cp, deliveredRemoteMessagingSecret(cp))...)
+
+		_, halt, err := r.reapNovaRemoteMessaging(ctx, cp, reapableNova(cp, 2, 1))
+
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(halt).To(BeFalse())
+		g.Expect(deleted).To(BeEmpty(), "the nova operator reads the delivered Secret until it has reconciled the drop")
+		expectBrokerUser(t, r.Client, true)
+
+		_, halt, err = r.reapNovaRemoteMessaging(ctx, cp, reapableNova(cp, 2, 2))
+
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(halt).To(BeFalse())
+		g.Expect(deleted).To(Equal([]string{
+			"Permission cp-nova-remote-compute", "User cp-nova-remote-compute",
+			"Secret cp-nova-remote-compute", "Secret cp-nova-remote-messaging",
+		}))
+	})
+
+	t.Run("the URL was never delivered", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := clearedManagedRemoteComputeControlPlane()
+		r := newBrokerUserReconciler(t, interceptor.Funcs{}, append(readyBrokerUser(cp, "kept"), cp)...)
+
+		_, halt, err := r.reapNovaRemoteMessaging(ctx, cp, reapableNova(cp, 2, 2))
+
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(halt).To(BeFalse())
+		expectBrokerUser(t, r.Client, false)
+	})
+
+	t.Run("the password Secret was deleted by hand", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := clearedManagedRemoteComputeControlPlane()
+		user, permission := brokerUserTopology(cp)
+		r := newBrokerUserReconciler(t, interceptor.Funcs{}, cp, user, permission, deliveredRemoteMessagingSecret(cp))
+
+		_, halt, err := r.reapNovaRemoteMessaging(ctx, cp, reapableNova(cp, 2, 2))
+
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(halt).To(BeFalse())
+		expectBrokerUser(t, r.Client, false)
+		g.Expect(apierrors.IsNotFound(r.Get(ctx, deliveredRemoteMessagingKey(cp), &corev1.Secret{}))).To(BeTrue())
+	})
+
+	t.Run("a placed Nova's delivered Secret on the target starts the removal", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := placedManagedRemoteComputeControlPlane()
+		cp.Spec.Services.Nova.RemoteCompute = nil
+		// The password Secret is gone, so only the Secret on the target shows that the
+		// broker has a user.
+		user, permission := brokerUserTopology(cp)
+		r := newBrokerUserReconciler(t, interceptor.Funcs{}, cp, user, permission)
+		target := fake.NewClientBuilder().WithScheme(r.Scheme).WithObjects(deliveredRemoteMessagingSecret(cp)).Build()
+		r.Resolver = &childrenResolver{children: target}
+
+		_, halt, err := r.reapNovaRemoteMessaging(ctx, cp, reapableNova(cp, 2, 2))
+
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(halt).To(BeFalse())
+		expectBrokerUser(t, r.Client, false)
+		g.Expect(apierrors.IsNotFound(target.Get(ctx, deliveredRemoteMessagingKey(cp), &corev1.Secret{}))).To(BeTrue())
+	})
+
+	t.Run("without either Secret no User and no Permission is read", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := clearedManagedRemoteComputeControlPlane()
+		var asked []string
+		r := newBrokerUserReconciler(t, interceptor.Funcs{
+			Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if kind := kindOf(obj); kind != "" {
+					asked = append(asked, kind)
+				}
+				return cl.Get(ctx, key, obj, opts...)
+			},
+		}, cp)
+
+		_, halt, err := r.reapNovaRemoteMessaging(ctx, cp, reapableNova(cp, 2, 2))
+
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(halt).To(BeFalse())
+		g.Expect(asked).To(BeEmpty())
+	})
+
+	t.Run("a cluster without the topology kinds", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := clearedManagedRemoteComputeControlPlane()
+		noMatch := &meta.NoKindMatchError{GroupKind: messaging.PermissionGVK.GroupKind()}
+		funcs := interceptor.Funcs{
+			Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if isTopologyKind(kindOf(obj)) {
+					return noMatch
+				}
+				return cl.Get(ctx, key, obj, opts...)
+			},
+		}
+		r := newBrokerUserReconciler(t, funcs, cp, brokerUserSecret(cp, "kept"), deliveredRemoteMessagingSecret(cp))
+
+		_, halt, err := r.reapNovaRemoteMessaging(ctx, cp, reapableNova(cp, 2, 2))
+
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(halt).To(BeFalse())
+		g.Expect(getBrokerUserSecret(t, r.Client)).To(BeNil())
+		g.Expect(apierrors.IsNotFound(r.Get(ctx, deliveredRemoteMessagingKey(cp), &corev1.Secret{}))).To(BeTrue())
+	})
+
+	t.Run("objects with another controller stay", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := clearedManagedRemoteComputeControlPlane()
+		objs := readyBrokerUser(cp, "theirs")
+		for _, obj := range objs {
+			obj.SetOwnerReferences(foreignController())
+		}
+		// The delivered Secret is the ControlPlane's, so the pass gets as far as the User.
+		r := newBrokerUserReconciler(t, interceptor.Funcs{}, append(objs, cp, deliveredRemoteMessagingSecret(cp))...)
+
+		_, halt, err := r.reapNovaRemoteMessaging(ctx, cp, reapableNova(cp, 2, 2))
+
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(halt).To(BeFalse())
+		expectBrokerUser(t, r.Client, true)
+	})
+
+	user, permission := brokerUserTopology(clearedManagedRemoteComputeControlPlane())
+	for name, tc := range map[string]struct {
+		secret string
+		held   []client.Object
+	}{
+		"the password Secret": {
+			secret: "cp-nova-remote-compute",
+			held:   readyBrokerUser(clearedManagedRemoteComputeControlPlane(), "kept"),
+		},
+		// It is read only once the password Secret is gone.
+		"the delivered Secret": {
+			secret: "cp-nova-remote-messaging",
+			held:   []client.Object{user, permission},
+		},
+	} {
+		t.Run("a failed read of "+name+" deletes nothing", func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := clearedManagedRemoteComputeControlPlane()
+			var deleted []string
+			funcs := recordedDeletes(&deleted)
+			funcs.Get = failingSecretRead(tc.secret, boom)
+			r := newBrokerUserReconciler(t, funcs, append(tc.held, cp, deliveredRemoteMessagingSecret(cp))...)
+
+			_, halt, err := r.reapNovaRemoteMessaging(ctx, cp, reapableNova(cp, 2, 2))
+
+			g.Expect(halt).To(BeTrue())
+			g.Expect(err).To(MatchError(boom))
+			g.Expect(err).To(MatchError(HavePrefix("reading Secret default/" + tc.secret + ": ")))
+			g.Expect(novaCondition(t, cp).Reason).To(Equal(reasonNovaRemoteMessagingError))
+			g.Expect(deleted).To(BeEmpty())
+		})
+	}
+
+	t.Run("a failed delete of the User is retried", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := clearedManagedRemoteComputeControlPlane()
+		failing := true
+		r := newBrokerUserReconciler(t, interceptor.Funcs{
+			Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				if failing && kindOf(obj) == messaging.UserGVK.Kind {
+					return boom
+				}
+				return cl.Delete(ctx, obj, opts...)
+			},
+		}, append(readyBrokerUser(cp, "kept"), cp, deliveredRemoteMessagingSecret(cp))...)
+
+		_, halt, err := r.reapNovaRemoteMessaging(ctx, cp, reapableNova(cp, 2, 2))
+
+		g.Expect(halt).To(BeTrue())
+		g.Expect(err).To(MatchError(boom))
+		g.Expect(err).To(MatchError(ContainSubstring("deleting the broker user of the compute clusters")))
+		g.Expect(novaCondition(t, cp).Reason).To(Equal(reasonNovaRemoteMessagingError))
+		g.Expect(r.Get(ctx, deliveredRemoteMessagingKey(cp), &corev1.Secret{})).To(Succeed())
+
+		failing = false
+		_, halt, err = r.reapNovaRemoteMessaging(ctx, cp, reapableNova(cp, 2, 2))
+
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(halt).To(BeFalse())
+		expectBrokerUser(t, r.Client, false)
+		g.Expect(apierrors.IsNotFound(r.Get(ctx, deliveredRemoteMessagingKey(cp), &corev1.Secret{}))).To(BeTrue())
+	})
+}
+
+// TestRevokeNovaRemoteBrokerUser covers the step that takes the login off the broker as
+// soon as services.nova.remoteCompute is gone, alone or with all of services.nova. It
+// reads no condition and no Nova child, needs no answer from the cluster of the Nova, and
+// leaves the delivered Secret to the reap.
+func TestRevokeNovaRemoteBrokerUser(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("the login goes and the delivered Secret stays", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := clearedManagedRemoteComputeControlPlane()
+		cp.Status.Conditions = nil
+		r := newBrokerUserReconciler(t, interceptor.Funcs{},
+			append(readyBrokerUser(cp, "kept"), cp, deliveredRemoteMessagingSecret(cp))...)
+
+		res, err := r.revokeNovaRemoteBrokerUser(ctx, cp)
+
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(res.IsZero()).To(BeTrue())
+		expectBrokerUser(t, r.Client, false)
+		g.Expect(r.Get(ctx, deliveredRemoteMessagingKey(cp), &corev1.Secret{})).To(Succeed())
+		g.Expect(cp.Status.Conditions).To(BeEmpty(), "a removal that works reports nothing")
+	})
+
+	for name, cp := range map[string]*c5c3v1alpha1.ControlPlane{
+		"the block is set": managedRemoteComputeControlPlane(),
+		"no Nova is declared and its deletion is not allowed": func() *c5c3v1alpha1.ControlPlane {
+			cp := managedRemoteComputeControlPlane()
+			cp.Spec.Services.Nova = nil
+			return cp
+		}(),
+		"a brownfield bus": func() *c5c3v1alpha1.ControlPlane {
+			cp := remoteComputeNovaControlPlane()
+			cp.Spec.Services.Nova.RemoteCompute = nil
+			return cp
+		}(),
+	} {
+		t.Run(name+": nothing is deleted", func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			var deleted []string
+			r := newBrokerUserReconciler(t, recordedDeletes(&deleted), append(readyBrokerUser(cp, "kept"), cp)...)
+
+			res, err := r.revokeNovaRemoteBrokerUser(ctx, cp)
+
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(res.IsZero()).To(BeTrue())
+			g.Expect(deleted).To(BeEmpty())
+		})
+	}
+
+	t.Run("a failed delete is on NovaReady", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := clearedManagedRemoteComputeControlPlane()
+		boom := apierrors.NewInternalError(errors.New("etcd is down"))
+		r := newBrokerUserReconciler(t, failingUserDelete(boom), append(readyBrokerUser(cp, "kept"), cp)...)
+
+		_, err := r.revokeNovaRemoteBrokerUser(ctx, cp)
+
+		g.Expect(err).To(MatchError(boom))
+		cond := novaCondition(t, cp)
+		g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+		g.Expect(cond.Reason).To(Equal(reasonNovaRemoteMessagingError))
+		g.Expect(cond.Message).To(ContainSubstring("deleting the broker user of the compute clusters"))
+	})
+
+	t.Run("the whole Nova is gone and its deletion is allowed", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := managedRemoteComputeControlPlane()
+		cp.Spec.Services.Nova = nil
+		cp.Annotations = map[string]string{novaDeletionAllowedAnnotation: "true"}
+		r := newBrokerUserReconciler(t, interceptor.Funcs{}, append(readyBrokerUser(cp, "kept"), cp)...)
+
+		res, err := r.revokeNovaRemoteBrokerUser(ctx, cp)
+
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(res.IsZero()).To(BeTrue())
+		expectBrokerUser(t, r.Client, false)
+	})
+
+	// The User, the Permission and the password Secret all lie at home.
+	user, permission := brokerUserTopology(managedRemoteComputeControlPlane())
+	for name, held := range map[string][]client.Object{
+		"with the password Secret":    readyBrokerUser(managedRemoteComputeControlPlane(), "kept"),
+		"without the password Secret": {user, permission},
+	} {
+		t.Run("an unresolvable cluster does not hold the removal "+name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := placedManagedRemoteComputeControlPlane()
+			cp.Spec.Services.Nova.RemoteCompute = nil
+			r := newBrokerUserReconciler(t, interceptor.Funcs{}, append(held, cp)...)
+			r.Resolver = &childrenResolver{err: errors.New("cluster not found")}
+
+			res, err := r.revokeNovaRemoteBrokerUser(ctx, cp)
+
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(res.IsZero()).To(BeTrue())
+			expectBrokerUser(t, r.Client, false)
+		})
+
+		t.Run("an unreadable delivered Secret does not hold the removal "+name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := placedManagedRemoteComputeControlPlane()
+			cp.Spec.Services.Nova.RemoteCompute = nil
+			cp.Status.Conditions = nil
+			r := newBrokerUserReconciler(t, interceptor.Funcs{}, append(held, cp)...)
+			r.Resolver = &childrenResolver{children: fake.NewClientBuilder().WithScheme(r.Scheme).
+				WithInterceptorFuncs(interceptor.Funcs{
+					Get: failingSecretRead("cp-nova-remote-messaging", errors.New("the target cluster is unreachable")),
+				}).Build()}
+
+			for _, pass := range []string{"the removal", "a pass past the removal"} {
+				res, err := r.revokeNovaRemoteBrokerUser(ctx, cp)
+
+				g.Expect(err).NotTo(HaveOccurred(), pass)
+				g.Expect(res.IsZero()).To(BeTrue(), pass)
+				expectBrokerUser(t, r.Client, false)
+				g.Expect(cp.Status.Conditions).To(BeEmpty(), pass)
+			}
+		})
+	}
+}
+
+// TestReconcile_RevokesTheRemoteLoginWhenThePrefixEndsThePass runs a whole pass that ends
+// at the infrastructure, before Keystone and so before Nova. The login of the compute
+// clusters goes on that pass all the same.
+func TestReconcile_RevokesTheRemoteLoginWhenThePrefixEndsThePass(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	cp := clearedManagedRemoteComputeControlPlane()
+	cp.Finalizers = []string{controlPlaneORCFinalizer}
+	cp.Status.Conditions = nil
+	objs := append(readyBrokerUser(cp, "kept"), cp, deliveredRemoteMessagingSecret(cp),
+		newTestCA(t, "internal").secret(internalCAName(cp), cp.Namespace))
+	s := novaTestScheme(t)
+	g.Expect(mariadbv1alpha1.AddToScheme(s)).To(Succeed())
+	r := &ControlPlaneReconciler{
+		Client:   fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).WithStatusSubresource(cp).Build(),
+		Scheme:   s,
+		Recorder: record.NewFakeRecorder(20),
+	}
+	r.SystemTrustBundlePath, _ = testSystemTrustBundle(t, 1)
+
+	_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cp)})
+
+	g.Expect(err).NotTo(HaveOccurred())
+	live := &c5c3v1alpha1.ControlPlane{}
+	g.Expect(r.Get(ctx, client.ObjectKeyFromObject(cp), live)).To(Succeed())
+	g.Expect(conditions.GetCondition(live.Status.Conditions, conditionTypeInfrastructureReady)).To(
+		HaveField("Status", metav1.ConditionFalse), "the test needs a pipeline that ends here")
+	g.Expect(conditions.GetCondition(live.Status.Conditions, conditionTypeNovaReady)).To(BeNil())
+	expectBrokerUser(t, r.Client, false)
+	g.Expect(r.Get(ctx, deliveredRemoteMessagingKey(cp), &corev1.Secret{})).To(Succeed())
 }
 
 // --- the endpoint CA bundle ---

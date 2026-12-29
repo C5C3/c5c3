@@ -19,7 +19,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
 )
@@ -212,4 +214,67 @@ func (r *ControlPlaneReconciler) deleteNovaRemoteBrokerUser(ctx context.Context,
 		}
 	}
 	return nil
+}
+
+// releaseNovaRemoteBrokerUser deletes the broker user of the compute clusters from a bus
+// that outlives cp, and reports whether cp may be released. The caller takes the CA of
+// the bus from the Messaging Topology Operator afterwards, and that operator needs it to
+// reach the broker. A bus cp owns takes its users with it, and that operator lets go of a
+// User whose RabbitmqCluster is gone, so neither is waited for.
+//
+// The wait ends messagingTeardownDeadline after the deletion of the User, with a Warning:
+// an operator that is absent must not make cp undeletable, but a login it could not
+// delete is still valid on the broker.
+func (r *ControlPlaneReconciler) releaseNovaRemoteBrokerUser(
+	ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
+) (done bool, err error) {
+	busKey, managed := managedBusKey(cp)
+	if !managed {
+		return true, nil
+	}
+	bus := &unstructured.Unstructured{}
+	bus.SetGroupVersionKind(messaging.RabbitmqClusterGVK)
+	switch err := r.Get(ctx, busKey, bus); {
+	case apierrors.IsNotFound(err) || meta.IsNoMatchError(err):
+		return true, nil
+	case err != nil:
+		return false, fmt.Errorf("reading RabbitmqCluster %s before release: %w", busKey, err)
+	case metav1.IsControlledBy(bus, cp):
+		return true, nil
+	}
+
+	key := client.ObjectKey{Namespace: cp.Namespace, Name: novaRemoteBrokerUserName(cp)}
+	user := &unstructured.Unstructured{}
+	user.SetGroupVersionKind(messaging.UserGVK)
+	switch err := r.Get(ctx, key, user); {
+	case apierrors.IsNotFound(err) || meta.IsNoMatchError(err):
+		return true, nil
+	case err != nil:
+		return false, fmt.Errorf("reading User %s before release: %w", key, err)
+	case !metav1.IsControlledBy(user, cp):
+		return true, nil
+	}
+
+	if err := r.deleteNovaRemoteBrokerUser(ctx, cp); err != nil {
+		return false, err
+	}
+	if since := user.GetDeletionTimestamp(); since != nil && time.Since(since.Time) > messagingTeardownDeadline {
+		r.Recorder.Event(cp, "Warning", eventReasonMessagingTeardownStalled, fmt.Sprintf(
+			"the Messaging Topology Operator has not deleted User %q on RabbitmqCluster %q within %s; releasing the "+
+				"ControlPlane. The login of the compute clusters may still be on the broker: delete it with "+
+				"rabbitmqctl delete_user %s",
+			key.Name, busKey.Name, messagingTeardownDeadline, key.Name))
+		log.FromContext(ctx).Info("broker user teardown stalled; releasing the ControlPlane anyway",
+			"user", key.Name, "rabbitmqCluster", busKey.Name, "deadline", messagingTeardownDeadline)
+		return true, nil
+	}
+	conditions.SetCondition(&cp.Status.Conditions, metav1.Condition{
+		Type:               conditionTypeInfrastructureReady,
+		Status:             metav1.ConditionFalse,
+		ObservedGeneration: cp.Generation,
+		Reason:             reasonFinalizingMessaging,
+		Message: fmt.Sprintf("waiting for the Messaging Topology Operator to delete the broker user of the compute "+
+			"clusters (User %q) before releasing the ControlPlane", key.Name),
+	})
+	return false, nil
 }

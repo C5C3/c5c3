@@ -372,7 +372,7 @@ func (r *ControlPlaneReconciler) reconcileDelete(ctx context.Context, cp *c5c3v1
 				Type:               conditionTypeInfrastructureReady,
 				Status:             metav1.ConditionFalse,
 				ObservedGeneration: cp.Generation,
-				Reason:             "FinalizingMessaging",
+				Reason:             reasonFinalizingMessaging,
 				Message: fmt.Sprintf("waiting for the managed RabbitmqCluster %q to be deleted before releasing the ControlPlane",
 					cp.Spec.Infrastructure.Messaging.ClusterRef.Name),
 			})
@@ -657,8 +657,10 @@ func (r *ControlPlaneReconciler) reconcileDeleteRemoteChildren(
 // teardownDedicatedNamespaces returns at once, and nothing else can collect them.
 //
 // The key of the ControlPlane in the trust of the Messaging Topology Operator lives
-// outside its namespaces too, and the key pair of the internal CA goes last
-// (deleteCertificateAuthorityResidue). A failure to delete either holds the
+// outside its namespaces too. That operator verifies the broker with it while it
+// deletes the broker user of the compute clusters, so the key goes after that user
+// (releaseNovaRemoteBrokerUser). The key pair of the internal CA goes last
+// (deleteCertificateAuthorityResidue). A failure to delete any of the three holds the
 // ControlPlane like the two before them.
 func (r *ControlPlaneReconciler) sweepNamespacesBeforeRelease(
 	ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
@@ -676,6 +678,10 @@ func (r *ControlPlaneReconciler) sweepNamespacesBeforeRelease(
 		return false, err
 	}
 	if err := r.deleteBarbicanOpenBaoTenant(ctx, cp); err != nil {
+		return false, err
+	}
+	done, err = r.releaseNovaRemoteBrokerUser(ctx, cp)
+	if err != nil || !done {
 		return false, err
 	}
 	if err := r.removeTopologyTrust(ctx, cp); err != nil {
@@ -1169,7 +1175,7 @@ func keystoneBackupRemoteKeysFor(cp *c5c3v1alpha1.ControlPlane) []string {
 // wait is abandoned with a Warning naming the broker, and the release falls back
 // to the GC cascade this path replaces: a wedged broker must not make the
 // ControlPlane undeletable. The escape paths (K-ORC stall, remote-children
-// finish) release without this wait, as they give up on everything else.
+// finish) release without this wait.
 func (r *ControlPlaneReconciler) deleteManagedMessagingBeforeRelease(ctx context.Context, cp *c5c3v1alpha1.ControlPlane) (bool, error) {
 	key, managed := managedBusKey(cp)
 	if !managed {
@@ -1196,7 +1202,7 @@ func (r *ControlPlaneReconciler) deleteManagedMessagingBeforeRelease(ctx context
 		return true, nil
 	}
 	if time.Since(cp.DeletionTimestamp.Time) > messagingTeardownDeadline {
-		r.Recorder.Event(cp, "Warning", "MessagingTeardownStalled", fmt.Sprintf(
+		r.Recorder.Event(cp, "Warning", eventReasonMessagingTeardownStalled, fmt.Sprintf(
 			"RabbitmqCluster %q still carries the RabbitMQ Cluster Operator's finalizer %s after the deletion "+
 				"started; releasing the ControlPlane and leaving the broker to the owner-reference cascade",
 			key.Name, messagingTeardownDeadline))
@@ -1206,6 +1212,15 @@ func (r *ControlPlaneReconciler) deleteManagedMessagingBeforeRelease(ctx context
 	}
 	return false, nil
 }
+
+// The condition reason and the event reason of the message bus teardown. The wait for
+// a bus the ControlPlane owns (deleteManagedMessagingBeforeRelease) and the wait for the
+// broker user of the compute clusters on an adopted one (releaseNovaRemoteBrokerUser)
+// share both.
+const (
+	reasonFinalizingMessaging           = "FinalizingMessaging"
+	eventReasonMessagingTeardownStalled = "MessagingTeardownStalled"
+)
 
 // rabbitmqClusterDeletionFinalizer is the finalizer the RabbitMQ Cluster Operator
 // holds on every RabbitmqCluster (internal/controller/reconcile_finalizer.go in
@@ -1588,9 +1603,9 @@ func (r *ControlPlaneReconciler) deleteManagedNamespace(
 // Placement, Barbican, Neutron, Cinder, and Nova DB-credential material, the
 // Barbican secret store with the dedicated OpenBao ensemble behind it, the Nova
 // metadata shared secret, the bus delivery the network, block-storage and compute
-// services read, the endpoint CA bundle the Nova child reads, the error tracking
-// DSN copy of every service in the namespace, the trust bundle, and the
-// tenant-store trio. The copy of the internal CA is not in the set, because a
+// services read, the external bus URL and the endpoint CA bundle the Nova child
+// reads, the error tracking DSN copy of every service in the namespace, the trust
+// bundle, and the tenant-store trio. The copy of the internal CA is not in the set, because a
 // failure to delete it has to be seen (deleteCACopyOnTeardown).
 //
 // The tenant-store trio goes LAST: the service children deleted before this ran
@@ -1810,9 +1825,9 @@ func (r *ControlPlaneReconciler) sweepExternalNamespaceResidue(
 			}},
 		)
 		objs = append(objs, serviceMessagingSecrets(novaMessagingTarget(cp))...)
-		objs = append(objs, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
-			Name: novaRemoteEndpointCASecretName(cp), Namespace: namespace,
-		}})
+		for _, name := range []string{novaRemoteMessagingSecretName(cp), novaRemoteEndpointCASecretName(cp)} {
+			objs = append(objs, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}})
+		}
 	}
 	// The DSN copy beside each service in this namespace.
 	for _, target := range errorTrackingTargets(cp) {

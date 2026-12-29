@@ -14,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
@@ -183,11 +184,12 @@ func (r *ControlPlaneReconciler) reconcileNovaRemoteMessaging(
 	return ctrl.Result{}, false, nil
 }
 
-// reapNovaRemoteMessaging removes the delivered remote bus Secret once
+// reapNovaRemoteMessaging removes the delivered remote bus Secret, and beside a
+// managed bus the broker user of the compute clusters, once
 // services.nova.remoteCompute is gone. Like pruneServiceMessaging it runs past
 // the child's readiness and waits for the child's own verdict: until the nova
 // operator has reconciled the generation that dropped spec.remoteCompute, it
-// still reads the Secret on every pass. A same-named Secret this ControlPlane
+// still reads the Secret on every pass. A same-named object this ControlPlane
 // never wrote is left alone.
 func (r *ControlPlaneReconciler) reapNovaRemoteMessaging(
 	ctx context.Context, cp *c5c3v1alpha1.ControlPlane, nv *novav1alpha1.Nova,
@@ -204,6 +206,11 @@ func (r *ControlPlaneReconciler) reapNovaRemoteMessaging(
 		return ctrl.Result{RequeueAfter: infraRequeueAfter}, true, nil
 	}
 
+	if err := r.reapNovaRemoteBrokerUser(ctx, cp, children); err != nil {
+		failed(reasonNovaRemoteMessagingError, err.Error())
+		return ctrl.Result{}, true, err
+	}
+
 	name := novaRemoteMessagingSecretName(cp)
 	if derr := commonreconcile.DeleteOrphanedChildFunc(ctx, children, &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
@@ -213,6 +220,74 @@ func (r *ControlPlaneReconciler) reapNovaRemoteMessaging(
 			namespace, name, derr)
 	}
 	return ctrl.Result{}, false, nil
+}
+
+// revokeNovaRemoteBrokerUser deletes the broker user of the compute clusters once
+// services.nova.remoteCompute is gone, whatever state Nova and its prerequisites are in:
+// the login lies on every hypervisor, and no pod of the control plane uses it. When all of
+// services.nova is gone, the user goes only if novaDeletionAllowed, because the Nova child
+// is preserved otherwise. The delivered Secret stays for reapNovaRemoteMessaging, because
+// the nova operator may still read it. That step repeats the removal before it deletes the
+// Secret, so one of the two Secrets reapNovaRemoteBrokerUser looks for outlives a removal
+// that failed.
+//
+// The removal does not wait for the cluster of the Nova. When that cluster does not
+// resolve, or a Secret cannot be read, the user is deleted without a look at the Secrets,
+// and the error is logged. Only a removal that fails is on NovaReady.
+func (r *ControlPlaneReconciler) revokeNovaRemoteBrokerUser(
+	ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
+) (ctrl.Result, error) {
+	nv := cp.Spec.Services.Nova
+	gone := (nv == nil && novaDeletionAllowed(cp)) || (nv != nil && nv.RemoteCompute == nil)
+	if _, managed := managedBusKey(cp); !managed || !gone {
+		return ctrl.Result{}, nil
+	}
+	children, err := r.childrenClientFor(ctx, cp, cp.NovaNamespace())
+	if err == nil {
+		err = r.reapNovaRemoteBrokerUser(ctx, cp, children)
+	}
+	if err != nil {
+		// The spec already says that the user has to go. The Secrets only save the reads of a
+		// user that is gone.
+		log.FromContext(ctx).Info("deleting the broker user of the compute clusters without a look at its Secrets",
+			"error", err.Error())
+		err = r.deleteNovaRemoteBrokerUser(ctx, cp)
+	}
+	if err != nil {
+		conditionFailer(cp, conditionTypeNovaReady)(reasonNovaRemoteMessagingError, err.Error())
+	}
+	return ctrl.Result{}, err
+}
+
+// reapNovaRemoteBrokerUser deletes the broker user of the compute clusters while its
+// password Secret or the delivered Secret, which children reads, is still there. One of
+// the two exists from the first pass that creates the user until the caller deletes the
+// delivered Secret after this. So a pass past the removal reads two Secrets from the
+// cache and asks the API server for no User and no Permission. The password Secret comes
+// first: while it is there, the cluster of the Nova is not asked. A brownfield bus has no
+// such user.
+func (r *ControlPlaneReconciler) reapNovaRemoteBrokerUser(
+	ctx context.Context, cp *c5c3v1alpha1.ControlPlane, children client.Client,
+) error {
+	if _, managed := managedBusKey(cp); !managed {
+		return nil
+	}
+	for _, at := range []struct {
+		reader client.Reader
+		key    client.ObjectKey
+	}{
+		{r.Client, client.ObjectKey{Namespace: cp.Namespace, Name: novaRemoteBrokerUserName(cp)}},
+		{children, client.ObjectKey{Namespace: cp.NovaNamespace(), Name: novaRemoteMessagingSecretName(cp)}},
+	} {
+		secret := &corev1.Secret{}
+		switch err := at.reader.Get(ctx, at.key, secret); {
+		case err == nil && isControlPlaneChild(secret, cp):
+			return r.deleteNovaRemoteBrokerUser(ctx, cp)
+		case err != nil && !apierrors.IsNotFound(err):
+			return fmt.Errorf("reading Secret %s: %w", at.key, err)
+		}
+	}
+	return nil
 }
 
 // readNovaRemoteEndpointCA reads the CA bundle of the public endpoints from the
