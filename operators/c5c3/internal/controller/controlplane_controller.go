@@ -992,9 +992,17 @@ func (r *ControlPlaneReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	// waits for the credential that only a connection with the CA can issue. A bus
 	// whose nodes do not come back from a restart ends every pass in the prefix, where
 	// Infrastructure waits for it, and MessagingTLS has to take the change back.
+	//
+	// The unnamed step behind the pipeline runs on every pass too, because Nova is
+	// behind Keystone, and the broker login of the compute clusters must not stay valid
+	// for as long as an outage lasts. It writes a condition only when it fails, after the
+	// pipeline, so NovaReady keeps that failure.
 	result, err := commonreconcile.RunSequentialGroup(ctx, instrumenter.Instrument, []commonreconcile.Step{
 		{Fn: func(ctx context.Context) (ctrl.Result, error) {
 			return commonreconcile.RunPipeline(ctx, instrumenter.Instrument, pipeline)
+		}},
+		{Fn: func(ctx context.Context) (ctrl.Result, error) {
+			return r.revokeNovaRemoteBrokerUser(ctx, &cp)
 		}},
 		{Name: "DatabaseTLS", Fn: func(ctx context.Context) (ctrl.Result, error) {
 			return r.reconcileDatabaseTLS(ctx, &cp)

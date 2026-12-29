@@ -683,6 +683,54 @@ func TestReconcileNova_UnsetDeletesChildWithOptIn(t *testing.T) {
 	g.Expect(registrations.Items).To(BeEmpty(), "the opt-in annotation must delete the owned registration")
 }
 
+// TestDeleteOrphanedNova_BrokerUser covers the broker user of the compute clusters in the
+// opt-in sweep: it goes beside a managed bus, a failed delete is returned, and beside a
+// brownfield bus none of its objects is read.
+func TestDeleteOrphanedNova_BrokerUser(t *testing.T) {
+	ctx := context.Background()
+	dropped := func(cp *c5c3v1alpha1.ControlPlane) *c5c3v1alpha1.ControlPlane {
+		cp.Spec.Services.Nova = nil
+		return cp
+	}
+
+	t.Run("a managed bus", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := dropped(managedRemoteComputeControlPlane())
+		r := newBrokerUserReconciler(t, interceptor.Funcs{}, append(readyBrokerUser(cp, "kept"), cp)...)
+
+		g.Expect(r.deleteOrphanedNova(ctx, cp)).To(Succeed())
+
+		expectBrokerUser(t, r.Client, false)
+	})
+
+	t.Run("a failed delete", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := dropped(managedRemoteComputeControlPlane())
+		boom := apierrors.NewInternalError(errors.New("etcd is down"))
+		r := newBrokerUserReconciler(t, failingUserDelete(boom), append(readyBrokerUser(cp, "kept"), cp)...)
+
+		g.Expect(r.deleteOrphanedNova(ctx, cp)).To(MatchError(boom))
+	})
+
+	t.Run("a brownfield bus", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := dropped(remoteComputeNovaControlPlane())
+		var read []string
+		r := newBrokerUserReconciler(t, interceptor.Funcs{
+			Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if key.Name == "cp-nova-remote-compute" {
+					read = append(read, key.Name)
+				}
+				return cl.Get(ctx, key, obj, opts...)
+			},
+		}, cp)
+
+		g.Expect(r.deleteOrphanedNova(ctx, cp)).To(Succeed())
+
+		g.Expect(read).To(BeEmpty())
+	})
+}
+
 // TestReconcileNova_UnsetDeletesTheHypervisorOperatorAccountWithOptIn verifies
 // the opt-in deletion sweep also removes the hypervisor operator's registration
 // and its auth Secret when the whole services.nova block goes, and keeps the

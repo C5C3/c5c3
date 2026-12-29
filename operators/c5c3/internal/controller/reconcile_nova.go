@@ -875,8 +875,9 @@ func (r *ControlPlaneReconciler) reconcileNova(ctx context.Context, cp *c5c3v1al
 
 // deleteOrphanedNova removes a previously-projected Nova child, the two
 // DB-credential chains, the generated metadata shared secret, the three messaging
-// Secrets, the endpoint CA Secret, the KeystoneService registration, and the
-// hypervisor operator's registration and auth Secret that follow it, when
+// Secrets, the external bus URL, the endpoint CA Secret, the KeystoneService
+// registration, the hypervisor operator's registration and auth Secret that follow
+// it, and the broker user of the compute clusters on a managed bus, when
 // spec.services.nova is unset AND the ControlPlane has opted in to deletion via
 // novaDeletionAllowedAnnotation (the caller gates this). Each object is only
 // deleted when this ControlPlane still owns it (by owner reference in its own
@@ -964,6 +965,13 @@ func (r *ControlPlaneReconciler) deleteOrphanedNova(ctx context.Context, cp *c5c
 		if err := commonreconcile.DeleteOrphanedChildFunc(ctx, r.Client, child, func(live client.Object) bool {
 			return isControlPlaneChild(live, cp)
 		}); err != nil {
+			return err
+		}
+	}
+
+	// The broker user of the compute clusters. A brownfield bus never had one.
+	if _, managed := managedBusKey(cp); managed {
+		if err := r.deleteNovaRemoteBrokerUser(ctx, cp); err != nil {
 			return err
 		}
 	}

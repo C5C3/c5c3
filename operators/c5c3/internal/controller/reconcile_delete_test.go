@@ -4435,9 +4435,9 @@ func deletingNovaControlPlane(
 // arm is the only one that names each DB-credential shape twice, once for the
 // nova_api schema and once for the cell schema, and it carries two objects no
 // peer has: the metadata shared secret's ExternalSecret and the Password
-// generator behind it. The bus delivery beside the child goes with them. A
-// residue object that is already gone is tolerated, and a same-named Secret this
-// ControlPlane never wrote is left alone.
+// generator behind it. The bus delivery beside the child and the external bus URL
+// go with them. A residue object that is already gone is tolerated, and a
+// same-named Secret this ControlPlane never wrote is left alone.
 func TestSweepExternalNamespaceResidue_RemovesTheNovaResidue(t *testing.T) {
 	ctx := context.Background()
 	s := namespaceTeardownScheme(t)
@@ -4484,6 +4484,9 @@ func TestSweepExternalNamespaceResidue_RemovesTheNovaResidue(t *testing.T) {
 	busCA := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
 		Name: novaMessagingCASecretName(cp), Namespace: ns, Labels: controlPlaneChildLabels(cp),
 	}}
+	remoteBus := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+		Name: "cp-nova-remote-messaging", Namespace: ns, Labels: controlPlaneChildLabels(cp),
+	}}
 	endpointCA := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
 		Name: novaRemoteEndpointCASecretName(cp), Namespace: ns, Labels: controlPlaneChildLabels(cp),
 	}}
@@ -4491,7 +4494,7 @@ func TestSweepExternalNamespaceResidue_RemovesTheNovaResidue(t *testing.T) {
 	residue := []client.Object{
 		apiES, cellES, apiVDS, cellVDS,
 		cert(novaAPIDBCredentialClientCertName(cp)), cert(novaCellDBCredentialClientCertName(cp)),
-		apiSA, cellSA, metadataES, metadataGen, bus, busCA, endpointCA,
+		apiSA, cellSA, metadataES, metadataGen, bus, busCA, remoteBus, endpointCA,
 	}
 	// A peer service's credential material in the same namespace carries our
 	// labels too, but the compute arm must not name it: only the label-selected
@@ -4518,16 +4521,17 @@ func TestSweepExternalNamespaceResidue_RemovesTheNovaResidue(t *testing.T) {
 	r2.sweepExternalNamespaceResidue(ctx, c2, cp, ns)
 	expectSwept(t, c2, partial...)
 
-	// A Secret at the derived transport-URL name that carries none of our labels
-	// belongs to somebody else in this shared namespace and survives.
-	foreignBus := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
-		Name: novaMessagingSecretName(cp), Namespace: ns,
-	}}
-	c3 := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, foreignBus).Build()
+	// A Secret at one of the two bus names that carries none of our labels belongs
+	// to somebody else in this shared namespace and survives.
+	foreign := []client.Object{
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: novaMessagingSecretName(cp), Namespace: ns}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "cp-nova-remote-messaging", Namespace: ns}},
+	}
+	c3 := fake.NewClientBuilder().WithScheme(s).WithObjects(append(foreign, cp)...).Build()
 	r3 := &ControlPlaneReconciler{Client: c3, Scheme: s, Recorder: record.NewFakeRecorder(10)}
 
 	r3.sweepExternalNamespaceResidue(ctx, c3, cp, ns)
-	expectPresent(t, c3, foreignBus)
+	expectPresent(t, c3, foreign...)
 }
 
 // --- placed-namespace teardown ---
@@ -5773,6 +5777,272 @@ func TestReconcileDelete_AbandonsTheBusWaitPastTheDeadline(t *testing.T) {
 	events := drainEvents(rec)
 	g.Expect(events).To(ContainElement(ContainSubstring("MessagingTeardownStalled")))
 	g.Expect(events).To(ContainElement(ContainSubstring("ORCTeardownComplete")))
+}
+
+// --- the broker user of the compute clusters on an adopted bus ---
+
+// topologyOperatorFinalizer is what the Messaging Topology Operator holds a User by until
+// it has deleted the user on the broker.
+const topologyOperatorFinalizer = "deletion.finalizers.users.rabbitmq.com"
+
+// adoptedBusObjects returns the RabbitmqCluster another owner runs under the name cp
+// names, the broker user of the compute clusters, and the trust of the Messaging Topology
+// Operator with a key of cp. userAge says how long the User has been in deletion, and nil
+// leaves it alive.
+func adoptedBusObjects(cp *c5c3v1alpha1.ControlPlane, userAge *time.Duration) []client.Object {
+	bus := managedBusFor(cp)
+	bus.SetOwnerReferences(nil)
+	user, permission := brokerUserTopology(cp)
+	user.SetFinalizers([]string{topologyOperatorFinalizer})
+	if userAge != nil {
+		user.SetDeletionTimestamp(&metav1.Time{Time: time.Now().Add(-*userAge)})
+	}
+	return []client.Object{bus, user, permission, brokerUserSecret(cp, "kept-password"), &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: topologyTrustName, Namespace: defaultMessagingTopologyOperatorNamespace},
+		Data:       map[string][]byte{topologyTrustKey(cp): []byte("ca")},
+	}}
+}
+
+// holdsTopologyTrust reports whether the trust of the Messaging Topology Operator still
+// has the key of cp.
+func holdsTopologyTrust(t *testing.T, c client.Client, cp *c5c3v1alpha1.ControlPlane) bool {
+	t.Helper()
+	secret := &corev1.Secret{}
+	if err := c.Get(context.Background(), topologyTrustSecretKey, secret); err != nil {
+		t.Fatalf("reading the trust Secret: %v", err)
+	}
+	_, held := secret.Data[topologyTrustKey(cp)]
+	return held
+}
+
+// TestReconcileDelete_WaitsForTheBrokerUserOnAnAdoptedBus covers the three paths that
+// release a ControlPlane. Each deletes the User, reports the wait and keeps the CA the
+// topology operator reaches the broker with until the User is gone.
+func TestReconcileDelete_WaitsForTheBrokerUserOnAnAdoptedBus(t *testing.T) {
+	ctx := context.Background()
+	s := namespaceTeardownScheme(t)
+
+	for _, tc := range []struct {
+		name  string
+		build func() (*c5c3v1alpha1.ControlPlane, []client.Object)
+	}{
+		{
+			name: "the ordinary release",
+			build: func() (*c5c3v1alpha1.ControlPlane, []client.Object) {
+				return deletingManagedMessagingControlPlane(0), nil
+			},
+		},
+		{
+			name: "the K-ORC stall escape",
+			build: func() (*c5c3v1alpha1.ControlPlane, []client.Object) {
+				cp := deletingManagedMessagingControlPlane(orcTeardownDeadline + time.Minute)
+				return cp, []client.Object{wedgedAdminAppCredential(cp)}
+			},
+		},
+		{
+			name: "the remote-children release",
+			build: func() (*c5c3v1alpha1.ControlPlane, []client.Object) {
+				cp := deletingPlacedControlPlane(orcTeardownDeadline+time.Minute,
+					c5c3v1alpha1.ServiceNamespaceLifecycleManaged)
+				cp.Finalizers = []string{commonmulticluster.RemoteChildrenFinalizer}
+				cp.Spec.Infrastructure = deletingManagedMessagingControlPlane(0).Spec.Infrastructure
+				return cp, nil
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp, objs := tc.build()
+			c := fake.NewClientBuilder().WithScheme(s).
+				WithObjects(append(append(objs, cp), adoptedBusObjects(cp, nil)...)...).Build()
+			r := &ControlPlaneReconciler{
+				Client: c, Scheme: s, Recorder: record.NewFakeRecorder(20),
+				Resolver: &childrenResolver{children: fake.NewClientBuilder().WithScheme(s).Build()},
+			}
+			key := client.ObjectKeyFromObject(cp)
+			finalizers := cp.Finalizers
+
+			// The second pass finds the User in deletion and has nothing new to do.
+			for range 2 {
+				held := &c5c3v1alpha1.ControlPlane{}
+				g.Expect(c.Get(ctx, key, held)).To(Succeed())
+
+				res, err := r.reconcileDelete(ctx, held)
+
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(res).To(Equal(ctrl.Result{RequeueAfter: namespaceRequeueAfter}))
+				g.Expect(held.Finalizers).To(Equal(finalizers))
+				cond := conditions.GetCondition(held.Status.Conditions, conditionTypeInfrastructureReady)
+				g.Expect(cond).NotTo(BeNil())
+				g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+				g.Expect(cond.Reason).To(Equal("FinalizingMessaging"))
+				g.Expect(cond.Message).To(Equal("waiting for the Messaging Topology Operator to delete the broker user of " +
+					`the compute clusters (User "cp-nova-remote-compute") before releasing the ControlPlane`))
+				user := rvTopology(t, c, messaging.UserGVK, "cp-nova-remote-compute")
+				g.Expect(user).NotTo(BeNil())
+				g.Expect(user.GetDeletionTimestamp()).NotTo(BeNil())
+				g.Expect(rvTopology(t, c, messaging.PermissionGVK, "cp-nova-remote-compute")).To(BeNil())
+				g.Expect(holdsTopologyTrust(t, c, cp)).To(BeTrue())
+			}
+
+			user := rvTopology(t, c, messaging.UserGVK, "cp-nova-remote-compute")
+			user.SetFinalizers(nil)
+			g.Expect(c.Update(ctx, user)).To(Succeed())
+			last := &c5c3v1alpha1.ControlPlane{}
+			g.Expect(c.Get(ctx, key, last)).To(Succeed())
+			_, err := r.reconcileDelete(ctx, last)
+
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(apierrors.IsNotFound(c.Get(ctx, key, &c5c3v1alpha1.ControlPlane{}))).To(BeTrue())
+			g.Expect(holdsTopologyTrust(t, c, cp)).To(BeFalse())
+			g.Expect(drainEvents(r.Recorder.(*record.FakeRecorder))).NotTo(
+				ContainElement(ContainSubstring("MessagingTeardownStalled")))
+		})
+	}
+}
+
+// TestReconcileDelete_BoundsTheWaitForTheBrokerUser pins the clock of the bound: it runs
+// from the deletion of the User, so a ControlPlane whose own deletion took longer still
+// gives the topology operator its three minutes.
+func TestReconcileDelete_BoundsTheWaitForTheBrokerUser(t *testing.T) {
+	ctx := context.Background()
+	s := namespaceTeardownScheme(t)
+	run := func(t *testing.T, planeAge, userAge time.Duration) (ctrl.Result, client.Client, *c5c3v1alpha1.ControlPlane, []string) {
+		t.Helper()
+		g := NewGomegaWithT(t)
+		cp := deletingManagedMessagingControlPlane(planeAge)
+		c := fake.NewClientBuilder().WithScheme(s).
+			WithObjects(append(adoptedBusObjects(cp, &userAge), cp)...).Build()
+		rec := record.NewFakeRecorder(10)
+		r := &ControlPlaneReconciler{Client: c, Scheme: s, Recorder: rec}
+		g.Expect(c.Get(ctx, client.ObjectKeyFromObject(cp), cp)).To(Succeed())
+
+		res, err := r.reconcileDelete(ctx, cp)
+
+		g.Expect(err).NotTo(HaveOccurred())
+		return res, c, cp, drainEvents(rec)
+	}
+
+	t.Run("a User in deletion for longer releases the ControlPlane", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		res, c, cp, events := run(t, messagingTeardownDeadline+time.Minute, messagingTeardownDeadline+time.Minute)
+
+		g.Expect(res).To(Equal(ctrl.Result{}))
+		g.Expect(apierrors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(cp), &c5c3v1alpha1.ControlPlane{}))).To(BeTrue())
+		g.Expect(holdsTopologyTrust(t, c, cp)).To(BeFalse())
+		g.Expect(events).To(ContainElement(And(
+			HavePrefix("Warning MessagingTeardownStalled "),
+			ContainSubstring(`User "cp-nova-remote-compute"`),
+			ContainSubstring(`RabbitmqCluster "cp-rabbitmq"`),
+			ContainSubstring("rabbitmqctl delete_user cp-nova-remote-compute"),
+			Not(ContainSubstring("kept-password")),
+		)))
+	})
+
+	t.Run("a younger one holds an older ControlPlane", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		res, c, cp, events := run(t, messagingTeardownDeadline+time.Minute, messagingTeardownDeadline-time.Minute)
+
+		g.Expect(res).To(Equal(ctrl.Result{RequeueAfter: namespaceRequeueAfter}))
+		g.Expect(c.Get(ctx, client.ObjectKeyFromObject(cp), &c5c3v1alpha1.ControlPlane{})).To(Succeed())
+		g.Expect(holdsTopologyTrust(t, c, cp)).To(BeTrue())
+		g.Expect(events).NotTo(ContainElement(ContainSubstring("MessagingTeardownStalled")))
+	})
+}
+
+// TestReleaseNovaRemoteBrokerUser covers the cases without a wait, in which nothing on a
+// broker that stays is left to delete, and the failures that hold the finalizer.
+func TestReleaseNovaRemoteBrokerUser(t *testing.T) {
+	ctx := context.Background()
+	s := namespaceTeardownScheme(t)
+
+	t.Run("releases without a wait", func(t *testing.T) {
+		noUserKind := failingTopologyReads("User", &meta.NoKindMatchError{GroupKind: messaging.UserGVK.GroupKind()})
+		for _, tc := range []struct {
+			name  string
+			funcs interceptor.Funcs
+			// change edits the ControlPlane and returns the objects that exist of objs, which are
+			// those of adoptedBusObjects.
+			change func(cp *c5c3v1alpha1.ControlPlane, objs []client.Object) []client.Object
+		}{
+			{
+				name: "a brownfield bus",
+				change: func(cp *c5c3v1alpha1.ControlPlane, objs []client.Object) []client.Object {
+					cp.Spec.Infrastructure.Messaging = &commonv1.MessagingSpec{SecretRef: &commonv1.SecretRefSpec{Name: "bus"}}
+					return objs
+				},
+			},
+			{
+				name:   "a missing RabbitmqCluster",
+				change: func(_ *c5c3v1alpha1.ControlPlane, objs []client.Object) []client.Object { return objs[1:] },
+			},
+			{
+				name: "a bus the ControlPlane owns",
+				change: func(cp *c5c3v1alpha1.ControlPlane, objs []client.Object) []client.Object {
+					objs[0].SetOwnerReferences(ownedByCP(cp))
+					return objs
+				},
+			},
+			{
+				name: "a missing User kind", funcs: noUserKind,
+				change: func(_ *c5c3v1alpha1.ControlPlane, objs []client.Object) []client.Object { return objs[:1] },
+			},
+			{
+				name:   "an absent User",
+				change: func(_ *c5c3v1alpha1.ControlPlane, objs []client.Object) []client.Object { return objs[:1] },
+			},
+			{
+				name: "a User with another controller",
+				change: func(_ *c5c3v1alpha1.ControlPlane, objs []client.Object) []client.Object {
+					objs[1].SetOwnerReferences(foreignController())
+					return objs
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				g := NewGomegaWithT(t)
+				cp := deletingManagedMessagingControlPlane(0)
+				objs := tc.change(cp, adoptedBusObjects(cp, nil))
+				c := fake.NewClientBuilder().WithScheme(s).WithObjects(append(objs, cp)...).
+					WithInterceptorFuncs(tc.funcs).Build()
+				r := &ControlPlaneReconciler{Client: c, Scheme: s, Recorder: record.NewFakeRecorder(10)}
+
+				done, err := r.releaseNovaRemoteBrokerUser(ctx, cp)
+
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(done).To(BeTrue())
+				g.Expect(conditions.GetCondition(cp.Status.Conditions, conditionTypeInfrastructureReady)).To(BeNil())
+				g.Expect(drainEvents(r.Recorder.(*record.FakeRecorder))).To(BeEmpty())
+			})
+		}
+	})
+
+	t.Run("holds the finalizer on a failure", func(t *testing.T) {
+		boom := apierrors.NewInternalError(errors.New("etcd is down"))
+		for prefix, funcs := range map[string]interceptor.Funcs{
+			"reading RabbitmqCluster default/cp-rabbitmq before release: ": failingTopologyReads("RabbitmqCluster", boom),
+			"reading User default/cp-nova-remote-compute before release: ": failingTopologyReads("User", boom),
+			"deleting the broker user of the compute clusters: ":           failingUserDelete(boom),
+		} {
+			t.Run(prefix, func(t *testing.T) {
+				g := NewGomegaWithT(t)
+				cp := deletingManagedMessagingControlPlane(0)
+				c := fake.NewClientBuilder().WithScheme(s).WithObjects(append(adoptedBusObjects(cp, nil), cp)...).
+					WithInterceptorFuncs(funcs).Build()
+				r := &ControlPlaneReconciler{Client: c, Scheme: s, Recorder: record.NewFakeRecorder(10)}
+				g.Expect(c.Get(ctx, client.ObjectKeyFromObject(cp), cp)).To(Succeed())
+
+				_, err := r.reconcileDelete(ctx, cp)
+
+				g.Expect(err).To(MatchError(boom))
+				g.Expect(err).To(MatchError(HavePrefix(prefix)))
+				held := &c5c3v1alpha1.ControlPlane{}
+				g.Expect(c.Get(ctx, client.ObjectKeyFromObject(cp), held)).To(Succeed())
+				g.Expect(held.Finalizers).To(ContainElement(controlPlaneORCFinalizer))
+				g.Expect(holdsTopologyTrust(t, c, cp)).To(BeTrue())
+			})
+		}
+	})
 }
 
 // ownedKeystoneFor returns the Keystone child a ControlPlane projects into its own
