@@ -342,7 +342,7 @@ func (r *RabbitMQVhostReconciler) mintVhostGeneration(
 				secret.Labels = map[string]string{}
 			}
 			secret.Labels[messaging.TopologyOperatorLabel] = "true"
-			return generatedVhostPasswordMutator(secret)
+			return generatedBrokerPasswordMutator(secret)
 		}); err != nil {
 		err = fmt.Errorf("ensuring the password Secret of generation %d: %w", gen, err)
 		fail(reasonRabbitMQVhostError, err.Error())
@@ -441,10 +441,12 @@ func (r *RabbitMQVhostReconciler) sweepVhostGrace(
 	return nil
 }
 
-// generatedVhostPasswordMutator fills the password key of a generation's
-// password Secret, once. A value already present is preserved: the broker
+// generatedBrokerPasswordMutator fills the password key of a Secret the Messaging
+// Topology Operator imports a broker user from, once. That is the password Secret
+// of a RabbitMQVhost generation, and the one of the compute clusters' broker user
+// (ensureNovaRemoteBrokerUser). A value already present is preserved: the broker
 // holds the user with it.
-func generatedVhostPasswordMutator(secret *corev1.Secret) error {
+func generatedBrokerPasswordMutator(secret *corev1.Secret) error {
 	if len(secret.Data[rabbitMQVhostPasswordKey]) > 0 {
 		return nil
 	}

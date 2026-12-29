@@ -790,9 +790,9 @@ func TestGeneratedVhostPasswordMutator(t *testing.T) {
 	g := NewGomegaWithT(t)
 
 	secret := &corev1.Secret{Data: map[string][]byte{}}
-	g.Expect(generatedVhostPasswordMutator(secret)).To(Succeed())
+	g.Expect(generatedBrokerPasswordMutator(secret)).To(Succeed())
 	first := string(secret.Data[rabbitMQVhostPasswordKey])
 	g.Expect(first).To(HaveLen(43))
-	g.Expect(generatedVhostPasswordMutator(secret)).To(Succeed())
+	g.Expect(generatedBrokerPasswordMutator(secret)).To(Succeed())
 	g.Expect(string(secret.Data[rabbitMQVhostPasswordKey])).To(Equal(first), "a password present is preserved")
 }
