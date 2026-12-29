@@ -610,8 +610,8 @@ var controlPlaneRemoteChildKinds = []schema.GroupVersionKind{
 // which reads the CA certificates it trusts at its start alone.
 // reconcileMessagingTLS lists the pods of the message bus while a change rolls out. For
 // TLS between the nodes it labels them with skipPreStopChecks and deletes all of them in
-// one pass, because a node with it and one without it cannot form a cluster. The grant
-// is cluster-wide because the bus stands in the namespace of its ControlPlane.
+// one later pass, because a node with it and one without it cannot form a cluster. The
+// grant is cluster-wide because the bus stands in the namespace of its ControlPlane.
 // +kubebuilder:rbac:groups=core,resources=pods,verbs=list;patch;delete
 // Read-only on the StatefulSet of the message bus, whose template says when a deleted
 // pod comes back with the change. The read goes through the uncached reader.

@@ -5126,6 +5126,14 @@ step removes the update strategy. It reads the template from the StatefulSet
 `{bus}-server`, because the RabbitMQ Cluster Operator reports a change as observed only
 after the pods run it.
 
+The hook reads the label from a file in the pod. The kubelet updates that file a moment
+after the label changes, but not in a pod that is terminating. A pod deleted too early
+would wait for the other nodes until its grace period of seven days is over. The step
+therefore deletes the pods ten seconds (`skipPreStopChecksDwell`) after it labelled the
+last one. Each pod records the time of its label in the annotation
+`c5c3.io/prestop-checks-skipped-at`. When the bus goes back to its former state within
+that time, the pods stay, and the step takes the label and the annotation off again.
+
 **The end of a rollout.** A rollout phase lasts at least two minutes
 (`messagingRolloutDwell`), so that a node which joins and falls over again shows.
 After that, every pod has to be ready and has to carry the change in its spec. A
