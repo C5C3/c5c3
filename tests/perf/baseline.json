@@ -13,18 +13,18 @@
     "reconcile.3.sub_p95_s": 0.0585,
     "reconcile.3.sub_p99_s": 0.0917,
     "token.issue.failed": 0,
-    "token.issue.p50_ms": 464,
-    "token.issue.p99_ms": 562,
-    "token.issue.samples": 404,
+    "token.issue.p50_ms": 469,
+    "token.issue.p99_ms": 567,
+    "token.issue.samples": 399,
     "token.validate.failed": 0,
-    "token.validate.p50_ms": 27,
-    "token.validate.p99_ms": 51,
-    "token.validate.samples": 404
+    "token.validate.p50_ms": 42,
+    "token.validate.p99_ms": 65,
+    "token.validate.samples": 399
   },
   "recorded": {
-    "commit": "0f10fe7cb81aae90d6c429aff0af7603f1b67f52",
-    "date": "2026-10-31",
+    "commit": "d96465904fabcade55d68a695299af0c8fc8f9ee",
+    "date": "2026-12-29",
     "release": "2026.1",
-    "run": "https://github.com/C5C3/cobaltcore/actions/runs/41218452619"
+    "run": "https://github.com/C5C3/cobaltcore/actions/runs/52483539222"
   }
 }
