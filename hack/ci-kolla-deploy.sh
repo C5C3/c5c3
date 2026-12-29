@@ -83,6 +83,9 @@
 #                                   brownfield-kolla (default: cobaltcore)
 #   KOLLA_HOST_ROOT               — prefix of the host files read (default:
 #                                   empty), for the tests
+#   GITHUB_TOKEN                  — authenticates the collection clones from
+#                                   github.com; CI passes the workflow token.
+#                                   Without it the clones are anonymous
 #
 # Usage:
 #   hack/ci-kolla-deploy.sh
@@ -100,8 +103,8 @@ source "${SCRIPT_DIR}/ci-kolla-common.sh"
 
 # Renovate follows KOLLA_ANSIBLE_REF as a digest of stable/2026.1 and
 # BASE_IMAGE as a digest of its tag, in the group brownfield-kolla, which never
-# automerges. APT_SNAPSHOT, hack/ci-kolla-constraints.txt and the Galaxy
-# collections of hack/ci-kolla-collections.yml move by hand
+# automerges. APT_SNAPSHOT, hack/ci-kolla-constraints.txt and the collections
+# of hack/ci-kolla-collections.yml but openstack.kolla move by hand
 # (docs/reference/testing/brownfield-kolla-e2e-tests.md, Pinned inputs).
 # KOLLA_ANSIBLE_REF is a commit of stable/2026.1 of
 # https://opendev.org/openstack/kolla-ansible.
@@ -127,6 +130,10 @@ PIN_DIR=/opt/brownfield-kolla
 # The wait for the Docker daemon and the SSH server of a target.
 POLL_SECONDS=2
 TARGET_TRIES=60
+
+# The tries of the collection install, and the pause that grows with each.
+COLLECTION_TRIES=3
+COLLECTION_PAUSE=5
 
 KOLLA_OUT="${KOLLA_OUT:-${KOLLA_OUT_DEFAULT}}"
 
@@ -428,6 +435,38 @@ write_inventory() {
 }
 
 # ---------------------------------------------------------------------------
+# install_collections — Install the pinned Ansible collections on the first
+# target. ansible-galaxy clones every repository before it installs the first
+# collection, eight of them from github.com, which does not reliably serve an
+# anonymous clone to the target's git (hack/ci-deploy-korc.sh has the
+# details). With GITHUB_TOKEN set, the clones carry it as that script sends it.
+# docker exec reads the header from this environment, so the token is in no
+# argument and no file; at GIT_CONFIG_COUNT=0 git ignores the other two. An
+# install that fails is tried again.
+# ---------------------------------------------------------------------------
+install_collections() {
+  local count=0 header="" attempt pause
+  if [[ -n "${GITHUB_TOKEN:-}" ]]; then
+    count=1
+    header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GITHUB_TOKEN}" | base64 | tr -d '\n')"
+  fi
+  for ((attempt = 1; attempt <= COLLECTION_TRIES; attempt++)); do
+    if GIT_CONFIG_COUNT="${count}" GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+      GIT_CONFIG_VALUE_0="${header}" \
+      docker exec -e GIT_CONFIG_COUNT -e GIT_CONFIG_KEY_0 -e GIT_CONFIG_VALUE_0 "${KOLLA_TARGET}" \
+      "${VENV}/bin/ansible-galaxy" collection install --requirements-file "${PIN_DIR}/collections.yml"; then
+      return 0
+    fi
+    if ((attempt < COLLECTION_TRIES)); then
+      pause=$((attempt * COLLECTION_PAUSE))
+      echo "::warning::hack/ci-kolla-deploy.sh: the collections did not install (attempt ${attempt}/${COLLECTION_TRIES}); retrying in ${pause}s" >&2
+      sleep "${pause}"
+    fi
+  done
+  fail "the collections did not install in ${COLLECTION_TRIES} attempts"
+}
+
+# ---------------------------------------------------------------------------
 # install_kolla_ansible — Install Kolla-Ansible and its collections on the
 # first target from the pin files, write globals.yml and passwords.yml, and
 # target.env. With several controllers, prepare the others for its modules and
@@ -439,7 +478,7 @@ install_kolla_ansible() {
   docker cp "${COLLECTIONS_FILE}" "${KOLLA_TARGET}:${PIN_DIR}/collections.yml"
   target_exec "${VENV}/bin/pip" install --quiet --constraint "${PIN_DIR}/constraints.txt" \
     "kolla-ansible @ git+${KOLLA_ANSIBLE_URL}@${KOLLA_ANSIBLE_REF}" docker
-  venv_run ansible-galaxy collection install --requirements-file "${PIN_DIR}/collections.yml"
+  install_collections
   render_globals >"${KOLLA_WORK}/globals.yml"
   docker cp "${KOLLA_WORK}/globals.yml" "${KOLLA_TARGET}:${CONFIG_DIR}/globals.yml"
   target_exec cp "${VENV}/share/kolla-ansible/etc_examples/kolla/passwords.yml" "${CONFIG_DIR}/passwords.yml"

@@ -13,6 +13,9 @@
 #     its volume;
 #   - Kolla-Ansible and its collections come from the pin files, which pin
 #     every input to one version, and install-deps never runs;
+#   - every collection is a commit of its Git repository, none comes from
+#     Galaxy, the clones carry GITHUB_TOKEN through the environment alone, and
+#     an install that fails is tried again;
 #   - globals.yml turns the NTP precheck off, and prechecks
 #     --use-test-images, pull, deploy and post-deploy run in that order,
 #     never bootstrap-servers or destroy;
@@ -51,6 +54,8 @@ BASE_IMAGE="ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8
 APT_SNAPSHOT="20261217T000000Z"
 # The sh -c that venv_run starts in the target, as the call log shows it.
 VENV_RUN='sh -c venv="$1"; cmd="$2"; shift 2; export PATH="${venv}/bin:${PATH}"; exec "${venv}/bin/${cmd}" "$@" venv-run /opt/kolla-venv'
+# The install of the collections, as the call log shows it.
+GALAXY_INSTALL="exec -e GIT_CONFIG_COUNT -e GIT_CONFIG_KEY_0 -e GIT_CONFIG_VALUE_0 brownfield-kolla-host /opt/kolla-venv/bin/ansible-galaxy collection install --requirements-file /opt/brownfield-kolla/collections.yml"
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -97,7 +102,7 @@ setup() {
   export KOLLA_WORK="$BATS_TEST_TMPDIR/work"
   export KOLLA_OUT="$BATS_TEST_TMPDIR/out"
   export KIND_CLUSTER=cobaltcore
-  unset KOLLA_CONTROLLERS
+  unset KOLLA_CONTROLLERS GITHUB_TOKEN GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
   local cmd
   for cmd in kubectl curl sudo ip sysctl apt-get python3 systemctl modprobe kolla-ansible pip; do
     stub_on "$cmd" '*' --rc 97 --err "tripwire: $cmd"
@@ -226,11 +231,11 @@ post-deploy" "$(cut -f1 "$KOLLA_OUT/timings.tsv")"
   assert_contains "pip installs Kolla-Ansible at the pinned commit under the constraints" "$calls" \
     "exec brownfield-kolla-host /opt/kolla-venv/bin/pip install --quiet --constraint /opt/brownfield-kolla/constraints.txt kolla-ansible @ git+https://opendev.org/openstack/kolla-ansible@e772aec2283014909087930bf49effa08c4a762f docker"
   assert_contains "ansible-galaxy installs the pinned collections" "$calls" \
-    "exec brownfield-kolla-host $VENV_RUN ansible-galaxy collection install --requirements-file /opt/brownfield-kolla/collections.yml"
+    "$GALAXY_INSTALL"
   assert_before "the constraints are in place before pip runs" \
     "$(call_line '^docker cp .*/ci-kolla-constraints.txt ')" "$(call_line '^docker exec brownfield-kolla-host /opt/kolla-venv/bin/pip install ')"
   assert_before "the collections are in place before ansible-galaxy runs" \
-    "$(call_line '^docker cp .*/ci-kolla-collections.yml ')" "$(call_line ' ansible-galaxy collection install ')"
+    "$(call_line '^docker cp .*/ci-kolla-collections.yml ')" "$(call_line '/ansible-galaxy collection install ')"
   assert_not_contains "install-deps never runs" "$calls" "install-deps"
 }
 
@@ -239,13 +244,77 @@ post-deploy" "$(cut -f1 "$KOLLA_OUT/timings.tsv")"
   loose="$(grep -vE '^(#|$)' "$CONSTRAINTS" | grep -vE '^[A-Za-z0-9_.-]+==[0-9][A-Za-z0-9.]*$' || true)"
   assert_eq "every constraint is name==version" "" "$loose"
   assert_contains "ansible-core is among them" "$(cat "$CONSTRAINTS")" "ansible-core=="
-  loose="$(awk '$1 == "version:" { print $2 }' "$COLLECTIONS" | grep -vE '^([0-9]+\.[0-9]+\.[0-9]+|[0-9a-f]{40})$' || true)"
-  assert_eq "every collection has one version or one commit" "" "$loose"
-  assert_eq "each of the nine collections has a version" "9" "$(grep -c '^    version: ' "$COLLECTIONS")"
-  assert_contains "openstack.kolla is a commit of its git repository" "$(cat "$COLLECTIONS")" \
+}
+
+@test "every collection is a commit of its Git repository, and none comes from Galaxy" {
+  # Galaxy answered 503 for three nights in a row and took the leg down with it
+  # (#2123).
+  local loose
+  assert_eq "the file lists nine collections" "9" "$(grep -c '^  - name: ' "$COLLECTIONS")"
+  assert_eq "each entry is a name, a type and a version" "name:,type:,version:" \
+    "$(sed -n 's/^  \(- \|  \)\([a-z]*:\).*/\2/p' "$COLLECTIONS" | paste -d, - - - | sort -u)"
+  loose="$(awk '$2 == "name:" { print $3 }' "$COLLECTIONS" | grep -vE '^https://(github\.com|opendev\.org)/[^/]+/[^/]+$' || true)"
+  assert_eq "every name is a repository on github.com or opendev.org" "" "$loose"
+  assert_eq "every type is git" "9" "$(grep -cx '    type: git' "$COLLECTIONS")"
+  loose="$(awk '$1 == "version:" { print $2 }' "$COLLECTIONS" | grep -vE '^[0-9a-f]{40}$' || true)"
+  assert_eq "every version is a commit" "" "$loose"
+  assert_contains "openstack.kolla is among them" "$(cat "$COLLECTIONS")" \
     "  - name: https://opendev.org/openstack/ansible-collection-kolla
-    type: git
-    version: "
+"
+  loose="$(grep '^    version: ' "$COLLECTIONS" | sed 1d | grep -vE ' # [a-z]+\.[a-z0-9_]+ v?[0-9]+\.[0-9]+\.[0-9]+$' || true)"
+  assert_eq "every other commit names its collection and release tag" "" "$loose"
+}
+
+# record_git_config — Have the fake install of the collections write the Git
+# configuration it finds in its environment to $BATS_TEST_TMPDIR/git-config.
+record_git_config() {
+  stub_on docker '*/ansible-galaxy collection install *' \
+    --exec "printf '%s|%s|%s\n' \"\$GIT_CONFIG_COUNT\" \"\$GIT_CONFIG_KEY_0\" \"\$GIT_CONFIG_VALUE_0\" >'$BATS_TEST_TMPDIR/git-config'"
+}
+
+@test "GITHUB_TOKEN reaches the collection clones as the github.com-scoped header, in no argument" {
+  local token="ghs_testtoken1234567890" basic
+  basic="$(printf 'x-access-token:%s' "$token" | base64 | tr -d '\n')"
+  record_git_config
+  GITHUB_TOKEN="$token" run_deploy
+  assert_eq "exits 0" "0" "$status"
+  assert_eq "the install finds the header in its environment" \
+    "1|http.https://github.com/.extraheader|AUTHORIZATION: basic $basic" "$(cat "$BATS_TEST_TMPDIR/git-config")"
+  assert_contains "docker exec takes it from there" "$(stub_calls docker)" "$GALAXY_INSTALL"
+  assert_eq "no faked call carries the token or the header" "" \
+    "$(grep -rlF -e "$token" -e "$basic" "$STUB_DIR/calls" "$STUB_DIR/calls.log" || true)"
+  assert_not_contains "the log carries no token" "$output" "$token"
+  assert_not_contains "and no header" "$output" "$basic"
+}
+
+@test "without GITHUB_TOKEN the collection clones stay anonymous" {
+  record_git_config
+  run_deploy
+  assert_eq "exits 0" "0" "$status"
+  assert_eq "git reads no entry" "0|http.https://github.com/.extraheader|" "$(cat "$BATS_TEST_TMPDIR/git-config")"
+}
+
+@test "an install of the collections that fails is tried again" {
+  stub_on docker '*/ansible-galaxy collection install *' --rc 1 --times 2 --err 'ERROR! Failed to clone a Git repository'
+  run_deploy
+  assert_eq "exits 0" "0" "$status"
+  assert_eq "three installs" "3" "$(stub_calls_matching '/ansible-galaxy collection install ' | grep -c .)"
+  assert_eq "with a growing pause between them" "sleep 5
+sleep 10" "$(stub_calls_matching '^sleep ')"
+  assert_contains "the first failure is a warning" "$output" \
+    "::warning::hack/ci-kolla-deploy.sh: the collections did not install (attempt 1/3); retrying in 5s"
+  assert_contains "and so is the second" "$output" "(attempt 2/3); retrying in 10s"
+}
+
+@test "collections that never install fail install-kolla-ansible after three attempts" {
+  stub_on docker '*/ansible-galaxy collection install *' --rc 1 --err 'ERROR! Failed to clone a Git repository'
+  run_deploy
+  assert_eq "exits 1" "1" "$status"
+  assert_eq "three installs" "3" "$(stub_calls_matching '/ansible-galaxy collection install ' | grep -c .)"
+  assert_contains "an annotation says so" "$output" \
+    "::error::hack/ci-kolla-deploy.sh: the collections did not install in 3 attempts"
+  assert_eq "the phase failed" "install-kolla-ansible${TAB}failed" "$(tail -n 1 "$KOLLA_OUT/timings.tsv")"
+  assert_eq "nothing after the install runs" "" "$(stub_calls_matching 'kolla-genpwd')"
 }
 
 @test "kolla-ansible finds ansible-playbook in the venv" {
@@ -255,16 +324,14 @@ post-deploy" "$(cut -f1 "$KOLLA_OUT/timings.tsv")"
   mkdir -p "$venv/bin"
   printf '#!/bin/sh\nprintf "%%s %%s\\n" "$1" "$(command -v ansible-playbook)" >>"%s"\n' \
     "$BATS_TEST_TMPDIR/tools" >"$venv/bin/kolla-ansible"
-  printf '#!/bin/sh\nprintf "ansible-galaxy %%s\\n" "$0" >>"%s"\n' "$BATS_TEST_TMPDIR/tools" >"$venv/bin/ansible-galaxy"
   printf '#!/bin/sh\nexit 0\n' >"$venv/bin/ansible-playbook"
-  for tool in kolla-ansible ansible-galaxy ansible-playbook; do chmod +x "$venv/bin/$tool"; done
+  for tool in kolla-ansible ansible-playbook; do chmod +x "$venv/bin/$tool"; done
   # The fake target runs the sh -c of the script here, against this venv.
   stub_on docker 'exec brownfield-kolla-host sh -c *' --exec "run=\"\$5\"; shift 7; sh -c \"\$run\" venv-run '$venv' \"\$@\""
   run_deploy
   assert_eq "exits 0" "0" "$status"
-  assert_eq "ansible-galaxy runs from the venv, and each subcommand finds ansible-playbook there" \
-    "ansible-galaxy $venv/bin/ansible-galaxy
-prechecks $venv/bin/ansible-playbook
+  assert_eq "each subcommand finds ansible-playbook there" \
+    "prechecks $venv/bin/ansible-playbook
 pull $venv/bin/ansible-playbook
 deploy $venv/bin/ansible-playbook
 post-deploy $venv/bin/ansible-playbook" "$(cat "$BATS_TEST_TMPDIR/tools")"

@@ -162,8 +162,9 @@ The workflows follow four further conventions:
   The component publisher passes `GH_TOKEN` to the GitHub CLI credential helper
   when it pushes a component tag. The
   scripts that clone another repository, `hack/ci-deploy-korc.sh`,
-  `hack/nix-lock.sh` and `make install-bats`, never used the checkout token:
-  `hack/ci-deploy-korc.sh` takes its token from `GITHUB_TOKEN` in the step's `env:`.
+  `hack/ci-kolla-deploy.sh`, `hack/nix-lock.sh` and `make install-bats`, never
+  used the checkout token: the first two take their token from `GITHUB_TOKEN` in
+  the step's `env:`.
 - No `run:` script of a workflow or a composite action holds `${{`. GitHub pastes an
   expansion into the script before the shell parses it, so a value with shell syntax
   in it runs as code. A step passes the value through its `env:` and the script

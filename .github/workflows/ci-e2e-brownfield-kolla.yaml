@@ -141,6 +141,9 @@ jobs:
       - name: Deploy the ControlPlane operators
         uses: ./.github/actions/tests/deploy-keystone-controlplane-operators
       - name: Deploy Kolla-Ansible
+        env:
+          # Authenticates the collection clones from github.com; see the script.
+          GITHUB_TOKEN: ${{ github.token }}
         run: hack/ci-kolla-deploy.sh
       - name: Probe reachability
         run: hack/ci-kolla-probe.sh reach

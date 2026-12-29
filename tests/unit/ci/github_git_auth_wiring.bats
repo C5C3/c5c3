@@ -6,13 +6,15 @@
 # Verify every CI step that reaches github.com with the runner's git hands the
 # workflow token to the script it runs.
 #
-# hack/ci-deploy-korc.sh only authenticates when GITHUB_TOKEN is set. A step
-# that forgets the env clones anonymously,
-# which the self-hosted runners' git (Ubuntu 24.04's 2.43) cannot rely on
+# hack/ci-deploy-korc.sh, which clones K-ORC, and hack/ci-kolla-deploy.sh, whose
+# target container clones the Ansible collections, only authenticate when
+# GITHUB_TOKEN is set. A step that forgets the env clones anonymously,
+# which the git of the runners and of that container (Ubuntu 24.04's 2.43)
+# cannot rely on
 # since 2026-09-02: GitHub answers the anonymous upload-pack request with a
 # 401 challenge and the clone dies on "could not read Username for
 # 'https://github.com'". The list of steps is derived from ci.yaml itself, so
-# a new caller of the script is caught the moment it lands without the env.
+# a new caller of a script is caught the moment it lands without the env.
 #
 # Usage: bin/bats tests/unit/ci/github_git_auth_wiring.bats
 
@@ -24,7 +26,7 @@ CI_YAML="$PROJECT_ROOT/.github/workflows/ci.yaml"
 source "$PROJECT_ROOT/tests/lib/ci_yaml.sh"
 
 TOKEN_ENV='GITHUB_TOKEN: ${{ github.token }}'
-CLONING_SCRIPTS="hack/ci-deploy-korc.sh"
+CLONING_SCRIPTS="hack/ci-deploy-korc.sh hack/ci-kolla-deploy.sh"
 
 # steps_running <script>
 #
@@ -65,9 +67,11 @@ steps_running() {
 @test "the derivation sees the callers that exist today" {
   # A regression in steps_running() that finds nothing would pass the loop
   # above vacuously, so pin the callers known at the time of writing.
-  local korc_steps
+  local korc_steps kolla_steps
   korc_steps="$(steps_running hack/ci-deploy-korc.sh)"
   assert_contains "e2e-operator installs K-ORC for the c5c3 leg" "$korc_steps" \
     "e2e-operator	Install CRDs watched by the c5c3-operator"
   assert_contains "e2e-controlplane deploys K-ORC" "$korc_steps" "e2e-controlplane	Deploy K-ORC"
+  kolla_steps="$(steps_running hack/ci-kolla-deploy.sh)"
+  assert_eq "e2e-brownfield-kolla deploys Kolla-Ansible" "e2e-brownfield-kolla	Deploy Kolla-Ansible" "$kolla_steps"
 }

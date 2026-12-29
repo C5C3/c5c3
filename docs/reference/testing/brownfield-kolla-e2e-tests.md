@@ -70,7 +70,7 @@ Every input of a deployment is pinned but Kolla's images:
 | Base image of `brownfield-kolla-host` | `BASE_IMAGE` of `hack/ci-kolla-deploy.sh`, `ubuntu:24.04` at a digest | Renovate, a digest of the tag `24.04` alone |
 | Ubuntu packages of `brownfield-kolla-host`, Docker among them, and `openssh-server` with three controllers | `APT_SNAPSHOT` of `hack/ci-kolla-deploy.sh`, a snapshot of the archive on `snapshot.ubuntu.com`, passed to `apt-get --snapshot`. It must not be older than the base image's packages, whose exact dependencies an older snapshot cannot satisfy. The base image has no CA bundle, so a throwaway build stage takes one from the current archive to reach the snapshot over HTTPS, and the snapshot's `ca-certificates` replaces it | hand, with a new base image |
 | Python packages of the venv | `hack/ci-kolla-constraints.txt`, one `name==version` per package, passed to `pip install --constraint` | hand, with a new Kolla-Ansible commit |
-| Ansible collections | `hack/ci-kolla-collections.yml`, one version per collection and a commit for `openstack.kolla`, installed with `ansible-galaxy collection install` in place of `kolla-ansible install-deps`, whose version ranges float | Renovate for the commit of `openstack.kolla`, a digest of `stable/2026.1`; hand for the others, with a new Kolla-Ansible commit |
+| Ansible collections | `hack/ci-kolla-collections.yml`, one commit per collection in its Git repository, installed with `ansible-galaxy collection install` in place of `kolla-ansible install-deps`, whose version ranges float. No collection comes from `galaxy.ansible.com`. The clones from `github.com` carry the workflow token, and a failed install is tried up to three times | Renovate for the commit of `openstack.kolla`, a digest of `stable/2026.1`; hand for the others, with a new Kolla-Ansible commit |
 | Kolla's images | none: `quay.io/openstack.kolla` rebuilds its `2026.1` tags daily and serves no manifest a tag moved away from, and Kolla-Ansible cannot pull by digest. `images.tsv` records the digest of each image a run pulled | nobody |
 
 ### Moving the pins
@@ -80,7 +80,7 @@ the commit of `openstack.kolla` and `BASE_IMAGE`. A package rule groups their
 digest updates as `brownfield-kolla`, scheduled before 6am on Monday and never
 automerged. A second rule turns off every other update of `ubuntu` in
 `hack/ci-kolla-deploy.sh`, since Kolla's 2026.1 images are built on Ubuntu
-24.04. No rule follows `APT_SNAPSHOT`, the constraints or the Galaxy
+24.04. No rule follows `APT_SNAPSHOT`, the constraints or the other
 collections: they are the resolved set of one Kolla-Ansible commit and one base
 image.
 
@@ -93,9 +93,14 @@ also carries the pins that move by hand:
   constraints into a venv in the target's image, with the system site packages,
   and write the `name==version` of every package pip installed into
   `hack/ci-kolla-constraints.txt`. Run `kolla-ansible install-deps` once in that
-  venv and pin each collection of `hack/ci-kolla-collections.yml` at the version
-  `ansible-galaxy collection list` shows, keeping
+  venv, which needs `galaxy.ansible.com`, and read the version of each collection
+  from `ansible-galaxy collection list`. Pin the collection in
+  `hack/ci-kolla-collections.yml` at the commit of that version's release tag and
+  name the tag in the comment behind it. Keep
   `community.library_inventory_filtering_v1`, which `community.docker` pulls in.
+  `git ls-remote <repository> refs/tags/<tag> 'refs/tags/<tag>^{}'` prints the
+  commit, on the line that ends in `^{}` if there is one. The tags of
+  `ansible.netcommon` and `ansible.utils` start with a `v`.
 - A new `BASE_IMAGE`: move `APT_SNAPSHOT` to a snapshot that is not older than
   the packages of the new image, such as the day of the pull request. An older
   snapshot fails the target's image build with `held broken packages`.
@@ -473,6 +478,7 @@ the pins above, and runs `kolla-ansible prechecks --use-test-images`, `pull`, `d
 | `KOLLA_OUT` | `_output/brownfield-kolla` | Measurement directory |
 | `KOLLA_WORK` | `${RUNNER_TEMP:-/tmp}/brownfield-kolla` | Working directory (mode 700), never uploaded. Holds `target.env` (mode 600) with the VIP, the admin password and the number of controllers for the other scripts and the suite |
 | `KIND_CLUSTER` | `cobaltcore` | kind cluster whose node joins `brownfield-kolla` |
+| `GITHUB_TOKEN` | empty | Authenticates the clones of the collections from `github.com`. Empty leaves them anonymous, which GitHub does not reliably serve to the git of the target |
 
 Exit 0 means deployed. A failed phase records `failed` in `timings.tsv`, and the
 script exits 1. The admin password is masked in the log, never on a command line
