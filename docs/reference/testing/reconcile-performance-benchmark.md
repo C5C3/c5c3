@@ -216,16 +216,25 @@ compare: 1 regression(s) above 20 %
 ## The baseline file
 
 `tests/perf/baseline.json` is the output of `write-baseline`: the merged
-`metrics` of the token and the reconcile measurement of one `Performance` run,
-and a `recorded` block that names where they come from.
+`metrics` of a token and a reconcile measurement of the `Performance` workflow,
+and a `recorded` block that names the run of the measurement replaced last.
 
 | Field | Content |
 | --- | --- |
 | `recorded.release` | The OpenStack release the run measured |
-| `recorded.commit` | The commit the run checked out |
-| `recorded.run` | The URL of the workflow run whose artifact the file was written from |
+| `recorded.commit` | The commit that run checked out |
+| `recorded.run` | The URL of the workflow run whose artifact the replaced keys were written from |
 | `recorded.date` | The UTC date the file was written |
 | `metrics` | The eight `token.*` and the twelve `reconcile.{1,3}.*` keys |
+
+The two measurements come from different runs. Token validation has been slower
+since December 2026: a uWSGI process of Keystone runs four threads (#1960), and
+Keystone patch `0009` empties the request-local cache when a request starts, so a
+validation reads 29 entries from Memcached instead of 17. The `token.*` keys are
+therefore those of run 52483539222 of 2026-12-29. The reconcile path did not get
+slower, and the `reconcile.*` keys are still those of run 41218452619 of
+2026-10-31. All 23 nights from 2026-12-07 to 2026-12-29 pass against the two
+together.
 
 The tolerance is 20 %, the figure #625 Phase 8 named. A measured file whose
 `meta.release` differs from `recorded.release` makes `compare` exit 2 and name
@@ -236,11 +245,14 @@ metrics, so `make test-shell` reports what would otherwise turn the night red.
 
 Runs of one commit differ. The end-to-end histogram holds few samples and has a
 bucket edge at 0.2s: three runs of one commit measured `reconcile.1.e2e_p95_s`
-at 0.1975s, 0.245s and 0.245s, 24 % apart. `token.validate.p99_ms` ranged from
-43ms to 65ms over eleven nights. A baseline written from the low end of that
-spread fails later nights without a regression, so
-[Re-baselining](#re-baselining) measures three runs and keeps the one the other
-two pass against.
+at 0.1975s, 0.245s and 0.245s, 24 % apart. Over the twelve nights from
+2026-12-18 to 2026-12-29 `token.validate.p99_ms` ranged from 56ms to 68ms and
+`reconcile.3.e2e_p95_s` from 0.1473s to 0.2825s. A baseline written from the low
+end of that spread fails later nights without a regression: each of the twelve
+nights, taken whole as the baseline, turned at least four of the other eleven red
+on a `reconcile.*` key. [Re-baselining](#re-baselining) therefore measures three
+runs, keeps the one the other two pass against, and replaces only the measurement
+that changed.
 
 ## The Performance workflow
 
@@ -289,7 +301,9 @@ none).
 Write a new baseline when the nightly moves to another release (`compare` exits
 2 naming both releases), after a change that alters the measured path on
 purpose, or when the measurement itself changes. Diagnose a red night from its
-artifact before re-baselining it away.
+artifact before re-baselining it away. When the change slowed only the token path
+or only the reconcile path, replace only the keys of that measurement and keep the
+others.
 
 1. Dispatch the workflow on the branch to measure three times, waiting for each
    run to finish before dispatching the next. The concurrency group is keyed by
@@ -297,6 +311,8 @@ artifact before re-baselining it away.
    existing one, so queueing all three can drop a measurement
    ([GitHub concurrency](https://docs.github.com/actions/using-jobs/using-concurrency)).
    The comparison of these runs may fail: the artifact is uploaded either way.
+   Scheduled nights that already measured the change can stand in for the three
+   runs.
 
    ```bash
    gh workflow run performance.yaml --ref <branch>
@@ -319,6 +335,16 @@ artifact before re-baselining it away.
      --out tests/perf/baseline.json
    ```
 
+   To keep one measurement, read its keys from the current baseline first and
+   pass that file to `write-baseline` in place of the run's own. This command
+   keeps the reconcile keys; `token.` in place of `reconcile.` keeps the others:
+
+   ```bash
+   jq '{meta: {release: .recorded.release},
+        metrics: (.metrics | with_entries(select(.key | startswith("reconcile."))))}' \
+     tests/perf/baseline.json > /tmp/perf/reconcile.json
+   ```
+
 4. Judge the other two runs against it. Both have to exit 0. A `REGRESSION`
    means at least one measured latency exceeds the current baseline by more
    than 20%; it is a higher-latency result on that metric. Use it as the next
@@ -330,4 +356,6 @@ artifact before re-baselining it away.
      --measured /tmp/perf/<other-run-id>/token.json /tmp/perf/<other-run-id>/reconcile.json
    ```
 
-5. Commit `tests/perf/baseline.json`, naming the run in the commit message.
+5. Commit `tests/perf/baseline.json`, naming the run in the commit message. Update
+   [The baseline file](#the-baseline-file), which names the run of each
+   measurement.
