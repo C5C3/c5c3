@@ -620,6 +620,10 @@ func walkAnExistingBus(h *messagingTLSHarness, replicas int64) {
 		stay(busInterNode, "waits for the RabbitMQ Cluster Operator to change StatefulSet openstack/bus-server")
 		h.operate()
 		states("tls=true interNode=false clearText=false")
+		g.Expect(h.pass().RequeueAfter).To(Equal(skipPreStopChecksDwell))
+		h.expect(busInterNode, "restarts 3 of its 3 nodes together at ")
+		states("tls=true interNode=false clearText=false")
+		h.now = h.now.Add(skipPreStopChecksDwell)
 		stay(busInterNode, "restarts 3 of its 3 nodes together")
 		g.Expect(h.podStates()).To(BeEmpty(), "all nodes go in one pass")
 		h.operate()
@@ -710,6 +714,17 @@ func TestReconcileMessagingTLS_ChangesOnlyASteadyBus(t *testing.T) {
 			})
 		}
 	}
+}
+
+// restartPods runs the two passes of a joint restart: the one that labels the pods, and the
+// one that deletes them after skipPreStopChecksDwell.
+func (h *messagingTLSHarness) restartPods() {
+	h.t.Helper()
+	running := h.podStates()
+	NewWithT(h.t).Expect(h.pass().RequeueAfter).To(Equal(skipPreStopChecksDwell))
+	NewWithT(h.t).Expect(h.podStates()).To(Equal(running))
+	h.now = h.now.Add(skipPreStopChecksDwell)
+	h.pass()
 }
 
 // phasesUntil runs passes, each a dwell after the last and followed by the operators, until
@@ -843,6 +858,7 @@ func TestReconcileMessagingTLS_OneNodeNeedsNoAnnotation(t *testing.T) {
 // for, and in which order it writes.
 func TestReconcileMessagingTLS_JointRestart(t *testing.T) {
 	const labelled, deleted = "patch bus-server-", "delete bus-server-"
+	const skippedAt = "c5c3.io/prestop-checks-skipped-at"
 	setup := func(t *testing.T) *messagingTLSHarness {
 		t.Helper()
 		h := newMessagingTLSHarness(t, 3)
@@ -882,33 +898,132 @@ func TestReconcileMessagingTLS_JointRestart(t *testing.T) {
 		expectWait(h)
 	})
 
-	t.Run("labels every pod before it deletes the first", func(t *testing.T) {
+	t.Run("deletes the pods together once their hooks can read the label", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 		h := setup(t)
 		h.renderStatefulSet()
-		hooked := map[string]string{}
-		h.fail = func(verb, kind string) error {
-			if verb == "delete" && kind == "Pod" && len(hooked) == 0 {
-				pods := &corev1.PodList{}
-				g.Expect(h.List(t.Context(), pods, client.InNamespace("openstack"))).To(Succeed())
-				for _, pod := range pods.Items {
-					hooked[pod.Name] = pod.Labels["skipPreStopChecks"]
-				}
-			}
-			return nil
+		start := h.now
+
+		g.Expect(h.pass().RequeueAfter).To(Equal(skipPreStopChecksDwell))
+		h.expect(busInterNode, "restarts 3 of its 3 nodes together at 2026-12-21T12:00:10Z")
+		g.Expect(h.podWrites).To(Equal([]string{labelled + "0", labelled + "1", labelled + "2"}))
+		pods := &corev1.PodList{}
+		g.Expect(h.List(t.Context(), pods, client.InNamespace("openstack"))).To(Succeed())
+		g.Expect(pods.Items).To(HaveLen(3))
+		for _, pod := range pods.Items {
+			g.Expect(pod.Labels).To(HaveKeyWithValue("skipPreStopChecks", "true"), "no node waits for the others in its preStop hook")
 		}
 
+		h.podWrites = nil
+		h.now = start.Add(skipPreStopChecksDwell - time.Second)
+		g.Expect(h.pass().RequeueAfter).To(Equal(time.Second))
+		h.expect(busInterNode, "restarts 3 of its 3 nodes together at 2026-12-21T12:00:10Z")
+		g.Expect(h.podWrites).To(BeEmpty(), "a hook that starts now may still read the old file")
+
+		h.now = start.Add(skipPreStopChecksDwell)
 		h.pass()
-		g.Expect(h.podWrites).To(Equal([]string{
-			labelled + "0", labelled + "1", labelled + "2", deleted + "0", deleted + "1", deleted + "2",
-		}))
-		g.Expect(hooked).To(HaveLen(3))
-		g.Expect(hooked).To(HaveEach("true"), "no node waits for the others in its preStop hook")
+		h.expect(busInterNode, "restarts 3 of its 3 nodes together")
+		g.Expect(h.podWrites).To(Equal([]string{deleted + "0", deleted + "1", deleted + "2"}))
 
 		h.podWrites = nil
 		h.pass()
 		h.expect(busInterNode, "0 of its 3 nodes run with the change")
 		g.Expect(h.podWrites).To(BeEmpty())
+	})
+
+	t.Run("waits for the pod it labelled last", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		h := setup(t)
+		h.renderStatefulSet()
+		start := h.now
+		away := errors.New("the API server is away")
+		h.fail = func(verb, kind string) error {
+			if verb == "patch" && kind == "Pod" && len(h.podWrites) == 2 {
+				return away
+			}
+			return nil
+		}
+		_, err := h.tryPass()
+		g.Expect(err).To(MatchError(away))
+		h.expectReason(busInterNode, metav1.ConditionFalse, conditionReasonMessagingTLSError, "labelling pod bus-server-1")
+
+		h.fail, h.podWrites = nil, nil
+		h.now = start.Add(4 * time.Second)
+		g.Expect(h.pass().RequeueAfter).To(Equal(skipPreStopChecksDwell))
+		g.Expect(h.podWrites).To(Equal([]string{labelled + "1", labelled + "2"}))
+
+		h.podWrites = nil
+		h.now = start.Add(skipPreStopChecksDwell)
+		g.Expect(h.pass().RequeueAfter).To(Equal(4 * time.Second))
+		g.Expect(h.podWrites).To(BeEmpty(), "no node goes before the others")
+
+		h.now = h.now.Add(4 * time.Second)
+		h.pass()
+		g.Expect(h.podWrites).To(Equal([]string{deleted + "0", deleted + "1", deleted + "2"}))
+	})
+
+	for name, spoil := range map[string]func(*corev1.Pod){
+		"whose time is missing":       func(pod *corev1.Pod) { delete(pod.Annotations, skippedAt) },
+		"whose time is unreadable":    func(pod *corev1.Pod) { pod.Annotations[skippedAt] = "soon" },
+		"whose time is in the future": func(pod *corev1.Pod) { pod.Annotations[skippedAt] = "2026-12-21T13:00:00Z" },
+		"that lost the label":         func(pod *corev1.Pod) { delete(pod.Labels, "skipPreStopChecks") },
+	} {
+		t.Run("labels a pod again "+name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			h := setup(t)
+			h.renderStatefulSet()
+			h.pass()
+			pod := &corev1.Pod{}
+			g.Expect(h.Get(t.Context(), client.ObjectKey{Namespace: "openstack", Name: "bus-server-1"}, pod)).To(Succeed())
+			g.Expect(pod.Annotations).To(HaveKeyWithValue(skippedAt, "2026-12-21T12:00:00Z"))
+			spoil(pod)
+			g.Expect(h.Update(t.Context(), pod)).To(Succeed())
+			h.now = h.now.Add(skipPreStopChecksDwell)
+			h.podWrites = nil
+
+			h.restartPods()
+			g.Expect(h.podWrites).To(Equal([]string{labelled + "1", deleted + "0", deleted + "1", deleted + "2"}))
+		})
+	}
+
+	t.Run("takes the label back when the pods stay", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		h := setup(t)
+		h.renderStatefulSet()
+		h.pass()
+		g.Expect(h.podWrites).To(HaveLen(3))
+		h.disableTLS()
+		h.pass()
+		h.expect(busOpening)
+		h.renderStatefulSet()
+		h.podWrites = nil
+		h.now = h.now.Add(skipPreStopChecksDwell)
+
+		away := errors.New("the API server is away")
+		h.fail = func(verb, kind string) error {
+			if verb == "patch" && kind == "Pod" {
+				return away
+			}
+			return nil
+		}
+		_, err := h.tryPass()
+		g.Expect(err).To(MatchError(away))
+		h.expectReason(busOpening, metav1.ConditionFalse, conditionReasonMessagingTLSError, "unlabelling pod bus-server-0")
+		strategy, _, _ := unstructured.NestedString(h.bus().Object, append(slices.Clone(rabbitMQUpdateStrategyPath), "type")...)
+		g.Expect(strategy).To(Equal("OnDelete"), "no pod is replaced while its hook is off")
+
+		h.fail, h.podWrites = nil, nil
+		h.pass()
+		g.Expect(h.podWrites).To(Equal([]string{labelled + "0", labelled + "1", labelled + "2"}))
+		pods := &corev1.PodList{}
+		g.Expect(h.List(t.Context(), pods, client.InNamespace("openstack"))).To(Succeed())
+		g.Expect(pods.Items).To(HaveLen(3))
+		for _, pod := range pods.Items {
+			g.Expect(pod.Labels).NotTo(HaveKey("skipPreStopChecks"))
+			g.Expect(pod.Annotations).NotTo(HaveKey(skippedAt))
+		}
+		_, found, _ := unstructured.NestedMap(h.bus().Object, rabbitMQUpdateStrategyPath...)
+		g.Expect(found).To(BeFalse(), "the StatefulSet controller gets the pods back")
 	})
 
 	t.Run("replaces a pod that came back from the old template", func(t *testing.T) {
@@ -917,11 +1032,11 @@ func TestReconcileMessagingTLS_JointRestart(t *testing.T) {
 		old := brokerPodSpec(t, h.bus())
 		old.Volumes = old.Volumes[:1]
 		h.renderStatefulSet()
-		h.pass()
+		h.restartPods()
 		h.startPod("bus-server-1", old, true)
 		h.podWrites = nil
 
-		h.pass()
+		h.restartPods()
 		h.expect(busInterNode, "restarts 1 of its 3 nodes together")
 		g.Expect(h.podWrites).To(Equal([]string{labelled + "1", deleted + "1"}))
 	})
@@ -937,7 +1052,7 @@ func TestReconcileMessagingTLS_JointRestart(t *testing.T) {
 		g.Expect(h.Delete(t.Context(), leaving)).To(Succeed())
 		h.podWrites = nil
 
-		h.pass()
+		h.restartPods()
 		h.expect(busInterNode, "restarts 2 of its 3 nodes together")
 		g.Expect(h.podWrites).To(Equal([]string{labelled + "0", labelled + "1", deleted + "0", deleted + "1"}))
 	})
@@ -956,7 +1071,7 @@ func TestReconcileMessagingTLS_JointRestart(t *testing.T) {
 		h.renderStatefulSet()
 		h.podWrites = nil
 
-		h.pass()
+		h.restartPods()
 		h.expect(busInterNode, "restarts 3 of its 3 nodes together")
 		g.Expect(h.podWrites).To(HaveLen(6))
 		g.Expect(h.podWrites).NotTo(ContainElement(ContainSubstring("stranger")))
@@ -973,7 +1088,7 @@ func TestReconcileMessagingTLS_JointRestart(t *testing.T) {
 		g := NewGomegaWithT(t)
 		h := setup(t)
 		h.renderStatefulSet()
-		h.pass()
+		h.restartPods()
 		h.operate()
 		h.setPodReady("bus-server-2", false)
 		h.podWrites = nil
@@ -1010,6 +1125,8 @@ func TestReconcileMessagingTLS_JointRestart(t *testing.T) {
 			}
 			return nil
 		}
+		h.pass()
+		h.now = h.now.Add(skipPreStopChecksDwell)
 		_, err := h.tryPass()
 		g.Expect(err).To(MatchError(away))
 		h.expectReason(busInterNode, metav1.ConditionFalse, conditionReasonMessagingTLSError, "deleting pod bus-server-0")

@@ -54,6 +54,17 @@ const (
 	// running until the others can do without it. The Cluster Operator sets it itself
 	// before it deletes a cluster.
 	skipPreStopChecksLabel = "skipPreStopChecks"
+
+	// preStopChecksSkippedAtAnnotation on a broker pod records, in RFC 3339, when this
+	// operator set skipPreStopChecksLabel.
+	preStopChecksSkippedAtAnnotation = "c5c3.io/prestop-checks-skipped-at"
+
+	// skipPreStopChecksDwell is how long a pod keeps running with skipPreStopChecksLabel
+	// before it is deleted. The hook reads the label from a file in the pod, which the
+	// kubelet updates a moment after the label changes, but not in a pod that is
+	// terminating. A pod deleted too early waits for the other nodes until its grace
+	// period of seven days is over. The Cluster Operator allows the update three seconds.
+	skipPreStopChecksDwell = 10 * time.Second
 )
 
 // The reasons of MessagingTLSReady that are no c5c3v1alpha1.MessagingTLSPhase. The step
@@ -573,9 +584,9 @@ func (s *busTLSStep) leavePodsToTheStep() error {
 }
 
 // restartTogether replaces every pod that runs without TLS between the nodes while the bus
-// asks for it, or the other way round, in one pass. It repeats that for a pod that came
-// back from the old template, and hands the pods back to the StatefulSet controller once
-// all of them are ready.
+// asks for it, or the other way round. It turns off their preStop hooks and deletes all of
+// them in one later pass. It repeats that for a pod that came back from the old template,
+// and hands the pods back to the StatefulSet controller once all of them are ready.
 //
 // The Cluster Operator reports a change as observed only after the pods run it, which they
 // do not before this step has deleted them. The template of the StatefulSet says that the
@@ -597,15 +608,27 @@ func (s *busTLSStep) restartTogether(ctx context.Context, phase c5c3v1alpha1.Mes
 	}
 	var stale []corev1.Pod
 	for _, pod := range pods {
-		if runsInterNodeTLS(pod) != s.encrypted && pod.DeletionTimestamp == nil {
+		switch {
+		case pod.DeletionTimestamp != nil:
+		case runsInterNodeTLS(pod) != s.encrypted:
 			stale = append(stale, pod)
+		case pod.Annotations[preStopChecksSkippedAtAnnotation] != "":
+			// The bus went back to what the pod runs before the pod was deleted.
+			if err := s.restorePreStopChecks(ctx, &pod); err != nil {
+				return messagingTLSReport{}, err
+			}
 		}
 	}
-	for i := range stale {
-		before := stale[i].DeepCopy()
-		metav1.SetMetaDataLabel(&stale[i].ObjectMeta, skipPreStopChecksLabel, "true")
-		if err := s.r.Patch(ctx, &stale[i], client.MergeFrom(before)); client.IgnoreNotFound(err) != nil {
-			return messagingTLSReport{}, fmt.Errorf("labelling pod %s: %w", stale[i].Name, err)
+	if len(stale) > 0 {
+		due, err := s.skipPreStopChecks(ctx, stale)
+		switch {
+		case err != nil:
+			return messagingTLSReport{}, err
+		case s.now.Before(due):
+			report := s.hold(phase, fmt.Sprintf("restarts %d of its %d nodes together at %s",
+				len(stale), s.replicas, due.UTC().Format(time.RFC3339)))
+			report.requeueAfter = due.Sub(s.now)
+			return report, nil
 		}
 	}
 	for i := range stale {
@@ -625,6 +648,41 @@ func (s *busTLSStep) restartTogether(ctx context.Context, phase c5c3v1alpha1.Mes
 		removeWithEmptyParents(s.bus, rabbitMQUpdateStrategyPath...)
 		return nil
 	})
+}
+
+// skipPreStopChecks turns off the preStop hook of the pods and returns the time from which
+// all of them can be deleted. A pod whose recorded time is missing, unreadable or in the
+// future is labelled again.
+func (s *busTLSStep) skipPreStopChecks(ctx context.Context, pods []corev1.Pod) (time.Time, error) {
+	var last time.Time
+	for i := range pods {
+		pod := &pods[i]
+		at, err := time.Parse(time.RFC3339, pod.Annotations[preStopChecksSkippedAtAnnotation])
+		if err != nil || at.After(s.now) || pod.Labels[skipPreStopChecksLabel] == "" {
+			at = s.now
+			before := pod.DeepCopy()
+			metav1.SetMetaDataLabel(&pod.ObjectMeta, skipPreStopChecksLabel, "true")
+			metav1.SetMetaDataAnnotation(&pod.ObjectMeta, preStopChecksSkippedAtAnnotation, at.UTC().Format(time.RFC3339))
+			if err := s.r.Patch(ctx, pod, client.MergeFrom(before)); client.IgnoreNotFound(err) != nil {
+				return time.Time{}, fmt.Errorf("labelling pod %s: %w", pod.Name, err)
+			}
+		}
+		if at.After(last) {
+			last = at
+		}
+	}
+	return last.Add(skipPreStopChecksDwell), nil
+}
+
+// restorePreStopChecks turns the preStop hook of a pod on again that stays.
+func (s *busTLSStep) restorePreStopChecks(ctx context.Context, pod *corev1.Pod) error {
+	before := pod.DeepCopy()
+	delete(pod.Labels, skipPreStopChecksLabel)
+	delete(pod.Annotations, preStopChecksSkippedAtAnnotation)
+	if err := s.r.Patch(ctx, pod, client.MergeFrom(before)); client.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("unlabelling pod %s: %w", pod.Name, err)
+	}
+	return nil
 }
 
 // rolloutPending says what is missing until the change of phase runs on every node, and
