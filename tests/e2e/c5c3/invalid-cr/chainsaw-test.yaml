@@ -861,14 +861,15 @@ spec:
             ($error != null): true
             (contains($error, 'services.nova.metadataGateway.hostname')): true
             (contains($error, 'on the same Gateway listener')): true
-    # services.nova.remoteCompute beside a managed bus is forbidden (webhook-only): a
-    # ControlPlane does not hand the address and the CA of that bus to a compute cluster.
+    # A transportURLSecretRef beside a managed bus is forbidden (webhook-only): the
+    # ControlPlane builds the URL of the compute clusters itself.
     - apply:
         file: 114-nova-remotecompute-managed-bus.yaml
         expect:
         - check:
             ($error != null): true
-            (contains($error, 'requires a brownfield bus with tls')): true
+            (contains($error, 'spec.services.nova.remoteCompute.transportURLSecretRef')): true
+            (contains($error, 'must not be set beside a managed bus')): true
     # A brownfield bus without tls gives a compute cluster no CA bundle to verify
     # the broker against (webhook-only).
     - apply:
@@ -906,6 +907,24 @@ spec:
             ($error != null): true
             (contains($error, 'spec.services.keystone.publicEndpoint')): true
             (contains($error, 'must use scheme https when services.nova.remoteCompute is set')): true
+    # The ControlPlane builds the bus URL of the compute clusters from the published
+    # address of the managed bus, so the address is required (webhook-only).
+    - apply:
+        file: 239-nova-remotecompute-managed-bus-unpublished.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.infrastructure.publishedMessagingTLSEndpoint')): true
+            (contains($error, 'is required when services.nova.remoteCompute is set beside a managed bus')): true
+    # Nobody but the platform knows the external address of a brownfield bus, so the
+    # Secret with its URL is required (webhook-only).
+    - apply:
+        file: 240-nova-remotecompute-without-transport-secret.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.services.nova.remoteCompute.transportURLSecretRef')): true
+            (contains($error, 'is required when services.nova.remoteCompute is set beside a brownfield bus')): true
     # A built-in profile and a SizingProfile named together (CEL on
     # ControlPlaneSizingSpec): the base of the resolved sizing would be ambiguous.
     - apply:

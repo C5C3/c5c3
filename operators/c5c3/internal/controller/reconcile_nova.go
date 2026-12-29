@@ -362,7 +362,9 @@ func (r *ControlPlaneReconciler) mirrorNovaComputeConfig(
 // message bus into the compute service's namespace (and, while
 // services.nova.remoteCompute is set, the external bus URL and the endpoint CA
 // bundle the remote compute contract carries, the bundle only when one was
-// handed over), ensures the two DB-credential chains the nova_api and cell schemas take,
+// handed over; on a managed bus the URL carries a broker user the pass creates for
+// the compute clusters), ensures the two DB-credential chains the nova_api and cell
+// schemas take,
 // generates the metadata shared secret, projects the Nova CR (databases and
 // cache DeepCopied from the resolved backing services, the Keystone endpoint
 // derived top-down through novaKeystoneEndpoint), delivers the compute contract
@@ -461,10 +463,10 @@ func (r *ControlPlaneReconciler) reconcileNova(ctx context.Context, cp *c5c3v1al
 		return msgRes, err
 	}
 
-	// And the external bus URL the remote compute contract carries, when the
-	// ControlPlane was handed one. It halts the same way: a child projected with
-	// spec.remoteCompute before the Secret it names exists would only wait on it.
-	if msgRes, halt, err := r.reconcileNovaRemoteMessaging(ctx, cp); halt {
+	// And the external bus URL the remote compute contract carries, while
+	// services.nova.remoteCompute is set. It halts the same way: a child projected
+	// with spec.remoteCompute before the Secret it names exists would only wait on it.
+	if msgRes, halt, err := r.reconcileNovaRemoteMessaging(ctx, cp, messagingSpec.TLS != nil); halt {
 		return msgRes, err
 	}
 

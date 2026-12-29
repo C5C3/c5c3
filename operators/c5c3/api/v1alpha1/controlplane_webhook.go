@@ -2104,11 +2104,14 @@ func validateNovaDependencies(cp *ControlPlane) field.ErrorList {
 // crosses a cluster boundary, so each rule names an address a compute cluster
 // would otherwise not reach, or reach without transport security:
 //
-//   - The bus must be brownfield with a CA bundle and without tls.mode
-//     disabled, because the remote contract carries that bundle as its only
-//     trust anchor for the broker. A ControlPlane does not hand the address and
-//     the CA of its managed RabbitmqCluster to a compute cluster. A missing
-//     messaging block is left to validateMessagingConsumers.
+//   - A managed bus must be published at publishedMessagingTLSEndpoint, the
+//     address the ControlPlane builds the URL of the compute clusters from. A
+//     transportURLSecretRef beside it would name a second source of that URL.
+//   - A brownfield bus needs transportURLSecretRef, because the ControlPlane
+//     does not know its external address, and a CA bundle, because the remote
+//     contract carries that bundle as its only trust anchor for the broker.
+//   - Neither bus may have tls.mode disabled. A missing messaging block is left
+//     to validateMessagingConsumers.
 //   - Keystone must be published, over https. Every compute cluster
 //     authenticates against the public Keystone URL and sends the nova
 //     service-user password to it.
@@ -2128,23 +2131,41 @@ func validateNovaRemoteCompute(cp *ControlPlane) field.ErrorList {
 	}
 	var allErrs field.ErrorList
 
-	if cp.Spec.Infrastructure != nil {
-		if m := cp.Spec.Infrastructure.Messaging; m != nil {
-			switch {
-			case m.ClusterRef != nil:
-				allErrs = append(allErrs, field.Forbidden(field.NewPath("spec", "services", "nova", "remoteCompute"),
-					"requires a brownfield bus with tls (spec.infrastructure.messaging.secretRef and "+
-						"spec.infrastructure.messaging.tls): a ControlPlane does not hand the address and the CA of "+
-						"its managed RabbitmqCluster to a compute cluster"))
-			case m.SecretRef != nil && m.TLS == nil:
-				allErrs = append(allErrs, field.Required(field.NewPath("spec", "infrastructure", "messaging", "tls"),
+	if cp.Spec.Infrastructure != nil && cp.Spec.Infrastructure.Messaging != nil {
+		m := cp.Spec.Infrastructure.Messaging
+		infraPath := field.NewPath("spec", "infrastructure")
+		refPath := field.NewPath("spec", "services", "nova", "remoteCompute", "transportURLSecretRef")
+		ref := nv.RemoteCompute.TransportURLSecretRef
+		switch {
+		case m.ClusterRef != nil:
+			if ref != nil {
+				allErrs = append(allErrs, field.Forbidden(refPath,
+					"must not be set beside a managed bus (spec.infrastructure.messaging.clusterRef): the ControlPlane "+
+						"creates a broker user of its own for the compute clusters and builds the URL from "+
+						"spec.infrastructure.publishedMessagingTLSEndpoint"))
+			}
+			if cp.Spec.Infrastructure.PublishedMessagingTLSEndpoint == "" {
+				allErrs = append(allErrs, field.Required(infraPath.Child("publishedMessagingTLSEndpoint"),
+					"is required when services.nova.remoteCompute is set beside a managed bus: a compute cluster reaches "+
+						"the TLS listener of the broker at this address"))
+			}
+		case m.SecretRef != nil:
+			if ref == nil {
+				allErrs = append(allErrs, field.Required(refPath,
+					"is required when services.nova.remoteCompute is set beside a brownfield bus "+
+						"(spec.infrastructure.messaging.secretRef): the ControlPlane does not know at which address a "+
+						"compute cluster reaches that broker"))
+			}
+			if m.TLS == nil {
+				allErrs = append(allErrs, field.Required(infraPath.Child("messaging", "tls"),
 					"is required when services.nova.remoteCompute is set: a compute cluster reaches the bus across a "+
 						"cluster boundary and verifies the broker against this CA bundle"))
-			case m.SecretRef != nil && m.TLS.IsDisabled():
-				allErrs = append(allErrs, field.Invalid(field.NewPath("spec", "infrastructure", "messaging", "tls", "mode"),
-					m.TLS.Mode, "must not be disabled when services.nova.remoteCompute is set: a compute cluster "+
-						"reaches the bus across a cluster boundary"))
 			}
+		}
+		if m.TLS.IsDisabled() {
+			allErrs = append(allErrs, field.Invalid(infraPath.Child("messaging", "tls", "mode"),
+				m.TLS.Mode, "must not be disabled when services.nova.remoteCompute is set: a compute cluster "+
+					"reaches the bus across a cluster boundary"))
 		}
 	}
 
@@ -3043,10 +3064,12 @@ func (w *ControlPlaneWebhook) Default(ctx context.Context, obj *ControlPlane) er
 
 	// The handed remote transport URL is read under the key the brownfield bus
 	// Secret uses, the default defaultMessagingLeaves applies to
-	// infrastructure.messaging.secretRef. The block itself is opt-in.
-	if nv := obj.Spec.Services.Nova; nv != nil && nv.RemoteCompute != nil &&
-		nv.RemoteCompute.TransportURLSecretRef.Key == "" {
-		nv.RemoteCompute.TransportURLSecretRef.Key = commonv1.DefaultTransportURLSecretKey
+	// infrastructure.messaging.secretRef. The block itself is opt-in, and a
+	// managed bus takes no reference.
+	if nv := obj.Spec.Services.Nova; nv != nil && nv.RemoteCompute != nil {
+		if ref := nv.RemoteCompute.TransportURLSecretRef; ref != nil && ref.Key == "" {
+			ref.Key = commonv1.DefaultTransportURLSecretKey
+		}
 	}
 
 	// An adoption block takes its schema defaults in both modes, so the stored

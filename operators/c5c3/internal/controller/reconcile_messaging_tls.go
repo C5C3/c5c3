@@ -171,8 +171,8 @@ func (r *ControlPlaneReconciler) reconcileMessagingTLS(
 			metav1.ConditionTrue, reason, message)
 	}
 	fail := conditionFailer(cp, conditionTypeMessagingTLSReady)
-	if cp.Spec.Infrastructure == nil || cp.Spec.Infrastructure.Messaging == nil ||
-		cp.Spec.Infrastructure.Messaging.ClusterRef == nil {
+	key, managed := managedBusKey(cp)
+	if !managed {
 		if cp.Status.MessagingTLS != nil {
 			// The bus was managed until now.
 			if err := r.removeTopologyTrust(ctx, cp); err != nil {
@@ -190,7 +190,6 @@ func (r *ControlPlaneReconciler) reconcileMessagingTLS(
 		return ctrl.Result{RequeueAfter: infraRequeueAfter}, nil
 	}
 
-	key := types.NamespacedName{Namespace: cp.Namespace, Name: cp.Spec.Infrastructure.Messaging.ClusterRef.Name}
 	recorded := cp.Status.MessagingTLS
 	if recorded != nil && (recorded.Namespace != key.Namespace || recorded.Name != key.Name) {
 		recorded = nil

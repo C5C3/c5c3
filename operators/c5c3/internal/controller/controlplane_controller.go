@@ -1325,9 +1325,14 @@ func (r *ControlPlaneReconciler) observedServiceReleases(ctx context.Context, cp
 //     Keystone's), so rotating the CA wakes the ControlPlane immediately instead
 //     of waiting for the cache resync;
 //   - the Secrets handed through services.nova.remoteCompute, while that block
-//     is set: the external bus URL, and the endpoint CA bundle when the block
-//     names one. A rotated value, or one handed after the pass waited for it,
-//     reaches the Nova namespace without waiting for a requeue;
+//     is set: the external URL of a brownfield bus, and the endpoint CA bundle
+//     when the block names one. A rotated value, or one handed after the pass
+//     waited for it, reaches the Nova namespace without waiting for a requeue;
+//   - while the same block is set, the remote compute contract the nova operator
+//     publishes (novaRemoteComputeConfigSecretName), so a changed bus URL reaches
+//     the mirror on every compute cluster on the next pass, and beside a managed
+//     bus the password Secret of the compute clusters' broker user
+//     (novaRemoteBrokerUserName), so deleting it rotates the password at once;
 //   - while spec.services.nova.hypervisorOperator is set, the consumer Secret of
 //     the hypervisor operator's registration
 //     (novaHypervisorOperatorCredentialsSecretName), so a rotation of that
@@ -1351,37 +1356,38 @@ func controlPlaneSecretNameExtractor(obj client.Object) []string {
 		return nil
 	}
 	names := []string{}
-	if name := effectiveAdminPasswordSecretRef(cp).Name; name != "" {
-		names = append(names, name)
-	}
-	if ref := keystoneCABundleRef(cp); ref != nil && ref.Name != "" && !slices.Contains(names, ref.Name) {
-		names = append(names, ref.Name)
-	}
-	if nv := cp.Spec.Services.Nova; nv != nil && nv.RemoteCompute != nil {
-		if name := nv.RemoteCompute.TransportURLSecretRef.Name; name != "" && !slices.Contains(names, name) {
+	add := func(name string) {
+		if name != "" && !slices.Contains(names, name) {
 			names = append(names, name)
 		}
-		if ref := nv.RemoteCompute.EndpointCABundleSecretRef; ref != nil && ref.Name != "" &&
-			!slices.Contains(names, ref.Name) {
-			names = append(names, ref.Name)
+	}
+	add(effectiveAdminPasswordSecretRef(cp).Name)
+	if ref := keystoneCABundleRef(cp); ref != nil {
+		add(ref.Name)
+	}
+	if nv := cp.Spec.Services.Nova; nv != nil && nv.RemoteCompute != nil {
+		if ref := nv.RemoteCompute.TransportURLSecretRef; ref != nil {
+			add(ref.Name)
+		}
+		if ref := nv.RemoteCompute.EndpointCABundleSecretRef; ref != nil {
+			add(ref.Name)
+		}
+		add(novaRemoteComputeConfigSecretName(cp))
+		if _, managed := managedBusKey(cp); managed {
+			add(novaRemoteBrokerUserName(cp))
 		}
 	}
 	if nv := cp.Spec.Services.Nova; nv != nil && nv.HypervisorOperator != nil {
-		if name := novaHypervisorOperatorCredentialsSecretName(cp); !slices.Contains(names, name) {
-			names = append(names, name)
-		}
+		add(novaHypervisorOperatorCredentialsSecretName(cp))
 	}
 	if ca := cp.Spec.CertificateAuthority; ca != nil {
 		for _, ref := range ca.AdditionalTrustBundleSecretRefs {
-			if ref.Name != "" && !slices.Contains(names, ref.Name) {
-				names = append(names, ref.Name)
-			}
+			add(ref.Name)
 		}
 	}
 	for _, target := range errorTrackingTargets(cp) {
-		if name, _ := errorTrackingSource(cp, target); name != "" && !slices.Contains(names, name) {
-			names = append(names, name)
-		}
+		name, _ := errorTrackingSource(cp, target)
+		add(name)
 	}
 	// The Secrets an adoption reads: both import Secrets, whose arrival
 	// completes the attach check's inputs, the database Secret and the TLS Secrets
@@ -1389,26 +1395,20 @@ func controlPlaneSecretNameExtractor(obj client.Object) []string {
 	// a database move, and on both sides of the admin password takeover the user's
 	// Secret and the operator's.
 	if ks := cp.Spec.Services.Keystone; ks != nil && ks.Adoption != nil {
-		adoptionNames := []string{
-			ks.Adoption.FernetKeysSecretRef.Name,
-			cp.Spec.KORC.AdminCredential.PasswordSecretRef.Name,
-			adminPasswordSecretName(cp),
-		}
+		add(ks.Adoption.FernetKeysSecretRef.Name)
+		add(cp.Spec.KORC.AdminCredential.PasswordSecretRef.Name)
+		add(adminPasswordSecretName(cp))
 		if ref := ks.Adoption.CredentialKeysSecretRef; ref != nil {
-			adoptionNames = append(adoptionNames, ref.Name)
+			add(ref.Name)
 		}
 		if infra := cp.Spec.Infrastructure; infra != nil {
-			adoptionNames = append(adoptionNames, infra.Database.SecretRef.Name,
-				infra.Database.TLS.CABundleSecretName(), infra.Database.TLS.ClientCertSecretName())
+			add(infra.Database.SecretRef.Name)
+			add(infra.Database.TLS.CABundleSecretName())
+			add(infra.Database.TLS.ClientCertSecretName())
 		}
 		if move := ks.Adoption.DatabaseMove; move != nil {
-			adoptionNames = append(adoptionNames,
-				move.Source.TLS.CABundleSecretName(), move.Source.TLS.ClientCertSecretName())
-		}
-		for _, name := range adoptionNames {
-			if name != "" && !slices.Contains(names, name) {
-				names = append(names, name)
-			}
+			add(move.Source.TLS.CABundleSecretName())
+			add(move.Source.TLS.ClientCertSecretName())
 		}
 	}
 	return names

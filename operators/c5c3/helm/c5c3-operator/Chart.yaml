@@ -15,6 +15,8 @@ dependencies:
 annotations:
   artifacthub.io/prerelease: "true"
   artifacthub.io/changes: |
+    - kind: added
+      description: "spec.services.nova.remoteCompute works beside a managed message bus (spec.infrastructure.messaging.clusterRef). The ControlPlane creates a broker user for the compute clusters and builds their URL from spec.infrastructure.publishedMessagingTLSEndpoint, which the block then requires, and transportURLSecretRef is refused there. Beside a brownfield bus the reference stays required. Remove spec.services.nova.remoteCompute before a downgrade of this chart, and before spec.infrastructure.messaging.tls.mode disabled: the older CRD requires transportURLSecretRef, and the older webhook refuses the block beside a managed bus"
     - kind: changed
       description: "A message bus the ControlPlane owns serves TLS on every listener and refuses clear text. An existing bus moves there step by step, as the condition MessagingTLSReady and status.messagingTLS report: it waits for spec.infrastructure.messagingClearText Refuse while RabbitMQVhost orders exist, and a bus of several nodes waits for the annotation c5c3.io/allow-messaging-restart before all of its nodes restart together. The ClusterRole gains patch on pods and get on statefulsets for that restart. Upgrade the neutron, cinder and nova operators with this chart, and read docs/guides/day-2-operations.md first"
     - kind: added

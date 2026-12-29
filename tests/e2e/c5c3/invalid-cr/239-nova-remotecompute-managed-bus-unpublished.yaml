@@ -1,0 +1,60 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# services.nova.remoteCompute beside a managed bus without
+# spec.infrastructure.publishedMessagingTLSEndpoint is rejected (webhook-only): a
+# compute cluster reaches the TLS listener of the broker at that address, and the
+# ControlPlane builds the bus URL from it. Everything else is published, so the
+# step anchors on `spec.infrastructure.publishedMessagingTLSEndpoint` and `is
+# required when services.nova.remoteCompute is set beside a managed bus`.
+apiVersion: c5c3.io/v1alpha1
+kind: ControlPlane
+metadata:
+  name: cp-nova-remote-bus-unpublished
+spec:
+  openStackRelease: "2026.1"
+  infrastructure:
+    database:
+      host: db.example.com
+      database: openstack
+      secretRef:
+        name: db-creds
+    cache:
+      backend: dogpile.cache.pymemcache
+      servers:
+      - mc:11211
+    messaging:
+      clusterRef:
+        name: rabbitmq
+  services:
+    keystone:
+      mode: Managed
+      publicEndpoint: https://keystone.example.com/v3
+    glance:
+      backends:
+      - name: primary
+        type: S3
+        isDefault: true
+        s3:
+          endpoint: https://s3.example.com
+          bucket: images
+          credentialsSecretRef:
+            name: glance-s3-creds
+      publicEndpoint: https://glance.example.com
+    placement:
+      publicEndpoint: https://placement.example.com
+    neutron:
+      ovn:
+        centralRef:
+          name: ovn
+      publicEndpoint: https://neutron.example.com
+    nova:
+      remoteCompute: {}
+  korc:
+    adminCredential:
+      cloudCredentialsRef:
+        cloudName: admin
+      passwordSecretRef:
+        name: external-admin
+        key: password

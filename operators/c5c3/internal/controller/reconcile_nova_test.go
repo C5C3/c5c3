@@ -2331,6 +2331,77 @@ func TestReconcileNova_ProjectsRemoteCompute(t *testing.T) {
 	g.Expect(isControlPlaneChild(delivered, cp)).To(BeTrue())
 }
 
+// TestReconcileNova_RemoteComputeOnTheManagedBus covers a managed bus that serves TLS
+// alone and a pool on another cluster: the child reads the URL of the compute clusters'
+// broker user, and the pool's cluster receives the remote contract.
+func TestReconcileNova_RemoteComputeOnTheManagedBus(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	cp := managedRemoteComputeControlPlane()
+	cp.Spec.Infrastructure.Messaging.TLS = &commonv1.MessagingTLSSpec{
+		CABundleSecretRef: &commonv1.SecretRefSpec{Name: "bus-ca"},
+	}
+	const remoteURL = "rabbit://cp-nova-remote-compute:kept-password@bus.example.test:30671/"
+	remote := publishedRemoteComputeConfig(cp)
+	remote.Data[commonv1.DefaultTransportURLSecretKey] = []byte(remoteURL)
+	objs := append(rvTLSBus(true), readyBrokerUser(cp, "kept-password")...)
+	r := newNovaTestReconciler(t, append(objs, cp, remote, publishedComputeConfig(cp),
+		mirrorPool(cp, "edge", novaName(cp), "edge-a"),
+		&corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "bus-ca", Namespace: cp.Namespace},
+			Data:       map[string][]byte{"ca.crt": newTestCA(t, "bus").certPEM},
+		})...)
+	target := fake.NewClientBuilder().WithScheme(r.Scheme).Build()
+	r.Resolver = &childrenResolver{children: target}
+
+	_, err := r.reconcileNova(ctx, cp)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	nv := getProjectedNova(t, r.Client, cp)
+	g.Expect(nv.Spec.Messaging.TLS).NotTo(BeNil())
+	g.Expect(nv.Spec.RemoteCompute).To(Equal(&novav1alpha1.NovaRemoteComputeSpec{
+		KeystoneEndpoint: "https://keystone.example.com/v3",
+		TransportURLSecretRef: commonv1.SecretRefSpec{
+			Name: "cp-nova-remote-messaging", Key: commonv1.DefaultTransportURLSecretKey,
+		},
+	}))
+	delivered := &corev1.Secret{}
+	g.Expect(r.Get(ctx, deliveredRemoteMessagingKey(cp), delivered)).To(Succeed())
+	g.Expect(string(delivered.Data[commonv1.DefaultTransportURLSecretKey])).To(Equal(remoteURL))
+
+	convergeNovaChild(t, r, cp, nv.Generation)
+	_, err = r.reconcileNova(ctx, cp)
+	g.Expect(err).NotTo(HaveOccurred())
+	mirror := &corev1.Secret{}
+	g.Expect(target.Get(ctx, types.NamespacedName{
+		Name: novaComputeConfigSecretName(cp), Namespace: cp.NovaNamespace(),
+	}, mirror)).To(Succeed())
+	g.Expect(string(mirror.Data[commonv1.DefaultTransportURLSecretKey])).To(Equal(remoteURL))
+}
+
+// TestReconcileNova_RemoteComputeWaitsForTLSOnTheManagedBus covers a managed bus the
+// services still use in clear text. The Nova CRD refuses spec.remoteCompute without
+// spec.messaging.tls, so the pass creates no broker user and no child.
+func TestReconcileNova_RemoteComputeWaitsForTLSOnTheManagedBus(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	cp := managedRemoteComputeControlPlane()
+	r := newNovaTestReconciler(t, append(rvBus(true), cp)...)
+
+	res, err := r.reconcileNova(ctx, cp)
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(res.RequeueAfter).To(Equal(infraRequeueAfter))
+	cond := novaCondition(t, cp)
+	g.Expect(cond.Reason).To(Equal(reasonWaitingForRemoteMessaging))
+	g.Expect(cond.Message).To(ContainSubstring("the services do not connect to the managed bus with TLS yet"))
+	g.Expect(getBrokerUserSecret(t, r.Client)).To(BeNil())
+	g.Expect(rvTopology(t, r.Client, messaging.UserGVK, "cp-nova-remote-compute")).To(BeNil())
+	g.Expect(apierrors.IsNotFound(r.Get(ctx, types.NamespacedName{
+		Name: novaName(cp), Namespace: cp.NovaNamespace(),
+	}, &novav1alpha1.Nova{}))).To(BeTrue())
+}
+
 // TestReconcileNova_RemoteMessagingWaitWritesNoChild covers the handed Secret
 // that is not there yet: a child projected with spec.remoteCompute would only
 // wait on the Secret it names, so none is written.

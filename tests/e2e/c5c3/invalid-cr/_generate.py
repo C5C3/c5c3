@@ -166,11 +166,18 @@ MANAGED_INFRA_WITH_BROWNFIELD_MESSAGING = MANAGED_INFRA + (
 )
 
 # MANAGED_INFRA plus a brownfield messaging block with tls (indent 2, trailing
-# newline), the only bus services.nova.remoteCompute is admitted beside.
+# newline), the brownfield bus services.nova.remoteCompute is admitted beside.
 MANAGED_INFRA_WITH_BROWNFIELD_TLS_MESSAGING = MANAGED_INFRA_WITH_BROWNFIELD_MESSAGING + (
     "      tls:\n"
     "        caBundleSecretRef:\n"
     "          name: bus-ca\n"
+)
+
+# MANAGED_INFRA plus a managed bus nothing publishes (indent 2, trailing newline).
+MANAGED_INFRA_WITH_MANAGED_MESSAGING = MANAGED_INFRA + (
+    "    messaging:\n"
+    "      clusterRef:\n"
+    "        name: rabbitmq\n"
 )
 
 
@@ -308,10 +315,10 @@ VALID_CINDER_BACKUP_NFS = cinder_backup_head("nfsbk", "NFS") + (
 VALID_NOVA = "    nova: {}\n"
 
 
-# The remote-compute fixtures (114 to 118) publish every service the
+# The remote-compute fixtures (114 to 118, 239 and 240) publish every service the
 # remote-compute rules name through a publicEndpoint and no gateway, so the
 # host-match rule behind 105-nova-public-endpoint-host-mismatch.yaml cannot fire,
-# and each fixture takes exactly one of them away.
+# and each fixture breaks exactly one rule.
 REMOTE_COMPUTE_KEYSTONE = (
     "      mode: Managed\n"
     "      publicEndpoint: https://keystone.example.com/v3\n"
@@ -328,6 +335,8 @@ REMOTE_COMPUTE_NOVA = (
     "        transportURLSecretRef:\n"
     "          name: nova-remote-transport\n"
 )
+# The block a managed bus takes: it opts in and names no Secret.
+REMOTE_COMPUTE_NOVA_EMPTY = "    nova:\n      remoteCompute: {}\n"
 
 
 # A valid, MANAGED dedicated backing-services block for the Keystone service
@@ -2733,19 +2742,17 @@ FIXTURES: tuple[Fixture, ...] = (
     Fixture(
         filename="114-nova-remotecompute-managed-bus.yaml",
         comment=(
-            "services.nova.remoteCompute beside a managed bus is forbidden (webhook-only). A\n"
-            "ControlPlane does not hand the address and the CA of its managed RabbitmqCluster\n"
-            "to a compute cluster. Keystone and the three siblings are published over https,\n"
-            "so the managed bus is the ONLY violation and the step anchors on `requires a\n"
-            "brownfield bus with tls`."
+            "services.nova.remoteCompute.transportURLSecretRef beside a managed bus is\n"
+            "forbidden (webhook-only): the ControlPlane creates a broker user for the compute\n"
+            "clusters and builds their URL itself. The bus, Keystone and the three siblings are\n"
+            "published, so the reference is the ONLY violation and the step anchors on\n"
+            "`spec.services.nova.remoteCompute.transportURLSecretRef` and `must not be set\n"
+            "beside a managed bus`."
         ),
         name="cp-nova-remote-managed-bus",
         keystone=REMOTE_COMPUTE_KEYSTONE,
-        infrastructure=MANAGED_INFRA + (
-            "    messaging:\n"
-            "      clusterRef:\n"
-            "        name: rabbitmq\n"
-        ),
+        infrastructure=MANAGED_INFRA_WITH_MANAGED_MESSAGING
+        + "    publishedMessagingTLSEndpoint: bus.example.com:30671\n",
         glance=REMOTE_COMPUTE_GLANCE,
         placement=REMOTE_COMPUTE_PLACEMENT,
         neutron=REMOTE_COMPUTE_NEUTRON,
@@ -2826,6 +2833,42 @@ FIXTURES: tuple[Fixture, ...] = (
         placement=REMOTE_COMPUTE_PLACEMENT,
         neutron=REMOTE_COMPUTE_NEUTRON,
         nova=REMOTE_COMPUTE_NOVA,
+    ),
+    Fixture(
+        filename="239-nova-remotecompute-managed-bus-unpublished.yaml",
+        comment=(
+            "services.nova.remoteCompute beside a managed bus without\n"
+            "spec.infrastructure.publishedMessagingTLSEndpoint is rejected (webhook-only): a\n"
+            "compute cluster reaches the TLS listener of the broker at that address, and the\n"
+            "ControlPlane builds the bus URL from it. Everything else is published, so the\n"
+            "step anchors on `spec.infrastructure.publishedMessagingTLSEndpoint` and `is\n"
+            "required when services.nova.remoteCompute is set beside a managed bus`."
+        ),
+        name="cp-nova-remote-bus-unpublished",
+        keystone=REMOTE_COMPUTE_KEYSTONE,
+        infrastructure=MANAGED_INFRA_WITH_MANAGED_MESSAGING,
+        glance=REMOTE_COMPUTE_GLANCE,
+        placement=REMOTE_COMPUTE_PLACEMENT,
+        neutron=REMOTE_COMPUTE_NEUTRON,
+        nova=REMOTE_COMPUTE_NOVA_EMPTY,
+    ),
+    Fixture(
+        filename="240-nova-remotecompute-without-transport-secret.yaml",
+        comment=(
+            "services.nova.remoteCompute beside a brownfield bus without\n"
+            "transportURLSecretRef is rejected (webhook-only): the ControlPlane does not know\n"
+            "at which address a compute cluster reaches that broker. The bus has tls and\n"
+            "everything else is published, so the step anchors on\n"
+            "`spec.services.nova.remoteCompute.transportURLSecretRef` and `is required when\n"
+            "services.nova.remoteCompute is set beside a brownfield bus`."
+        ),
+        name="cp-nova-remote-no-url",
+        keystone=REMOTE_COMPUTE_KEYSTONE,
+        infrastructure=MANAGED_INFRA_WITH_BROWNFIELD_TLS_MESSAGING,
+        glance=REMOTE_COMPUTE_GLANCE,
+        placement=REMOTE_COMPUTE_PLACEMENT,
+        neutron=REMOTE_COMPUTE_NEUTRON,
+        nova=REMOTE_COMPUTE_NOVA_EMPTY,
     ),
     Fixture(
         filename="119-sizing-profile-and-profileref.yaml",

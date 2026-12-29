@@ -4811,7 +4811,7 @@ func TestIntegration_ControlPlane_ValidationMarkers(t *testing.T) {
 			cp.Spec.Services.Placement.PublicEndpoint = "https://placement.example.com"
 			cp.Spec.Services.Neutron.PublicEndpoint = "https://neutron.example.com"
 			cp.Spec.Services.Nova.RemoteCompute = &c5c3v1alpha1.ServiceNovaRemoteComputeSpec{
-				TransportURLSecretRef: commonv1.SecretRefSpec{Name: transportSecret},
+				TransportURLSecretRef: &commonv1.SecretRefSpec{Name: transportSecret},
 			}
 		}
 	}
@@ -5247,6 +5247,28 @@ func TestIntegration_ControlPlane_ValidationMarkers(t *testing.T) {
 		g.Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected an Invalid status error, got: %v", err)
 		g.Expect(err.Error()).To(ContainSubstring("spec.services.nova.remoteCompute.transportURLSecretRef.name"))
 		g.Expect(err.Error()).To(ContainSubstring("should be at least 1 chars long"))
+	})
+
+	// On a managed bus the block is the opt-in and carries no field, so the schema has
+	// to store the empty object instead of asking for the reference.
+	t.Run("nova remoteCompute empty beside a managed bus is stored", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "test-cp-marker-"}}
+		g.Expect(c.Create(ctx, ns)).To(Succeed())
+
+		cp := integrationManagedControlPlane("cp-marker-remote-managed", ns.Name)
+		withRemoteComputeNova("unused")(cp)
+		cp.Spec.Infrastructure.Messaging = &commonv1.MessagingSpec{
+			ClusterRef: &corev1.LocalObjectReference{Name: "cp-rabbitmq"},
+			Replicas:   1,
+		}
+		cp.Spec.Infrastructure.PublishedMessagingTLSEndpoint = "bus.example.com:30671"
+		cp.Spec.Services.Nova.RemoteCompute = &c5c3v1alpha1.ServiceNovaRemoteComputeSpec{}
+		g.Expect(c.Create(ctx, cp)).To(Succeed())
+
+		stored := &c5c3v1alpha1.ControlPlane{}
+		g.Expect(c.Get(ctx, client.ObjectKeyFromObject(cp), stored)).To(Succeed())
+		g.Expect(stored.Spec.Services.Nova.RemoteCompute).To(Equal(&c5c3v1alpha1.ServiceNovaRemoteComputeSpec{}))
 	})
 
 	// The messaging replica floor cannot be reached through the table above: a Go
