@@ -39,15 +39,29 @@ setup() {
 }
 
 # --- Test 1: renovate.json passes renovate-config-validator ---
+# Renovate pins the packages it names itself, but those name theirs as version
+# ranges, and npm fills a range with the newest release. AWS publishes a
+# release of its SDK package by package over several minutes. An install in
+# that time asks for versions npm does not serve yet and ends in ETARGET or
+# E404. With --before, npm takes only releases that were out when the pinned
+# Renovate was published, so every run installs the same packages.
 @test "renovate.json validates via renovate-config-validator" {
-  require_tool npx
+  require_tool npm npx jq
 
-  local output status=0
-  output="$(cd "$PROJECT_ROOT" && npx --yes --package "renovate@${RENOVATE_VALIDATOR_VERSION}" -- \
+  local published output status=0
+  published="$(npm view renovate time --json |
+    jq -er --arg version "$RENOVATE_VALIDATOR_VERSION" '.[$version]')" ||
+    fail "npm names no publish time for renovate@${RENOVATE_VALIDATOR_VERSION}"
+
+  output="$(cd "$PROJECT_ROOT" && npx --yes --before "$published" \
+    --package "renovate@${RENOVATE_VALIDATOR_VERSION}" -- \
     renovate-config-validator renovate.json 2>&1)" || status=$?
 
   if [ "$status" -ne 0 ]; then
     head -40 <<<"$output"
+    if grep -q '^npm error' <<<"$output"; then
+      fail "npm did not install renovate@${RENOVATE_VALIDATOR_VERSION}, so renovate.json was not checked"
+    fi
     fail "renovate-config-validator rejected renovate.json"
   fi
 }
