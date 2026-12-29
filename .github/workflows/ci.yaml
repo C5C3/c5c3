@@ -1059,8 +1059,9 @@ jobs:
   # leg ran, and for a night whose self-hosted jobs took longer than 780 minutes
   # (the budget of #1392). It is the only job here that holds issues: write, on
   # a GitHub-hosted runner; a dispatch never reports, and a re-run comments on
-  # the open issues. report-nightly-brownfield-kolla files the brownfield Kolla
-  # job.
+  # the open issues. The brownfield Kolla job and the DumpRestore leg count
+  # against no budget; report-nightly-brownfield-kolla and
+  # report-nightly-external-keystone-dumprestore file those two.
   report-nightly-chaos:
     needs: [changes, build-e2e-images, e2e-chaos, e2e-chaos-random]
     if: always() && github.event_name == 'schedule'

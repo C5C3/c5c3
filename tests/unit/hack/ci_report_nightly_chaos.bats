@@ -25,8 +25,9 @@
 #     filed and the step summary lists the leg;
 #   - self-hosted jobs summing 790 minutes file the budget of 780, 770 do not;
 #     an ubuntu-latest job and a job without completed_at add nothing, and
-#     neither does the brownfield Kolla job of #1951, which adds no row to
-#     the budget table either;
+#     neither do the brownfield Kolla job of #1951 and the DumpRestore job of
+#     #1950, which add no row to the budget table either; the job
+#     e2e-external-keystone, which moves the database by replication, does;
 #   - a failing listing, a listing that is no JSON and a page without a jobs
 #     array exit 1 before any filing;
 #   - an empty RUN_ID, RUN_URL or REPORTS_DIR, and a BUDGET_MINUTES that is
@@ -340,26 +341,47 @@ ping @someone ```done```
   assert_eq "BUDGET_MINUTES moves the line" "Nightly chaos run is over its runner budget|failure" "$(calls)"
 }
 
-@test "the brownfield Kolla job adds no minutes and no row to the budget" {
+# check_budget_exempt <listing-name> <caller> — a 60-minute job of that name
+# adds no minutes and no row to the budget, whatever its conclusion.
+check_budget_exempt() {
+  local name="$1" caller="$2"
   reset
   STUB_JOBS="$(page "$(green_prefix)" "$(leg pod success 300)" "$(leg nova success 282)" \
-    "$(random success 170)" \
-    "$(job "e2e-brownfield-kolla / e2e-brownfield-kolla" success self-hosted 60)")"
+    "$(random success 170)" "$(job "$name" success self-hosted 60)")"
 
   run_report
   assert_eq "it exits 0" "0" "$RC"
-  assert_eq "770 chaos minutes and a 60-minute brownfield job file nothing" "" "$(calls)"
+  assert_eq "770 chaos minutes and a 60-minute $caller job file nothing" "" "$(calls)"
   assert_file_matches "the step summary shows 770 of 780" "$STEP_SUMMARY" "^Self-hosted runner time: 770 of 780 minutes\.$"
 
   reset
   STUB_JOBS="$(page "$(green_prefix)" "$(leg pod success 300)" "$(leg nova success 283)" \
-    "$(random success 189)" \
-    "$(job "e2e-brownfield-kolla / e2e-brownfield-kolla" failure self-hosted 60)")"
+    "$(random success 189)" "$(job "$name" failure self-hosted 60)")"
 
   run_report
   assert_eq "790 chaos minutes file the budget" "Nightly chaos run is over its runner budget|failure" "$(calls)"
-  assert_file_matches "the total leaves the brownfield job out" "$TMP_DIR/summary-1.md" '^| Total | | 790 |$'
-  assert_file_not_matches "the table has no row of the brownfield job" "$TMP_DIR/summary-1.md" 'e2e-brownfield-kolla'
+  assert_file_matches "the total leaves the $caller job out" "$TMP_DIR/summary-1.md" '^| Total | | 790 |$'
+  assert_file_not_matches "the table has no row of the $caller job" "$TMP_DIR/summary-1.md" "$caller"
+}
+
+@test "the brownfield Kolla job adds no minutes and no row to the budget" {
+  check_budget_exempt "e2e-brownfield-kolla / e2e-brownfield-kolla" e2e-brownfield-kolla
+}
+
+@test "the DumpRestore job adds no minutes and no row to the budget" {
+  check_budget_exempt "e2e-external-keystone-dumprestore / e2e-external-keystone" \
+    e2e-external-keystone-dumprestore
+
+  # The exemption names the caller, not the called job both share.
+  reset
+  STUB_JOBS="$(page "$(green_prefix)" "$(leg pod success 300)" "$(leg nova success 282)" \
+    "$(random success 170)" \
+    "$(job "e2e-external-keystone / e2e-external-keystone" success self-hosted 60)")"
+
+  run_report
+  assert_eq "a 60-minute e2e-external-keystone job files the budget" \
+    "Nightly chaos run is over its runner budget|failure" "$(calls)"
+  assert_file_matches "the total counts it" "$TMP_DIR/summary-1.md" '^| Total | | 830 |$'
 }
 
 @test "a red multinode leg files its failed suite like any other leg" {
