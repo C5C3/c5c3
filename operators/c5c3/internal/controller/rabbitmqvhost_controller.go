@@ -186,9 +186,11 @@ type RabbitMQVhostReconciler struct {
 // RBAC for the RabbitMQVhost kind: the controller reads the orders and updates
 // them to install and release its finalizer; it never creates or deletes one.
 // It writes the topology operator's Vhost, User and Permission kinds in the
-// ControlPlane's namespace. The Secrets and PushSecrets it writes there and the
-// ControlPlane and RabbitmqCluster reads are granted by the ControlPlane's
-// marker block.
+// ControlPlane's namespace. The ControlPlane controller uses the grant on users
+// and permissions as well, for the broker user of its remote compute clusters
+// (ensureNovaRemoteBrokerUser). The Secrets and PushSecrets this controller
+// writes there and the ControlPlane and RabbitmqCluster reads are granted by the
+// ControlPlane's marker block.
 // +kubebuilder:rbac:groups=c5c3.io,resources=rabbitmqvhosts,verbs=get;list;watch;update
 // +kubebuilder:rbac:groups=c5c3.io,resources=rabbitmqvhosts/status,verbs=get;update
 // Unexercised by the e2e suites; used by operators/c5c3/internal/controller/rabbitmqvhost_delivery.go:186 (deliverCredentials) to update rabbitmqvhosts/finalizers.

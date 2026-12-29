@@ -10,9 +10,11 @@ import (
 )
 
 // The kinds of the RabbitMQ Messaging Topology Operator a RabbitMQVhost order
-// is provisioned through. They are addressed unstructured for the reason
-// RabbitmqClusterGVK gives: this repository takes no dependency on the
-// operator's Go module, so the kinds need no scheme registration.
+// is provisioned through. The broker user a ControlPlane creates for its remote
+// compute clusters takes the User and the Permission. They are addressed
+// unstructured for the reason RabbitmqClusterGVK gives: this repository takes no
+// dependency on the operator's Go module, so the kinds need no scheme
+// registration.
 var (
 	// VhostGVK is the topology operator's Vhost: one vhost on the broker its
 	// rabbitmqClusterReference names.
