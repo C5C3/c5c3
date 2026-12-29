@@ -66,6 +66,7 @@ import (
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
 	"github.com/c5c3/cobaltcore/operators/c5c3/internal/testutil"
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
+	novav1alpha1 "github.com/c5c3/cobaltcore/operators/nova/api/v1alpha1"
 	ovnv1alpha1 "github.com/c5c3/cobaltcore/operators/ovn/api/v1alpha1"
 )
 
@@ -76,9 +77,11 @@ import (
 // the admin password it has to read back off that cluster, a placed built-in
 // service whose registration stays home while its credentials are mirrored onto
 // the target, a placed network service that takes the shared bus and its OVN gate
-// with it, an adoption whose attach check runs on the target and leaves nothing
-// there once it is removed, a ControlPlane naming an unregistered cluster, and
-// the deletion that sweeps the placed namespaces off the target again.
+// with it, the orders of consumers on the target, the remote compute contract a
+// ControlPlane on the managed bus mirrors to the cluster of a compute pool, an
+// adoption whose attach check runs on the target and leaves nothing there once it
+// is removed, a ControlPlane naming an unregistered cluster, and the deletion that
+// sweeps the placed namespaces off the target again.
 func TestIntegration_Multicluster_ControlPlanePlacement(t *testing.T) {
 	testutil.SkipIfEnvTestUnavailable(t)
 
@@ -1922,25 +1925,6 @@ func TestIntegration_Multicluster_ControlPlanePlacement(t *testing.T) {
 
 		// envtest runs no topology operator either: each topology child is
 		// reported Ready by hand once the order has applied it.
-		markReady := func(gvk schema.GroupVersionKind, name string) *unstructured.Unstructured {
-			t.Helper()
-			live := &unstructured.Unstructured{}
-			live.SetGroupVersionKind(gvk)
-			g.Eventually(func() error {
-				if err := mgmtClient.Get(ctx, childKey(name), live); err != nil {
-					return err
-				}
-				live.Object["status"] = map[string]any{
-					"observedGeneration": live.GetGeneration(),
-					"conditions": []any{map[string]any{
-						"type": "Ready", "status": "True", "reason": "SuccessfulCreateOrUpdate",
-						"lastTransitionTime": metav1.Now().Format(time.RFC3339),
-					}},
-				}
-				return mgmtClient.Status().Update(ctx, live)
-			}, itEventuallyTimeout, itPollInterval).Should(Succeed(), "report %s %s Ready", gvk.Kind, name)
-			return live
-		}
 		for _, child := range []struct {
 			gvk  schema.GroupVersionKind
 			name string
@@ -1949,7 +1933,7 @@ func TestIntegration_Multicluster_ControlPlanePlacement(t *testing.T) {
 			{messaging.UserGVK, prefix + "user-v1"},
 			{messaging.PermissionGVK, prefix + "permission-v1"},
 		} {
-			live := markReady(child.gvk, child.name)
+			live := mcMarkTopologyReady(t, ctx, mgmtClient, child.gvk, childKey(child.name))
 			g.Expect(live.GetLabels()).To(Equal(wantLabels), child.name)
 			g.Expect(live.GetOwnerReferences()).To(BeEmpty(), "a child on another cluster than its order carries labels only")
 			targetObjs := &unstructured.UnstructuredList{}
@@ -2051,6 +2035,116 @@ func TestIntegration_Multicluster_ControlPlanePlacement(t *testing.T) {
 			ig.Expect(apierrors.IsNotFound(targetClient.Get(ctx, secretKey, &corev1.Secret{}))).To(BeTrue())
 		}, itEventuallyTimeout, itPollInterval).Should(Succeed(),
 			"deleting the order removes the topology children, the backup and the Secret")
+	})
+
+	t.Run("a compute pool on the target cluster receives the login of the managed bus", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+
+		// The order plane runs on the managed bus of the RabbitMQVhost subtest, which
+		// also published its TLS listener. It gains the compute service and the three
+		// services beside it, each with a public address.
+		orderCP := integrationManagedControlPlane(mcOrderControlPlane, mcOrderNamespace)
+		orderCPKey := client.ObjectKeyFromObject(orderCP)
+		key := func(name string) client.ObjectKey { return client.ObjectKey{Namespace: mcOrderNamespace, Name: name} }
+		mcEnsureNamespace(t, ctx, targetClient, mcOrderNamespace)
+		g.Expect(mgmtClient.Create(ctx, &novav1alpha1.NovaCompute{
+			ObjectMeta: metav1.ObjectMeta{Name: "edge", Namespace: mcOrderNamespace},
+			Spec: novav1alpha1.NovaComputeSpec{
+				NovaRef:          novav1alpha1.NovaRef{Name: novaName(orderCP)},
+				NodeSelector:     map[string]string{"pool": "edge"},
+				TargetClusterRef: &commonv1.TargetClusterRefSpec{Name: mcTargetCluster},
+			},
+		})).To(Succeed(), "create a compute pool on the target cluster")
+		g.Eventually(func() error {
+			live := &c5c3v1alpha1.ControlPlane{}
+			if err := mgmtClient.Get(ctx, orderCPKey, live); err != nil {
+				return err
+			}
+			services := &live.Spec.Services
+			services.Placement = integrationPlacementService()
+			services.Placement.PublicEndpoint = "https://placement.example.test"
+			services.Glance = integrationGlanceService()
+			services.Glance.PublicEndpoint = "https://glance.example.test"
+			services.Neutron = integrationNeutronService()
+			services.Neutron.PublicEndpoint = "https://neutron.example.test"
+			services.Nova = integrationNovaService()
+			services.Nova.RemoteCompute = &c5c3v1alpha1.ServiceNovaRemoteComputeSpec{}
+			return mgmtClient.Update(ctx, live)
+		}, itEventuallyTimeout, itPollInterval).Should(Succeed(), "declare the compute service with remoteCompute")
+
+		// The public Keystone address of the KeystoneUser subtest is a change the child has
+		// not reported yet, and no subtest so far needed the identity catalog of this plane.
+		simulateKeystoneReadyWhenPresent(t, ctx, mgmtClient, key(keystoneName(orderCP)))
+		simulateCatalogServiceEndpointAvailableWhenPresent(t, ctx, mgmtClient, orderCP)
+		mcMarkRegistrationConverged(t, ctx, mgmtClient, key(placementName(orderCP)))
+		simulatePlacementDBCredentialSyncWhenPresent(t, ctx, mgmtClient, orderCP)
+		simulatePlacementReadyWhenPresent(t, ctx, mgmtClient, key(placementName(orderCP)))
+
+		// The broker user, on the management cluster beside the bus.
+		loginKey := key("order-cp-nova-remote-compute")
+		mcMarkTopologyReady(t, ctx, mgmtClient, messaging.UserGVK, loginKey)
+		mcMarkTopologyReady(t, ctx, mgmtClient, messaging.PermissionGVK, loginKey)
+
+		// urlOfTheLogin returns the URL with the password the login Secret holds.
+		urlOfTheLogin := func(ig Gomega) string {
+			login := &corev1.Secret{}
+			ig.Expect(mgmtClient.Get(ctx, loginKey, login)).To(Succeed())
+			ig.Expect(login.Data["password"]).NotTo(BeEmpty())
+			return "rabbit://order-cp-nova-remote-compute:" + string(login.Data["password"]) + "@" + mcOrderPublished + "/"
+		}
+		delivered := func(ig Gomega) string {
+			secret := &corev1.Secret{}
+			ig.Expect(mgmtClient.Get(ctx, key("order-cp-nova-remote-messaging"), secret)).To(Succeed())
+			return string(secret.Data[commonv1.DefaultTransportURLSecretKey])
+		}
+		g.Eventually(func(ig Gomega) {
+			// A failed match must not print the password.
+			ig.Expect(delivered(ig) == urlOfTheLogin(ig)).To(BeTrue())
+		}, itEventuallyTimeout, itPollInterval).Should(Succeed(), "the URL of the login is delivered to the Nova child")
+
+		mcMarkRegistrationConverged(t, ctx, mgmtClient, key(novaName(orderCP)))
+		simulateNovaAPIDBCredentialSyncWhenPresent(t, ctx, mgmtClient, orderCP)
+		simulateNovaCellDBCredentialSyncWhenPresent(t, ctx, mgmtClient, orderCP)
+		simulateNovaReadyWhenPresent(t, ctx, mgmtClient, key(novaName(orderCP)))
+
+		// envtest runs no nova operator: the test publishes the remote contract with the
+		// delivered URL.
+		contract := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "order-cp-nova-remote-compute-config", Namespace: mcOrderNamespace},
+			Data:       map[string][]byte{"transport_url": []byte(delivered(g))},
+		}
+		g.Expect(mgmtClient.Create(ctx, contract)).To(Succeed())
+		expectMirrored := func(what string) {
+			t.Helper()
+			g.Eventually(func(ig Gomega) {
+				mirror := &corev1.Secret{}
+				ig.Expect(targetClient.Get(ctx, key("order-cp-nova-compute-config"), mirror)).To(Succeed())
+				ig.Expect(string(mirror.Data["transport_url"]) == urlOfTheLogin(ig)).To(BeTrue())
+			}, itEventuallyTimeout, itPollInterval).Should(Succeed(), what)
+		}
+		expectMirrored("the contract reaches the cluster of the pool")
+		mcExpectAbsent(t, ctx, targetClient, loginKey, &corev1.Secret{}, "password Secret")
+
+		// A person deletes the password Secret to rotate the login.
+		former := delivered(g)
+		g.Expect(mgmtClient.Delete(ctx, &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: loginKey.Name, Namespace: loginKey.Namespace},
+		})).To(Succeed())
+		g.Eventually(func(ig Gomega) {
+			current := delivered(ig)
+			ig.Expect(current == former).To(BeFalse())
+			ig.Expect(current == urlOfTheLogin(ig)).To(BeTrue())
+		}, itEventuallyTimeout, itPollInterval).Should(Succeed(), "a new password changes the delivered URL")
+
+		// The new contract reaches the mirror long before the resync of ten minutes. This
+		// does not show that the watch on the contract brought it there, because the image
+		// and network services of this plane still wait and requeue the ControlPlane.
+		// TestControlPlaneSecretNameExtractor_IndexesTheRemoteComputeLogin pins the watch.
+		waitForControlPlaneCondition(t, ctx, mgmtClient, orderCPKey,
+			conditionTypeNovaReady, metav1.ConditionTrue, itEventuallyTimeout)
+		contract.Data["transport_url"] = []byte(delivered(g))
+		g.Expect(mgmtClient.Update(ctx, contract)).To(Succeed())
+		expectMirrored("a changed contract reaches the cluster of the pool")
 	})
 
 	t.Run("an adoption placed on the target cluster runs its attach check there", func(t *testing.T) {
@@ -2299,6 +2393,33 @@ func mcMarkRegistrationConverged(t testing.TB, ctx context.Context, c client.Cli
 		return c.Status().Update(ctx, ks)
 	}, itEventuallyTimeout, itPollInterval).Should(Succeed(),
 		"the KeystoneService child %s should be projected and reported converged for its live generation", key)
+}
+
+// mcMarkTopologyReady reports the topology object of gvk at key Ready for its live
+// generation once it exists, in place of the Messaging Topology Operator, and returns
+// it.
+func mcMarkTopologyReady(
+	t testing.TB, ctx context.Context, c client.Client, gvk schema.GroupVersionKind, key client.ObjectKey,
+) *unstructured.Unstructured {
+	t.Helper()
+	g := NewGomegaWithT(t)
+
+	live := &unstructured.Unstructured{}
+	live.SetGroupVersionKind(gvk)
+	g.Eventually(func() error {
+		if err := c.Get(ctx, key, live); err != nil {
+			return err
+		}
+		live.Object["status"] = map[string]any{
+			"observedGeneration": live.GetGeneration(),
+			"conditions": []any{map[string]any{
+				"type": "Ready", "status": "True", "reason": "SuccessfulCreateOrUpdate",
+				"lastTransitionTime": metav1.Now().Format(time.RFC3339),
+			}},
+		}
+		return c.Status().Update(ctx, live)
+	}, itEventuallyTimeout, itPollInterval).Should(Succeed(), "report %s %s Ready", gvk.Kind, key)
+	return live
 }
 
 // mcCertificate returns an empty cert-manager Certificate carrier. The operator
