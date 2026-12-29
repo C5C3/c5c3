@@ -11696,19 +11696,45 @@ func remoteComputeNovaControlPlane() *ControlPlane {
 	cp.Spec.Services.Placement.PublicEndpoint = "https://placement.example.com"
 	cp.Spec.Services.Neutron.PublicEndpoint = "https://neutron.example.com"
 	cp.Spec.Services.Nova.RemoteCompute = &ServiceNovaRemoteComputeSpec{
-		TransportURLSecretRef: commonv1.SecretRefSpec{Name: "nova-remote-transport"},
+		TransportURLSecretRef: &commonv1.SecretRefSpec{Name: "nova-remote-transport"},
 	}
 	return cp
 }
 
-// TestValidateCreate_NovaRemoteCompute_Admitted pins the baseline: a
-// ControlPlane that meets every remote-compute rule is admitted.
+// managedRemoteComputeNovaControlPlane is remoteComputeNovaControlPlane on a managed
+// bus: the TLS listener is published, and the block is empty.
+func managedRemoteComputeNovaControlPlane() *ControlPlane {
+	cp := remoteComputeNovaControlPlane()
+	cp.Spec.Infrastructure.Messaging = &commonv1.MessagingSpec{
+		ClusterRef: &corev1.LocalObjectReference{Name: "rabbitmq"},
+	}
+	cp.Spec.Infrastructure.PublishedMessagingTLSEndpoint = "bus.example.com:30671"
+	cp.Spec.Services.Nova.RemoteCompute = &ServiceNovaRemoteComputeSpec{}
+	return cp
+}
+
+// TestValidateCreate_NovaRemoteCompute_Admitted pins the baselines: a
+// ControlPlane that meets every remote-compute rule is admitted on create and on
+// update, on a brownfield bus and on a managed one.
 func TestValidateCreate_NovaRemoteCompute_Admitted(t *testing.T) {
-	g := NewGomegaWithT(t)
 	w := &ControlPlaneWebhook{}
 
-	_, err := w.ValidateCreate(context.Background(), remoteComputeNovaControlPlane())
-	g.Expect(err).NotTo(HaveOccurred())
+	for name, build := range map[string]func() *ControlPlane{
+		"brownfield bus": remoteComputeNovaControlPlane,
+		"managed bus":    managedRemoteComputeNovaControlPlane,
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+
+			_, err := w.ValidateCreate(context.Background(), build())
+			g.Expect(err).NotTo(HaveOccurred())
+
+			before := build()
+			before.Spec.Services.Nova.RemoteCompute = nil
+			_, err = w.ValidateUpdate(context.Background(), before, build())
+			g.Expect(err).NotTo(HaveOccurred(), "the block can be added to a stored ControlPlane")
+		})
+	}
 }
 
 // TestValidateCreate_NovaRemoteCompute_EndpointCAName pins the one rule of the
@@ -11737,7 +11763,7 @@ func TestValidateCreate_NovaRemoteCompute_EndpointCAName(t *testing.T) {
 
 // TestDefault_NovaRemoteComputeTransportKey verifies the handed Secret is read
 // under the key a brownfield bus Secret uses, that an explicit key is kept, and
-// that the block itself is never invented.
+// that neither the reference nor the block itself is ever invented.
 func TestDefault_NovaRemoteComputeTransportKey(t *testing.T) {
 	g := NewGomegaWithT(t)
 	w := &ControlPlaneWebhook{}
@@ -11752,65 +11778,132 @@ func TestDefault_NovaRemoteComputeTransportKey(t *testing.T) {
 	g.Expect(w.Default(context.Background(), explicit)).To(Succeed())
 	g.Expect(explicit.Spec.Services.Nova.RemoteCompute.TransportURLSecretRef.Key).To(Equal("url"))
 
+	managed := managedRemoteComputeNovaControlPlane()
+	g.Expect(w.Default(context.Background(), managed)).To(Succeed())
+	g.Expect(managed.Spec.Services.Nova.RemoteCompute).To(Equal(&ServiceNovaRemoteComputeSpec{}))
+
 	bare := novaControlPlane()
 	g.Expect(w.Default(context.Background(), bare)).To(Succeed())
 	g.Expect(bare.Spec.Services.Nova.RemoteCompute).To(BeNil())
 }
 
-// TestValidateCreate_NovaRemoteCompute_BusRules pins the bus rules. A
-// ControlPlane does not hand a managed RabbitmqCluster to a compute cluster, and
-// a brownfield bus without tls, or with tls.mode disabled, gives the remote
-// compute no verified connection.
+// TestValidateCreate_NovaRemoteCompute_BusRules pins the bus rules. A managed bus
+// needs its published address and takes no handed URL, a brownfield one needs the
+// handed URL and a CA bundle, and neither may turn TLS off. Every ControlPlane here
+// breaks one rule, which is the only error it gets.
 func TestValidateCreate_NovaRemoteCompute_BusRules(t *testing.T) {
+	const (
+		refField = "spec.services.nova.remoteCompute.transportURLSecretRef"
+		disabled = `Invalid value: "disabled": must not be disabled when services.nova.remoteCompute is set: ` +
+			"a compute cluster reaches the bus across a cluster boundary"
+		unpublished = "Required value: is required when services.nova.remoteCompute is set beside a managed bus: a " +
+			"compute cluster reaches the TLS listener of the broker at this address"
+	)
 	w := &ControlPlaneWebhook{}
 
-	t.Run("managed bus", func(t *testing.T) {
-		g := NewGomegaWithT(t)
-		cp := remoteComputeNovaControlPlane()
-		cp.Spec.Infrastructure.Messaging = &commonv1.MessagingSpec{
-			ClusterRef: &corev1.LocalObjectReference{Name: "rabbitmq"},
-		}
+	for _, tc := range []struct {
+		name      string
+		build     func() *ControlPlane
+		mutate    func(cp *ControlPlane)
+		wantType  metav1.CauseType
+		wantField string
+		wantMsg   string
+	}{
+		{
+			name:  "managed bus with a handed URL",
+			build: managedRemoteComputeNovaControlPlane,
+			mutate: func(cp *ControlPlane) {
+				cp.Spec.Services.Nova.RemoteCompute.TransportURLSecretRef = &commonv1.SecretRefSpec{Name: "nova-remote-transport"}
+			},
+			wantType:  metav1.CauseType(field.ErrorTypeForbidden),
+			wantField: refField,
+			wantMsg: "Forbidden: must not be set beside a managed bus (spec.infrastructure.messaging.clusterRef): the " +
+				"ControlPlane creates a broker user of its own for the compute clusters and builds the URL from " +
+				"spec.infrastructure.publishedMessagingTLSEndpoint",
+		},
+		{
+			name:      "managed bus without an address",
+			build:     managedRemoteComputeNovaControlPlane,
+			mutate:    func(cp *ControlPlane) { cp.Spec.Infrastructure.PublishedMessagingTLSEndpoint = "" },
+			wantType:  metav1.CauseType(field.ErrorTypeRequired),
+			wantField: "spec.infrastructure.publishedMessagingTLSEndpoint",
+			wantMsg:   unpublished,
+		},
+		{
+			name:  "managed bus with mode disabled",
+			build: managedRemoteComputeNovaControlPlane,
+			mutate: func(cp *ControlPlane) {
+				cp.Spec.Infrastructure.Messaging.TLS = &commonv1.MessagingTLSSpec{Mode: commonv1.MessagingTLSModeDisabled}
+			},
+			wantType:  metav1.CauseType(field.ErrorTypeInvalid),
+			wantField: "spec.infrastructure.messaging.tls.mode",
+			wantMsg:   disabled,
+		},
+		{
+			name:      "brownfield bus without a handed URL",
+			build:     remoteComputeNovaControlPlane,
+			mutate:    func(cp *ControlPlane) { cp.Spec.Services.Nova.RemoteCompute.TransportURLSecretRef = nil },
+			wantType:  metav1.CauseType(field.ErrorTypeRequired),
+			wantField: refField,
+			wantMsg: "Required value: is required when services.nova.remoteCompute is set beside a brownfield bus " +
+				"(spec.infrastructure.messaging.secretRef): the ControlPlane does not know at which address a compute " +
+				"cluster reaches that broker",
+		},
+		{
+			name:      "brownfield bus without tls",
+			build:     remoteComputeNovaControlPlane,
+			mutate:    func(cp *ControlPlane) { cp.Spec.Infrastructure.Messaging.TLS = nil },
+			wantType:  metav1.CauseType(field.ErrorTypeRequired),
+			wantField: "spec.infrastructure.messaging.tls",
+			wantMsg: "Required value: is required when services.nova.remoteCompute is set: a compute cluster reaches the " +
+				"bus across a cluster boundary and verifies the broker against this CA bundle",
+		},
+		{
+			name:  "brownfield bus with mode disabled",
+			build: remoteComputeNovaControlPlane,
+			mutate: func(cp *ControlPlane) {
+				cp.Spec.Infrastructure.Messaging.TLS.Mode = commonv1.MessagingTLSModeDisabled
+			},
+			wantType:  metav1.CauseType(field.ErrorTypeInvalid),
+			wantField: "spec.infrastructure.messaging.tls.mode",
+			wantMsg:   disabled,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			broken := tc.build()
+			tc.mutate(broken)
+			_, createErr := w.ValidateCreate(context.Background(), broken)
+			_, updateErr := w.ValidateUpdate(context.Background(), tc.build(), broken)
 
-		_, err := w.ValidateCreate(context.Background(), cp)
-		g.Expect(err).To(HaveOccurred())
-		g.Expect(err.Error()).To(ContainSubstring("spec.services.nova.remoteCompute: Forbidden"))
-		g.Expect(err.Error()).To(ContainSubstring("requires a brownfield bus with tls"))
-		g.Expect(err.Error()).To(ContainSubstring("a ControlPlane does not hand the address and the CA of its " +
-			"managed RabbitmqCluster to a compute cluster"))
-		g.Expect(err.Error()).NotTo(ContainSubstring("without a TLS listener"))
-	})
+			for on, err := range map[string]error{"create": createErr, "update": updateErr} {
+				g := NewGomegaWithT(t)
+				var status *apierrors.StatusError
+				g.Expect(errors.As(err, &status)).To(BeTrue(), "%s: %v", on, err)
+				g.Expect(status.ErrStatus.Details.Causes).To(Equal([]metav1.StatusCause{{
+					Type: tc.wantType, Field: tc.wantField, Message: tc.wantMsg,
+				}}), on)
+			}
+		})
+	}
 
-	t.Run("brownfield bus with mode disabled", func(t *testing.T) {
-		g := NewGomegaWithT(t)
-		cp := remoteComputeNovaControlPlane()
-		cp.Spec.Infrastructure.Messaging.TLS.Mode = commonv1.MessagingTLSModeDisabled
+	// The consumer rule names the missing block, and this one must not add a second
+	// error or read through the nil.
+	for name, mutate := range map[string]func(cp *ControlPlane){
+		"no infrastructure": func(cp *ControlPlane) { cp.Spec.Infrastructure = nil },
+		"no messaging":      func(cp *ControlPlane) { cp.Spec.Infrastructure.Messaging = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, build := range []func() *ControlPlane{remoteComputeNovaControlPlane, managedRemoteComputeNovaControlPlane} {
+				g := NewGomegaWithT(t)
+				cp := build()
+				mutate(cp)
 
-		_, err := w.ValidateCreate(context.Background(), cp)
-		g.Expect(err).To(HaveOccurred())
-		g.Expect(err.Error()).To(ContainSubstring("spec.infrastructure.messaging.tls.mode: Invalid value"))
-		g.Expect(err.Error()).To(ContainSubstring("must not be disabled when services.nova.remoteCompute is set"))
-	})
-
-	t.Run("brownfield bus without tls", func(t *testing.T) {
-		g := NewGomegaWithT(t)
-		cp := remoteComputeNovaControlPlane()
-		cp.Spec.Infrastructure.Messaging.TLS = nil
-
-		_, err := w.ValidateCreate(context.Background(), cp)
-		g.Expect(err).To(HaveOccurred())
-		g.Expect(err.Error()).To(ContainSubstring("spec.infrastructure.messaging.tls: Required value"))
-		g.Expect(err.Error()).To(ContainSubstring("a compute cluster reaches the bus across a cluster boundary"))
-	})
-
-	t.Run("missing bus is named by the messaging consumers rule alone", func(t *testing.T) {
-		g := NewGomegaWithT(t)
-		cp := remoteComputeNovaControlPlane()
-		cp.Spec.Infrastructure.Messaging = nil
-
-		for _, err := range validateNovaRemoteCompute(cp) {
-			g.Expect(err.Field).NotTo(HavePrefix("spec.infrastructure.messaging"))
-		}
-	})
+				for _, err := range validateNovaRemoteCompute(cp) {
+					g.Expect(err.Field).NotTo(HavePrefix("spec.infrastructure"))
+				}
+			}
+		})
+	}
 }
 
 // TestValidateCreate_NovaRemoteCompute_KeystoneRules pins the Keystone rules:

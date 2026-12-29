@@ -26,11 +26,15 @@ import (
 
 // The NovaReady reasons of the remote bus delivery.
 const (
-	// reasonWaitingForRemoteMessaging reports a handed Secret, or the key inside
-	// it, that is not there yet.
+	// reasonWaitingForRemoteMessaging reports a bus URL that is not there yet.
+	// Beside a brownfield bus the handed Secret, or the key inside it, is missing.
+	// Beside a managed bus the published address, TLS on the connections of the
+	// services, or the broker user of the compute clusters is.
 	reasonWaitingForRemoteMessaging = "WaitingForRemoteMessaging"
-	// reasonNovaRemoteMessagingError reports a handed URL that cannot be used,
-	// and a failed write or delete of the delivered Secret.
+	// reasonNovaRemoteMessagingError reports a handed URL or a published address
+	// that cannot be used, a broker user the Messaging Topology Operator cannot
+	// create, and a failed read, write or delete of the delivered Secret or of the
+	// broker user.
 	reasonNovaRemoteMessagingError = "NovaRemoteMessagingError"
 	// reasonWaitingForRemoteEndpointCA reports a handed endpoint CA Secret, or
 	// the key inside it, that is not there yet.
@@ -41,7 +45,7 @@ const (
 )
 
 // novaRemoteMessagingSecretName returns the name of the Secret the ControlPlane
-// delivers the handed external bus URL under, beside the Nova child
+// delivers the external bus URL under, beside the Nova child
 // ("<cp>-nova-remote-messaging"). The name is the ControlPlane's own, like
 // novaMessagingSecretName, so no controller in that namespace claims it.
 func novaRemoteMessagingSecretName(cp *c5c3v1alpha1.ControlPlane) string {
@@ -97,18 +101,47 @@ func novaRemoteComputeSpec(cp *c5c3v1alpha1.ControlPlane) *novav1alpha1.NovaRemo
 	return spec
 }
 
-// reconcileNovaRemoteMessaging carries the handed external bus URL into the
-// Nova namespace. The handed Secret lives in the ControlPlane's namespace on the
-// management cluster, while the nova operator reads spec.remoteCompute in the
-// Nova's own namespace on the Nova's own cluster. So the ControlPlane reads the
-// URL and writes it beside the child, the way reconcileServiceMessaging delivers
-// the shared bus.
+// handedRemoteTransportURL reads the external URL of a brownfield bus from the
+// Secret services.nova.remoteCompute.transportURLSecretRef names. The results have
+// the meaning they have in managedRemoteTransportURL.
+func (r *ControlPlaneReconciler) handedRemoteTransportURL(
+	ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
+) (transportURL, reason, message string, err error) {
+	const field = "services.nova.remoteCompute.transportURLSecretRef: "
+	ref := cp.Spec.Services.Nova.RemoteCompute.TransportURLSecretRef
+	if ref == nil {
+		// The validating webhook refuses this, so only an object stored past it gets here.
+		return "", reasonWaitingForRemoteMessaging, field + "no Secret is named", nil
+	}
+	transportURL, _, waitMessage, err := messaging.ResolveTransportURL(ctx, messaging.TransportURLSecretFlowParams{
+		Client:    r.Client,
+		Namespace: cp.Namespace,
+		Messaging: &commonv1.MessagingSpec{SecretRef: ref},
+	})
+	if err != nil {
+		// The resolver never quotes the URL, which carries the broker password.
+		return "", "", "", err
+	}
+	if waitMessage != "" {
+		return "", reasonWaitingForRemoteMessaging, field + waitMessage, nil
+	}
+	return transportURL, "", "", nil
+}
+
+// reconcileNovaRemoteMessaging carries the external bus URL into the Nova
+// namespace. Beside a managed bus the ControlPlane builds the URL
+// (managedRemoteTransportURL), and beside a brownfield one it reads the Secret it
+// was handed. That Secret and the broker user live in the ControlPlane's namespace
+// on the management cluster, while the nova operator reads spec.remoteCompute in
+// the Nova's own namespace on the Nova's own cluster. So the ControlPlane writes
+// the URL beside the child, the way reconcileServiceMessaging delivers the shared
+// bus. servicesOnTLS says whether that delivery connects the child with TLS.
 //
 // halt has the meaning it has there: true means the caller returns res and err
 // and projects no child, false means the URL was delivered or nothing was asked
 // for. Every condition this writes is on NovaReady.
 func (r *ControlPlaneReconciler) reconcileNovaRemoteMessaging(
-	ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
+	ctx context.Context, cp *c5c3v1alpha1.ControlPlane, servicesOnTLS bool,
 ) (res ctrl.Result, halt bool, err error) {
 	nv := cp.Spec.Services.Nova
 	if nv == nil || nv.RemoteCompute == nil {
@@ -116,19 +149,18 @@ func (r *ControlPlaneReconciler) reconcileNovaRemoteMessaging(
 	}
 	failed := conditionFailer(cp, conditionTypeNovaReady)
 
-	ref := nv.RemoteCompute.TransportURLSecretRef
-	transportURL, _, waitMessage, err := messaging.ResolveTransportURL(ctx, messaging.TransportURLSecretFlowParams{
-		Client:    r.Client,
-		Namespace: cp.Namespace,
-		Messaging: &commonv1.MessagingSpec{SecretRef: &ref},
-	})
+	var transportURL, reason, message string
+	if _, managed := managedBusKey(cp); managed {
+		transportURL, reason, message, err = r.managedRemoteTransportURL(ctx, cp, servicesOnTLS)
+	} else {
+		transportURL, reason, message, err = r.handedRemoteTransportURL(ctx, cp)
+	}
 	if err != nil {
-		// The resolver never quotes the URL, which carries the broker password.
 		failed(reasonNovaRemoteMessagingError, err.Error())
 		return ctrl.Result{}, true, fmt.Errorf("resolving the nova remote transport URL: %w", err)
 	}
-	if waitMessage != "" {
-		failed(reasonWaitingForRemoteMessaging, "services.nova.remoteCompute.transportURLSecretRef: "+waitMessage)
+	if reason != "" {
+		failed(reason, message)
 		return ctrl.Result{RequeueAfter: infraRequeueAfter}, true, nil
 	}
 

@@ -387,9 +387,12 @@ type InfrastructureSpec struct {
 	// the managed bus. It is a field of its own because the broker listens on two
 	// ports, and an order needs both addresses while the bus accepts both. The
 	// operator requests the server certificate of a bus it owns with this host as
-	// a subject alternative name. RabbitMQVhost orders on a target cluster
+	// a subject alternative name. The owner of an adopted bus has to put the host
+	// into the certificate. RabbitMQVhost orders on a target cluster
 	// receive the address as tls_host and tls_port; on a bus that refuses clear
-	// text such an order reports MessagingNotPublished without it. An IPv6 host is
+	// text such an order reports MessagingNotPublished without it. Compute clusters
+	// receive it in the bus URL of the remote compute contract, so the validating
+	// webhook requires it beside services.nova.remoteCompute. An IPv6 host is
 	// written in brackets.
 	// +optional
 	// +kubebuilder:validation:MaxLength=262
@@ -3017,9 +3020,10 @@ type CinderDedicatedBackingServicesSpec struct {
 // sides have to hold. consoleProxy switches and publishes the noVNC console proxy,
 // a browser-facing bridge to the hypervisors no other service runs, and
 // dbArchive tunes the archive of the rows Nova soft-deletes instead of removing.
-// remoteCompute hands over what the ControlPlane cannot derive for the compute
-// contract: the external listener of the bus, and optionally the CA bundle of
-// the public endpoints. hypervisorOperator provisions the Keystone account
+// remoteCompute opts in to the compute contract of other clusters and hands over
+// what the ControlPlane cannot derive for it: the external listener of a
+// brownfield bus, and optionally the CA bundle of the public endpoints.
+// hypervisorOperator provisions the Keystone account
 // openstack-hypervisor-operator runs as on the compute clusters.
 type ServiceNovaSpec struct {
 	// ConsoleProxy configures the console proxy of the projected compute
@@ -3094,8 +3098,10 @@ type ServiceNovaSpec struct {
 	// RemoteCompute makes the compute contract resolvable from a compute
 	// cluster. When set, the Nova child publishes a second contract whose
 	// addresses leave the cluster: the public Keystone URL, the public catalog
-	// rows, and the external bus listener this block names. The block can also
-	// name the CA bundle those public endpoints are verified with. That remote
+	// rows, and the external bus listener. The ControlPlane builds the bus URL of
+	// a managed bus itself, so the empty block {} is enough there. Beside a
+	// brownfield bus the block names a Secret with that URL. The block can also
+	// name the CA bundle the public endpoints are verified with. That remote
 	// contract, instead of the in-cluster one, is what the ControlPlane mirrors
 	// onto compute clusters. When nil (the default) the child publishes the
 	// in-cluster contract only. See ServiceNovaRemoteComputeSpec for what the
@@ -3180,31 +3186,39 @@ type ServiceNovaSpec struct {
 	TargetClusterRef *commonv1.TargetClusterRefSpec `json:"targetClusterRef,omitempty"`
 }
 
-// ServiceNovaRemoteComputeSpec hands the ControlPlane the external address of
-// the message bus and, when the public endpoints have certificates from a
-// private CA, the CA bundle that verifies them. The ControlPlane derives the
-// rest of the remote compute contract from what it registers in the catalog,
-// but it cannot know how the platform exposes the broker outside the cluster,
-// or who signed the certificates of the Gateway.
+// ServiceNovaRemoteComputeSpec opts a ControlPlane in to compute clusters that
+// reach it from outside, and hands it what it cannot derive for them: the
+// external address of a brownfield message bus and, when the public endpoints
+// have certificates from a private CA, the CA bundle that verifies them. The
+// ControlPlane derives the rest of the remote compute contract from what it
+// registers in the catalog.
 //
-// The validating webhook admits the block only beside a brownfield bus with
-// tls whose mode is not disabled (a ControlPlane does not hand the address and
-// the CA of its managed RabbitmqCluster to a compute cluster), an https
-// Keystone publication, and a publicEndpoint or gateway on Keystone, Glance,
-// Placement and Neutron, and on Cinder and Barbican when they are declared. A
-// public catalog row without either names the in-cluster Service, which no
-// compute cluster resolves.
+// On a managed bus the block may be empty. The ControlPlane then creates one
+// broker user for all compute clusters, which is not an administrator, and builds
+// the bus URL from spec.infrastructure.publishedMessagingTLSEndpoint. This needs
+// the RabbitMQ Messaging Topology Operator.
+//
+// The validating webhook requires a bus the compute clusters reach with TLS: a
+// managed one with spec.infrastructure.publishedMessagingTLSEndpoint, or a
+// brownfield one with a tls block and transportURLSecretRef. In both cases
+// tls.mode must not be disabled. The webhook also requires an https Keystone
+// publication, and a publicEndpoint or gateway on Keystone, Glance, Placement
+// and Neutron, and on Cinder and Barbican when they are declared. A public
+// catalog row without either names the in-cluster Service, which no compute
+// cluster resolves.
 type ServiceNovaRemoteComputeSpec struct {
 	// TransportURLSecretRef names a Secret in the ControlPlane's namespace on
-	// the management cluster. It holds the complete rabbit:// URL of the
-	// broker's external TLS listener, with the same user, password and vhost as
-	// spec.infrastructure.messaging.secretRef. The ControlPlane reads it and
-	// never writes it, and carries the value into the Nova namespace. The
-	// listener's certificate must chain to the CA bundle
+	// the management cluster. It belongs to a brownfield bus, where the validating
+	// webhook requires it, and is refused beside a managed one. The Secret holds
+	// the complete rabbit:// URL of the broker's external TLS listener, with the
+	// same user, password and vhost as spec.infrastructure.messaging.secretRef.
+	// The ControlPlane reads it and never writes it, and carries the value into
+	// the Nova namespace. The listener's certificate must chain to the CA bundle
 	// spec.infrastructure.messaging.tls names, because the remote contract
 	// carries no other bundle for the broker. The defaulting webhook
 	// materializes an empty key to "transport_url".
-	TransportURLSecretRef commonv1.SecretRefSpec `json:"transportURLSecretRef"`
+	// +optional
+	TransportURLSecretRef *commonv1.SecretRefSpec `json:"transportURLSecretRef,omitempty"`
 
 	// EndpointCABundleSecretRef names a Secret in the ControlPlane's namespace
 	// on the management cluster. It holds the PEM CA bundle that verifies the

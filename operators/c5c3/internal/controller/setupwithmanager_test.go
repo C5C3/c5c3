@@ -166,11 +166,16 @@ func TestControlPlaneSecretNameExtractor_ExternalWithoutPasswordStillIndexesCA(t
 	g.Expect(got).To(ConsistOf("keystone-ca"))
 }
 
+// remoteContractSecret is the remote compute contract the nova operator publishes
+// for the ControlPlane "cp". It is indexed while services.nova.remoteCompute is
+// set, whatever kind of bus the ControlPlane has.
+const remoteContractSecret = "cp-nova-remote-compute-config"
+
 // TestControlPlaneSecretNameExtractor_IndexesTheHandedRemoteTransportSecret
 // covers the Secret handed through services.nova.remoteCompute: it is read on
 // every pass while the block is set, so a rotation has to wake the ControlPlane,
 // and without the block nothing reads it. A handed name the admin password
-// already uses is indexed once.
+// already uses is indexed once, and a missing reference adds no name.
 func TestControlPlaneSecretNameExtractor_IndexesTheHandedRemoteTransportSecret(t *testing.T) {
 	g := NewGomegaWithT(t)
 
@@ -179,12 +184,46 @@ func TestControlPlaneSecretNameExtractor_IndexesTheHandedRemoteTransportSecret(t
 	g.Expect(controlPlaneSecretNameExtractor(cp)).To(ConsistOf("keystone-admin"))
 
 	cp.Spec.Services.Nova.RemoteCompute = &c5c3v1alpha1.ServiceNovaRemoteComputeSpec{
-		TransportURLSecretRef: commonv1.SecretRefSpec{Name: "nova-remote-transport"},
+		TransportURLSecretRef: &commonv1.SecretRefSpec{Name: "nova-remote-transport"},
 	}
-	g.Expect(controlPlaneSecretNameExtractor(cp)).To(ConsistOf("keystone-admin", "nova-remote-transport"))
+	g.Expect(controlPlaneSecretNameExtractor(cp)).To(ConsistOf(
+		"keystone-admin", "nova-remote-transport", remoteContractSecret))
 
 	cp.Spec.Services.Nova.RemoteCompute.TransportURLSecretRef.Name = "keystone-admin"
-	g.Expect(controlPlaneSecretNameExtractor(cp)).To(ConsistOf("keystone-admin"))
+	g.Expect(controlPlaneSecretNameExtractor(cp)).To(ConsistOf("keystone-admin", remoteContractSecret))
+
+	cp.Spec.Services.Nova.RemoteCompute.TransportURLSecretRef = nil
+	g.Expect(controlPlaneSecretNameExtractor(cp)).To(ConsistOf("keystone-admin", remoteContractSecret))
+}
+
+// TestControlPlaneSecretNameExtractor_IndexesTheRemoteComputeLogin covers the two
+// Secrets that carry a new broker password on: the password Secret of the compute
+// clusters on a managed bus, and the contract the mirror copies, on both kinds of
+// bus. Neither is indexed without the block.
+func TestControlPlaneSecretNameExtractor_IndexesTheRemoteComputeLogin(t *testing.T) {
+	managed := &commonv1.MessagingSpec{ClusterRef: &corev1.LocalObjectReference{Name: "rabbitmq"}}
+	brownfield := &commonv1.MessagingSpec{SecretRef: &commonv1.SecretRefSpec{Name: "bus"}}
+	remote := &c5c3v1alpha1.ServiceNovaRemoteComputeSpec{}
+	for _, tc := range []struct {
+		name      string
+		messaging *commonv1.MessagingSpec
+		remote    *c5c3v1alpha1.ServiceNovaRemoteComputeSpec
+		want      []string
+	}{
+		{"managed", managed, remote, []string{"keystone-admin", remoteContractSecret, "cp-nova-remote-compute"}},
+		{"brownfield", brownfield, remote, []string{"keystone-admin", remoteContractSecret}},
+		{"managed without the block", managed, nil, []string{"keystone-admin"}},
+		{"brownfield without the block", brownfield, nil, []string{"keystone-admin"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := mapperControlPlane("cp", "default", "keystone-admin")
+			cp.Spec.Infrastructure = &c5c3v1alpha1.InfrastructureSpec{Messaging: tc.messaging}
+			cp.Spec.Services.Nova = &c5c3v1alpha1.ServiceNovaSpec{RemoteCompute: tc.remote}
+
+			g.Expect(controlPlaneSecretNameExtractor(cp)).To(ConsistOf(tc.want))
+		})
+	}
 }
 
 // TestControlPlaneSecretNameExtractor_IndexesTheHandedEndpointCASecret covers
@@ -197,17 +236,19 @@ func TestControlPlaneSecretNameExtractor_IndexesTheHandedEndpointCASecret(t *tes
 	cp := mapperControlPlane("cp", "default", "keystone-admin")
 	cp.Spec.Services.Nova = &c5c3v1alpha1.ServiceNovaSpec{
 		RemoteCompute: &c5c3v1alpha1.ServiceNovaRemoteComputeSpec{
-			TransportURLSecretRef: commonv1.SecretRefSpec{Name: "nova-remote-transport"},
+			TransportURLSecretRef: &commonv1.SecretRefSpec{Name: "nova-remote-transport"},
 		},
 	}
-	g.Expect(controlPlaneSecretNameExtractor(cp)).To(ConsistOf("keystone-admin", "nova-remote-transport"))
+	g.Expect(controlPlaneSecretNameExtractor(cp)).To(ConsistOf(
+		"keystone-admin", "nova-remote-transport", remoteContractSecret))
 
 	cp.Spec.Services.Nova.RemoteCompute.EndpointCABundleSecretRef = &commonv1.SecretRefSpec{Name: "nova-endpoint-ca"}
 	g.Expect(controlPlaneSecretNameExtractor(cp)).To(ConsistOf(
-		"keystone-admin", "nova-remote-transport", "nova-endpoint-ca"))
+		"keystone-admin", "nova-remote-transport", "nova-endpoint-ca", remoteContractSecret))
 
 	cp.Spec.Services.Nova.RemoteCompute.EndpointCABundleSecretRef.Name = "nova-remote-transport"
-	g.Expect(controlPlaneSecretNameExtractor(cp)).To(ConsistOf("keystone-admin", "nova-remote-transport"))
+	g.Expect(controlPlaneSecretNameExtractor(cp)).To(ConsistOf(
+		"keystone-admin", "nova-remote-transport", remoteContractSecret))
 }
 
 // TestControlPlaneSecretNameExtractor_IndexesTheErrorTrackingDSNSecret covers the

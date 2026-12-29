@@ -5,6 +5,7 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"time"
@@ -16,6 +17,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
@@ -32,6 +34,60 @@ const novaRemoteBrokerVhost = "/"
 // RabbitMQVhost order ends in a hash and "-v<generation>", so the two never collide.
 func novaRemoteBrokerUserName(cp *c5c3v1alpha1.ControlPlane) string {
 	return novaName(cp) + "-remote-compute"
+}
+
+// managedBusKey returns the RabbitmqCluster spec.infrastructure.messaging.clusterRef
+// names, and false for a ControlPlane without a managed bus.
+func managedBusKey(cp *c5c3v1alpha1.ControlPlane) (types.NamespacedName, bool) {
+	infra := cp.Spec.Infrastructure
+	if infra == nil || infra.Messaging == nil || infra.Messaging.ClusterRef == nil {
+		return types.NamespacedName{}, false
+	}
+	return types.NamespacedName{Namespace: cp.Namespace, Name: infra.Messaging.ClusterRef.Name}, true
+}
+
+// managedRemoteTransportURL returns the URL the compute clusters reach the managed bus of
+// cp at: the login of ensureNovaRemoteBrokerUser on
+// spec.infrastructure.publishedMessagingTLSEndpoint. servicesOnTLS says whether the
+// services of cp connect to the bus with TLS.
+//
+// A non-empty reason is the NovaReady reason of a URL that cannot be built yet, and
+// message explains it. No broker user is created before the address and TLS are in place.
+// The wait for TLS ends without the Nova: the phases TrustRollout and CertificateRollout
+// do not wait for it, and from WaitingForServices on the services use TLS. Neither
+// message nor err contains the URL or the password.
+func (r *ControlPlaneReconciler) managedRemoteTransportURL(
+	ctx context.Context, cp *c5c3v1alpha1.ControlPlane, servicesOnTLS bool,
+) (transportURL, reason, message string, err error) {
+	const field = "spec.infrastructure.publishedMessagingTLSEndpoint"
+	endpoint := cp.Spec.Infrastructure.PublishedMessagingTLSEndpoint
+	if endpoint == "" {
+		// The validating webhook refuses this, so only an object stored past it gets here.
+		return "", reasonWaitingForRemoteMessaging, field + " is empty, so no compute cluster can reach the managed bus", nil
+	}
+	host, port, ok := splitBrokerEndpoint(endpoint)
+	if !ok {
+		return "", reasonNovaRemoteMessagingError,
+			fmt.Sprintf("%s %q is not a host and a port from 1 to 65535", field, endpoint), nil
+	}
+
+	// The Nova CRD refuses spec.remoteCompute without spec.messaging.tls.
+	if !servicesOnTLS {
+		var phase c5c3v1alpha1.MessagingTLSPhase
+		if status := cp.Status.MessagingTLS; status != nil {
+			phase = status.Phase
+		}
+		return "", reasonWaitingForRemoteMessaging,
+			fmt.Sprintf("the services do not connect to the managed bus with TLS yet (status.messagingTLS.phase: %s)",
+				cmp.Or(phase, "unknown")), nil
+	}
+
+	password, reason, message, err := r.ensureNovaRemoteBrokerUser(ctx, cp)
+	if err != nil || reason != "" {
+		return "", reason, message, err
+	}
+	transportURL, _ = messaging.BuildTransportURL(novaRemoteBrokerUserName(cp), password, host, port)
+	return transportURL, "", "", nil
 }
 
 // ensureNovaRemoteBrokerUser ensures the broker user all compute clusters of cp share on

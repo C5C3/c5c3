@@ -8,16 +8,20 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
@@ -41,7 +45,7 @@ func remoteComputeNovaControlPlane() *c5c3v1alpha1.ControlPlane {
 		ParentRef: commonv1.GatewayParentRefSpec{Name: "openstack-gw"},
 	}
 	cp.Spec.Services.Nova.RemoteCompute = &c5c3v1alpha1.ServiceNovaRemoteComputeSpec{
-		TransportURLSecretRef: commonv1.SecretRefSpec{Name: novaRemoteTransportSecretName},
+		TransportURLSecretRef: &commonv1.SecretRefSpec{Name: novaRemoteTransportSecretName},
 	}
 	return cp
 }
@@ -132,7 +136,7 @@ func TestReconcileNovaRemoteMessaging_NoBlockWritesNothing(t *testing.T) {
 	cp := novaControlPlane()
 	r := newNovaTestReconciler(t, cp)
 
-	res, halt, err := r.reconcileNovaRemoteMessaging(context.Background(), cp)
+	res, halt, err := r.reconcileNovaRemoteMessaging(context.Background(), cp, true)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(halt).To(BeFalse())
@@ -156,7 +160,7 @@ func TestReconcileNovaRemoteMessaging_DeliversTheHandedURL(t *testing.T) {
 	handed := handedRemoteTransportSecret(cp, novaRemoteTransportURL)
 	r := newNovaTestReconciler(t, cp, handed)
 
-	_, halt, err := r.reconcileNovaRemoteMessaging(ctx, cp)
+	_, halt, err := r.reconcileNovaRemoteMessaging(ctx, cp, true)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(halt).To(BeFalse())
@@ -173,7 +177,7 @@ func TestReconcileNovaRemoteMessaging_DeliversTheHandedURL(t *testing.T) {
 	handed.Data[commonv1.DefaultTransportURLSecretKey] = []byte(rotated)
 	g.Expect(r.Update(ctx, handed)).To(Succeed())
 
-	_, halt, err = r.reconcileNovaRemoteMessaging(ctx, cp)
+	_, halt, err = r.reconcileNovaRemoteMessaging(ctx, cp, true)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(halt).To(BeFalse())
@@ -208,7 +212,7 @@ func TestReconcileNovaRemoteMessaging_WaitsForTheHandedSecret(t *testing.T) {
 			cp := remoteComputeNovaControlPlane()
 			r := newNovaTestReconciler(t, append([]client.Object{cp}, tc.objs(cp)...)...)
 
-			res, halt, err := r.reconcileNovaRemoteMessaging(context.Background(), cp)
+			res, halt, err := r.reconcileNovaRemoteMessaging(context.Background(), cp, true)
 
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(halt).To(BeTrue())
@@ -233,7 +237,7 @@ func TestReconcileNovaRemoteMessaging_RejectsANonRabbitURL(t *testing.T) {
 	cp := remoteComputeNovaControlPlane()
 	r := newNovaTestReconciler(t, cp, handedRemoteTransportSecret(cp, amqp))
 
-	_, halt, err := r.reconcileNovaRemoteMessaging(context.Background(), cp)
+	_, halt, err := r.reconcileNovaRemoteMessaging(context.Background(), cp, true)
 
 	g.Expect(halt).To(BeTrue())
 	g.Expect(err).To(HaveOccurred())
@@ -264,7 +268,7 @@ func TestReconcileNovaRemoteMessaging_WriteFailure(t *testing.T) {
 		Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
-	_, halt, err := r.reconcileNovaRemoteMessaging(context.Background(), cp)
+	_, halt, err := r.reconcileNovaRemoteMessaging(context.Background(), cp, true)
 
 	g.Expect(halt).To(BeTrue())
 	g.Expect(err).To(MatchError(boom))
@@ -284,7 +288,7 @@ func TestReconcileNovaRemoteMessaging_UnresolvableCluster(t *testing.T) {
 	r := newNovaTestReconciler(t, cp, handedRemoteTransportSecret(cp, novaRemoteTransportURL))
 	r.Resolver = &childrenResolver{err: errors.New("cluster not found")}
 
-	res, halt, err := r.reconcileNovaRemoteMessaging(context.Background(), cp)
+	res, halt, err := r.reconcileNovaRemoteMessaging(context.Background(), cp, true)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(halt).To(BeTrue())
@@ -307,7 +311,7 @@ func TestReconcileNovaRemoteMessaging_PlacedNovaWritesOnTheTarget(t *testing.T) 
 	resolver := &childrenResolver{children: target}
 	r.Resolver = resolver
 
-	_, halt, err := r.reconcileNovaRemoteMessaging(ctx, cp)
+	_, halt, err := r.reconcileNovaRemoteMessaging(ctx, cp, true)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(halt).To(BeFalse())
@@ -318,6 +322,228 @@ func TestReconcileNovaRemoteMessaging_PlacedNovaWritesOnTheTarget(t *testing.T) 
 		[]byte(novaRemoteTransportURL)))
 	g.Expect(apierrors.IsNotFound(r.Get(ctx, deliveredRemoteMessagingKey(cp), &corev1.Secret{}))).To(BeTrue(),
 		"nothing may be written on the management cluster")
+}
+
+// managedRemoteTransportURLOf returns the URL the compute clusters get for password at
+// address, the published one of managedRemoteComputeControlPlane or a changed one.
+func managedRemoteTransportURLOf(password, address string) string {
+	return "rabbit://cp-nova-remote-compute:" + password + "@" + address + "/"
+}
+
+// TestReconcileNovaRemoteMessaging_BuildsTheManagedURL covers the URL beside a managed
+// bus: the login of the compute clusters' broker user at the published address, which
+// keeps the brackets of an IPv6 address and follows a change without a new password.
+func TestReconcileNovaRemoteMessaging_BuildsTheManagedURL(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	cp := managedRemoteComputeControlPlane()
+	r := newNovaTestReconciler(t, append(readyBrokerUser(cp, "kept-password"), cp)...)
+
+	for _, address := range []string{"bus.example.test:30671", "[2001:db8::7]:5671", "other.example.test:5671"} {
+		cp.Spec.Infrastructure.PublishedMessagingTLSEndpoint = address
+
+		res, halt, err := r.reconcileNovaRemoteMessaging(ctx, cp, true)
+
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(halt).To(BeFalse())
+		g.Expect(res.IsZero()).To(BeTrue())
+		delivered := &corev1.Secret{}
+		g.Expect(r.Get(ctx, deliveredRemoteMessagingKey(cp), delivered)).To(Succeed())
+		g.Expect(string(delivered.Data[commonv1.DefaultTransportURLSecretKey])).To(
+			Equal(managedRemoteTransportURLOf("kept-password", address)))
+		g.Expect(isControlPlaneChild(delivered, cp)).To(BeTrue())
+	}
+	g.Expect(getBrokerUserSecret(t, r.Client).Data).To(HaveKeyWithValue("password", []byte("kept-password")))
+}
+
+// TestReconcileNovaRemoteMessaging_ManagedWaits covers the passes beside a managed bus
+// that deliver no URL. The address and TLS come first, so none of the waits on them
+// creates a broker user.
+func TestReconcileNovaRemoteMessaging_ManagedWaits(t *testing.T) {
+	const field = "spec.infrastructure.publishedMessagingTLSEndpoint"
+	for _, tc := range []struct {
+		name         string
+		address      string
+		phase        c5c3v1alpha1.MessagingTLSPhase
+		clearText    bool
+		reason       string
+		message      string
+		createsLogin bool
+	}{
+		{
+			name: "no address", reason: reasonWaitingForRemoteMessaging,
+			message: field + " is empty, so no compute cluster can reach the managed bus",
+		},
+		{
+			name: "port 0", address: "bus.example.test:0", reason: reasonNovaRemoteMessagingError,
+			message: field + ` "bus.example.test:0" is not a host and a port from 1 to 65535`,
+		},
+		{
+			name: "port 70000", address: "bus.example.test:70000", reason: reasonNovaRemoteMessagingError,
+			message: field + ` "bus.example.test:70000" is not a host and a port from 1 to 65535`,
+		},
+		{
+			name: "the services use clear text", address: "bus.example.test:30671", clearText: true,
+			phase: c5c3v1alpha1.MessagingTLSPhaseCertificateRollout, reason: reasonWaitingForRemoteMessaging,
+			message: "the services do not connect to the managed bus with TLS yet " +
+				"(status.messagingTLS.phase: CertificateRollout)",
+		},
+		{
+			name: "no phase is reported", address: "bus.example.test:30671", clearText: true,
+			reason:  reasonWaitingForRemoteMessaging,
+			message: "the services do not connect to the managed bus with TLS yet (status.messagingTLS.phase: unknown)",
+		},
+		{
+			name: "the broker user is new", address: "bus.example.test:30671", createsLogin: true,
+			reason:  reasonWaitingForRemoteMessaging,
+			message: "User default/cp-nova-remote-compute is not Ready yet",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			ctx := context.Background()
+			cp := managedRemoteComputeControlPlane()
+			cp.Spec.Infrastructure.PublishedMessagingTLSEndpoint = tc.address
+			if tc.phase != "" {
+				cp.Status.MessagingTLS = &c5c3v1alpha1.MessagingBusTLSStatus{Phase: tc.phase}
+			}
+			r := newNovaTestReconciler(t, cp)
+
+			res, halt, err := r.reconcileNovaRemoteMessaging(ctx, cp, !tc.clearText)
+
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(halt).To(BeTrue())
+			g.Expect(res.RequeueAfter).To(Equal(15 * time.Second))
+			cond := novaCondition(t, cp)
+			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(cond.Reason).To(Equal(tc.reason))
+			g.Expect(cond.Message).To(Equal(tc.message))
+			g.Expect(apierrors.IsNotFound(r.Get(ctx, deliveredRemoteMessagingKey(cp), &corev1.Secret{}))).To(BeTrue())
+			if tc.createsLogin {
+				return
+			}
+			g.Expect(getBrokerUserSecret(t, r.Client)).To(BeNil())
+			g.Expect(rvTopology(t, r.Client, messaging.UserGVK, "cp-nova-remote-compute")).To(BeNil())
+		})
+	}
+}
+
+// TestReconcileNovaRemoteMessaging_ManagedFailuresStayOnNovaReady covers a broker user
+// that fails: NovaReady names the failure, a failed API call is returned, and neither the
+// password nor a URL is in the condition, in an event or in the error.
+func TestReconcileNovaRemoteMessaging_ManagedFailuresStayOnNovaReady(t *testing.T) {
+	const password = "kept-password"
+	noLeak := func(g Gomega, r *ControlPlaneReconciler, cp *c5c3v1alpha1.ControlPlane, err error) {
+		texts := drainEvents(r.Recorder.(*record.FakeRecorder))
+		for _, cond := range cp.Status.Conditions {
+			texts = append(texts, cond.Message)
+		}
+		if err != nil {
+			texts = append(texts, err.Error())
+		}
+		for _, text := range texts {
+			g.Expect(text).NotTo(Or(ContainSubstring(password), ContainSubstring("rabbit://")))
+		}
+	}
+
+	boom := apierrors.NewInternalError(errors.New("etcd is down"))
+	for wrapped, funcs := range brokerUserAPIErrors(boom) {
+		t.Run(wrapped, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := managedRemoteComputeControlPlane()
+			r := newBrokerUserReconciler(t, funcs, brokerUserBefore(cp, wrapped)...)
+			r.Recorder = record.NewFakeRecorder(10)
+
+			_, halt, err := r.reconcileNovaRemoteMessaging(context.Background(), cp, true)
+
+			g.Expect(halt).To(BeTrue())
+			g.Expect(err).To(MatchError(boom))
+			g.Expect(err).To(MatchError(HavePrefix("resolving the nova remote transport URL: " + wrapped)))
+			cond := novaCondition(t, cp)
+			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(cond.Reason).To(Equal(reasonNovaRemoteMessagingError))
+			g.Expect(cond.Message).To(HavePrefix(wrapped + " default/cp-nova-remote-compute: "))
+			noLeak(g, r, cp, err)
+		})
+	}
+
+	for _, gvk := range []schema.GroupVersionKind{messaging.UserGVK, messaging.PermissionGVK} {
+		t.Run("the broker refuses the "+gvk.Kind, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := managedRemoteComputeControlPlane()
+			r := newBrokerUserReconciler(t, interceptor.Funcs{}, append(readyBrokerUser(cp, password), cp)...)
+			r.Recorder = record.NewFakeRecorder(10)
+			rvMarkFailed(t, r.Client, gvk, "cp-nova-remote-compute", "dial tcp: connection refused")
+
+			res, halt, err := r.reconcileNovaRemoteMessaging(context.Background(), cp, true)
+
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(halt).To(BeTrue())
+			g.Expect(res.RequeueAfter).To(Equal(15 * time.Second))
+			g.Expect(novaCondition(t, cp).Reason).To(Equal(reasonNovaRemoteMessagingError))
+			noLeak(g, r, cp, err)
+		})
+	}
+
+	t.Run("the delivered Secret cannot be written", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := managedRemoteComputeControlPlane()
+		r := newBrokerUserReconciler(t, interceptor.Funcs{
+			Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if obj.GetName() == novaRemoteMessagingSecretName(cp) {
+					return boom
+				}
+				return cl.Create(ctx, obj, opts...)
+			},
+		}, append(readyBrokerUser(cp, password), cp)...)
+		r.Recorder = record.NewFakeRecorder(10)
+
+		_, halt, err := r.reconcileNovaRemoteMessaging(context.Background(), cp, true)
+
+		g.Expect(halt).To(BeTrue())
+		g.Expect(err).To(MatchError(boom))
+		g.Expect(novaCondition(t, cp).Reason).To(Equal(reasonNovaRemoteMessagingError))
+		noLeak(g, r, cp, err)
+	})
+}
+
+// TestReconcileNovaRemoteMessaging_BrownfieldCreatesNoBrokerUser covers the other kind of
+// bus: the handed URL is delivered as it is, no broker user is created, and a
+// ControlPlane stored without the reference waits.
+func TestReconcileNovaRemoteMessaging_BrownfieldCreatesNoBrokerUser(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("the handed URL", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := remoteComputeNovaControlPlane()
+		r := newBrokerUserReconciler(t, failingTopologyReads("User", errors.New("no read expected")),
+			cp, handedRemoteTransportSecret(cp, novaRemoteTransportURL))
+
+		_, halt, err := r.reconcileNovaRemoteMessaging(ctx, cp, true)
+
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(halt).To(BeFalse())
+		delivered := &corev1.Secret{}
+		g.Expect(r.Get(ctx, deliveredRemoteMessagingKey(cp), delivered)).To(Succeed())
+		g.Expect(string(delivered.Data[commonv1.DefaultTransportURLSecretKey])).To(Equal(novaRemoteTransportURL))
+		g.Expect(getBrokerUserSecret(t, r.Client)).To(BeNil())
+	})
+
+	t.Run("no reference", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := remoteComputeNovaControlPlane()
+		cp.Spec.Services.Nova.RemoteCompute.TransportURLSecretRef = nil
+		r := newNovaTestReconciler(t, cp)
+
+		res, halt, err := r.reconcileNovaRemoteMessaging(ctx, cp, true)
+
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(halt).To(BeTrue())
+		g.Expect(res.RequeueAfter).To(Equal(15 * time.Second))
+		cond := novaCondition(t, cp)
+		g.Expect(cond.Reason).To(Equal(reasonWaitingForRemoteMessaging))
+		g.Expect(cond.Message).To(Equal("services.nova.remoteCompute.transportURLSecretRef: no Secret is named"))
+	})
 }
 
 // reapableNova is the projected child as reapNovaRemoteMessaging reads it: at

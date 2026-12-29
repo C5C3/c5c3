@@ -1171,12 +1171,10 @@ func keystoneBackupRemoteKeysFor(cp *c5c3v1alpha1.ControlPlane) []string {
 // ControlPlane undeletable. The escape paths (K-ORC stall, remote-children
 // finish) release without this wait, as they give up on everything else.
 func (r *ControlPlaneReconciler) deleteManagedMessagingBeforeRelease(ctx context.Context, cp *c5c3v1alpha1.ControlPlane) (bool, error) {
-	if cp.Spec.Infrastructure == nil || cp.Spec.Infrastructure.Messaging == nil ||
-		cp.Spec.Infrastructure.Messaging.ClusterRef == nil {
+	key, managed := managedBusKey(cp)
+	if !managed {
 		return true, nil
 	}
-	m := cp.Spec.Infrastructure.Messaging
-	key := types.NamespacedName{Name: m.ClusterRef.Name, Namespace: cp.Namespace}
 	u := &unstructured.Unstructured{}
 	u.SetGroupVersionKind(messaging.RabbitmqClusterGVK)
 	switch err := r.Get(ctx, key, u); {

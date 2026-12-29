@@ -2,11 +2,12 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# services.nova.remoteCompute beside a managed bus is forbidden (webhook-only). A
-# ControlPlane does not hand the address and the CA of its managed RabbitmqCluster
-# to a compute cluster. Keystone and the three siblings are published over https,
-# so the managed bus is the ONLY violation and the step anchors on `requires a
-# brownfield bus with tls`.
+# services.nova.remoteCompute.transportURLSecretRef beside a managed bus is
+# forbidden (webhook-only): the ControlPlane creates a broker user for the compute
+# clusters and builds their URL itself. The bus, Keystone and the three siblings are
+# published, so the reference is the ONLY violation and the step anchors on
+# `spec.services.nova.remoteCompute.transportURLSecretRef` and `must not be set
+# beside a managed bus`.
 apiVersion: c5c3.io/v1alpha1
 kind: ControlPlane
 metadata:
@@ -26,6 +27,7 @@ spec:
     messaging:
       clusterRef:
         name: rabbitmq
+    publishedMessagingTLSEndpoint: bus.example.com:30671
   services:
     keystone:
       mode: Managed
