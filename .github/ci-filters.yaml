@@ -262,7 +262,9 @@ tests_controlplane:
   - 'tests/e2e/c5c3/multi-controlplane/**'
   - 'tests/e2e/c5c3/deletion-orchestration/**'
   - 'tests/e2e/c5c3/messaging-tls/**'
-  # The messaging-tls suite connects to the bus through this script.
+  - 'tests/e2e/c5c3/remote-compute/**'
+  # The messaging-tls and remote-compute suites connect to the bus through
+  # this script.
   - 'tests/e2e/c5c3/probe-bus-tls.sh'
   # The keystone-service, keystone-service-foreign-namespace and
   # keystone-user suites read their verify Jobs through this script.

@@ -1,0 +1,455 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Chainsaw E2E test for services.nova.remoteCompute beside a managed bus. A
+# NodePort publishes the TLS listener of the bus, and the pod remote-client
+# connects to it as a nova-compute on a compute cluster does: it takes the
+# address, the CA bundle and the login from the remote compute contract alone.
+# Only the lock directory is set beside the contract. The suite follows the login
+# of the compute clusters:
+#
+#   1. CONTRACT  the ControlPlane creates the broker user cp-nova-remote-compute
+#                without tags, and the contract names it and the published
+#                address. The client gets answers from the nova-conductor, and
+#                the user is connected on port 5671 with TLS alone.
+#   2. ROTATION  the password Secret is deleted. The contract gets a new URL, a
+#                second client connects with it, and the first one keeps the
+#                connection it opened with the old password.
+#   3. REMOVAL   remoteCompute is removed. The user goes with its connections,
+#                its objects and the contract.
+#   4. DELETION  remoteCompute is set again, and the ControlPlane is deleted
+#                while the user exists. The User and the Permission go with the
+#                bus, although the ControlPlane does not wait for them.
+#   5. LOG       everything the suite printed is searched for the passwords.
+#
+# The unit and envtest suites in operators/c5c3/internal/controller cover the
+# waits, the errors and the mirror on a second cluster. This suite covers what
+# only a live broker shows: the login, the certificate under the published
+# address, and what a new password and a deleted user do to open connections.
+#
+# ── Its own ControlPlane, and the two seeds it needs ─────────────────────────
+# Like messaging-tls, the suite brings up its plane in chainsaw's ephemeral
+# namespace, because the webhook admits one ControlPlane per namespace. It seeds
+# the per-CR admin password and the database-engine roles with the scripts
+# deploy-infra runs.
+#
+# ── Presence guard ───────────────────────────────────────────────────────────
+# Mirrors the sibling c5c3 suites. The e2e-operator c5c3 matrix leg runs this
+# whole directory on a cluster carrying the stack's CRDs but none of its
+# operators, so the guard prints a SKIP line and exits 0 there.
+# E2E_REQUIRE_CONTROLPLANE_STACK=true flips the guard from SKIP to a hard
+# failure on the e2e-controlplane job, which IS meant to carry the stack.
+---
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: c5c3-remote-compute
+spec:
+  # A bring-up with Keystone, Placement and Nova, three changes of the login, and
+  # a bounded teardown: exec + catch + finally + cleanup = 55m, the number
+  # .github/workflows/ci-e2e-controlplane.yaml budgets against.
+  timeouts:
+    assert: 5m
+    exec: 35m
+    cleanup: 10m
+  steps:
+  - try:
+    - script:
+        timeout: 35m
+        # Chainsaw defaults to `sh`, which rejects `set -o pipefail`.
+        shell: bash
+        content: |
+          set -euo pipefail
+
+          CP_NS="${NAMESPACE}"
+          CP_NAME="cp"
+          BUS=cp-rabbitmq
+          CONTRACT=cp-nova-remote-compute-config
+          # The broker user, and the name of its password Secret, its User and
+          # its Permission.
+          LOGIN=cp-nova-remote-compute
+
+          REQUIRE_STACK="${E2E_REQUIRE_CONTROLPLANE_STACK:-false}"
+          skip_or_fail() { # <reason...>
+            if [ "${REQUIRE_STACK}" = "true" ]; then
+              echo "ERROR: $*"
+              echo "       E2E_REQUIRE_CONTROLPLANE_STACK=true — the ControlPlane"
+              echo "       stack is required on this job, so this is a hard failure."
+              exit 1
+            fi
+            echo "SKIP: $*"
+            exit 0
+          }
+
+          # ── Presence guard ────────────────────────────────────────────────
+          missing=""
+          for crd in \
+            controlplanes.c5c3.io \
+            keystones.keystone.openstack.c5c3.io \
+            placements.placement.openstack.c5c3.io \
+            glances.glance.openstack.c5c3.io \
+            glancebackends.glance.openstack.c5c3.io \
+            neutrons.neutron.openstack.c5c3.io \
+            novas.nova.openstack.c5c3.io \
+            novacomputes.nova.openstack.c5c3.io \
+            mariadbs.k8s.mariadb.com \
+            memcacheds.memcached.c5c3.io \
+            rabbitmqclusters.rabbitmq.com \
+            users.rabbitmq.com \
+            permissions.rabbitmq.com \
+            applicationcredentials.openstack.k-orc.cloud \
+            users.openstack.k-orc.cloud \
+            projects.openstack.k-orc.cloud \
+            roles.openstack.k-orc.cloud \
+            roleassignments.openstack.k-orc.cloud \
+            services.openstack.k-orc.cloud \
+            endpoints.openstack.k-orc.cloud \
+            domains.openstack.k-orc.cloud \
+            regions.openstack.k-orc.cloud \
+            externalsecrets.external-secrets.io \
+            pushsecrets.external-secrets.io \
+            secretstores.external-secrets.io \
+            certificates.cert-manager.io \
+            issuers.cert-manager.io; do
+            if ! kubectl get crd "$crd" >/dev/null 2>&1; then
+              missing="${missing} ${crd}"
+            fi
+          done
+          if [ -n "${missing}" ]; then
+            skip_or_fail "required CRDs not present:${missing}"
+          fi
+          if ! kubectl get clustersecretstore openbao-cluster-store >/dev/null 2>&1; then
+            skip_or_fail "openbao-cluster-store ClusterSecretStore not present."
+          fi
+          if ! kubectl get pod openbao-0 -n shared-services >/dev/null 2>&1; then
+            skip_or_fail "shared-services/openbao-0 not present."
+          fi
+          # The CRDs alone do not prove the stack: the e2e-operator (c5c3) leg
+          # installs them without the sibling operators. The probe captures via
+          # command substitution and retries, so a transient apiserver error is
+          # not read as "no pods".
+          operator_running() { # <app.kubernetes.io/name label value>
+            local pods
+            for _ in 1 2 3 4 5; do
+              if pods="$(kubectl get pods -A -l "app.kubernetes.io/name=$1" --no-headers 2>/dev/null)" \
+                && [ -n "${pods}" ]; then
+                return 0
+              fi
+              sleep 2
+            done
+            return 1
+          }
+          for operator in keystone-operator placement-operator nova-operator c5c3-operator \
+            rabbitmq-cluster-operator messaging-topology-operator; do
+            if ! operator_running "${operator}"; then
+              skip_or_fail "no ${operator} is running; the cluster carries the stack's CRDs only."
+            fi
+          done
+          echo "OK: prerequisites present — running the remote-compute suite."
+
+          # The two bootstrap scripts read the root token from their
+          # environment.
+          export BAO_TOKEN
+          BAO_TOKEN="$(kubectl get secret openbao-init-keys -n shared-services \
+            -o jsonpath='{.data.init-output}' | base64 -d | jq -r '.root_token')"
+          if [ -z "${BAO_TOKEN}" ] || [ "${BAO_TOKEN}" = "null" ]; then
+            skip_or_fail "could not extract the OpenBao root token."
+          fi
+
+          # ── Helpers ───────────────────────────────────────────────────────
+          assert_eq() { # <description> <expected> <actual>
+            if [ "$2" != "$3" ]; then
+              echo "FAIL: $1: expected '$2', got '$3'"
+              exit 1
+            fi
+            echo "OK: $1 ('$3')"
+          }
+          # One jsonpath read of an object; an absent field or object reads empty.
+          jsonpath_of() { # <resource> <name> <jsonpath>
+            kubectl get "$1" "$2" -n "${CP_NS}" -o "jsonpath=$3" 2>/dev/null || true
+          }
+          # Explicit polls rather than `kubectl wait`, so a condition or an
+          # object that is briefly absent retries instead of erroring out, and
+          # the failure names the last observed status.
+          wait_condition() { # <resource> <name> <conditionType> <timeoutSeconds>
+            local res="$1" name="$2" ctype="$3" timeout="$4" deadline status
+            deadline=$(( $(date +%s) + timeout ))
+            while true; do
+              status="$(jsonpath_of "${res}" "${name}" "{.status.conditions[?(@.type=='${ctype}')].status}")"
+              if [ "${status}" = "True" ]; then
+                echo "OK: ${res}/${name} ${ctype}=True"
+                return 0
+              fi
+              if [ "$(date +%s)" -ge "${deadline}" ]; then
+                echo "FAIL: ${res}/${name} ${ctype} not True within ${timeout}s (last: '${status:-<none>}')"
+                jsonpath_of "${res}" "${name}" '{range .status.conditions[*]}{.type}={.status} ({.reason}: {.message}){"\n"}{end}'
+                exit 1
+              fi
+              sleep 5
+            done
+          }
+          wait_cp_condition() { # <conditionType> <timeoutSeconds>
+            wait_condition controlplane "${CP_NAME}" "$1" "$2"
+          }
+          # wait_until <description> <timeoutSeconds> <command...> polls the
+          # command until it succeeds, and prints its last output when it never
+          # does.
+          wait_until() {
+            local what="$1" timeout="$2" deadline out
+            shift 2
+            deadline=$(( $(date +%s) + timeout ))
+            until out="$("$@" 2>&1)"; do
+              if [ "$(date +%s)" -ge "${deadline}" ]; then
+                echo "FAIL: ${what}: not within ${timeout}s. Last output:"
+                printf '%s\n' "${out}"
+                exit 1
+              fi
+              sleep 3
+            done
+            echo "OK: ${what}"
+          }
+          broker_ctl() { # <rabbitmqctl arguments...>
+            kubectl exec -n "${CP_NS}" "${BUS}-server-0" -c rabbitmq -- rabbitmqctl "$@"
+          }
+          secret_value() { # <name> <key>
+            jsonpath_of secret "$1" "{.data.$2}" | base64 -d
+          }
+          # None of the three readers below prints the password.
+          url_digest() {
+            secret_value "${CONTRACT}" transport_url | sha256sum
+          }
+          url_without_password() {
+            secret_value "${CONTRACT}" transport_url | sed 's|:[^:@/]*@|@|'
+          }
+          url_changed() { # <digest of the former URL>
+            [ -n "$(jsonpath_of secret "${CONTRACT}" '{.data.transport_url}')" ] \
+              && [ "$(url_digest)" != "$1" ]
+          }
+          tags_of_login() {
+            broker_ctl --silent --no-table-headers list_users | awk -v user="${LOGIN}" '$1 == user { print $2 }'
+          }
+          # The ports the login is connected to, one line per port with its TLS
+          # state.
+          ports_of_login() {
+            broker_ctl --silent --no-table-headers list_connections user port ssl \
+              | awk -v user="${LOGIN}" '$1 == user { print $2, $3 }' | sort -u
+          }
+          connected_with_tls_alone() {
+            local got
+            got="$(ports_of_login)"
+            echo "${LOGIN} is connected on: ${got:-nothing}"
+            [ "${got}" = "5671 true" ]
+          }
+          # rabbitmqctl reads the password from stdin when no argument names it.
+          broker_accepts_password() {
+            secret_value "${LOGIN}" password | kubectl exec -i -n "${CP_NS}" "${BUS}-server-0" -c rabbitmq -- \
+              rabbitmqctl authenticate_user "${LOGIN}"
+          }
+          client_pod() { # <name>
+            sed -e "s|@NAME@|$1|" 01-remote-client-pod.yaml | kubectl apply -n "${CP_NS}" -f -
+          }
+          answers_of() { # <pod>
+            kubectl logs "$1" -n "${CP_NS}" | grep -c ' answer$' || true
+          }
+          answered() { # <pod> <at least>
+            local got
+            got="$(answers_of "$1")"
+            echo "$1 got ${got} answers"
+            kubectl logs "$1" -n "${CP_NS}" --tail=5
+            [ "${got}" -ge "$2" ]
+          }
+          objects_gone() {
+            local left
+            left="$(kubectl get "users.rabbitmq.com/${LOGIN}" "permissions.rabbitmq.com/${LOGIN}" \
+              "secret/${LOGIN}" "secret/${CP_NAME}-nova-remote-messaging" "secret/${CONTRACT}" \
+              -n "${CP_NS}" --ignore-not-found -o name)" || return 1
+            echo "still there: ${left:-nothing}"
+            [ -z "${left}" ]
+          }
+          topology_gone() {
+            local left
+            left="$(kubectl get "users.rabbitmq.com/${LOGIN}" "permissions.rabbitmq.com/${LOGIN}" \
+              -n "${CP_NS}" --ignore-not-found -o name)" || return 1
+            echo "still there: ${left:-nothing}"
+            [ -z "${left}" ]
+          }
+          login_gone() {
+            local users ports
+            users="$(broker_ctl --silent --no-table-headers list_users)" || return 1
+            ports="$(ports_of_login)" || return 1
+            echo "${LOGIN} is connected on: ${ports:-nothing}"
+            [ -z "${ports}" ] && ! grep -q "^${LOGIN}[[:space:]]" <<<"${users}"
+          }
+
+          # The passwords the suite searches its own output for. The files are
+          # readable by this user alone and go with the script.
+          umask 077
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "${WORK}"' EXIT
+          remember_password() {
+            secret_value "${LOGIN}" password >> "${WORK}/passwords"
+            echo >> "${WORK}/passwords"
+          }
+
+          walk() {
+            # ── Bring-up ────────────────────────────────────────────────────
+            # The Service exists before the bus, so the address is known before
+            # the ControlPlane and is in its first certificate.
+            kubectl create -n "${CP_NS}" -f - <<YAML
+          apiVersion: v1
+          kind: Service
+          metadata:
+            name: ${BUS}-public
+          spec:
+            type: NodePort
+            selector:
+              app.kubernetes.io/name: ${BUS}
+            ports:
+            - name: amqps
+              port: 5671
+              targetPort: 5671
+          YAML
+            NODE_IP="$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')"
+            BUS_ENDPOINT="${NODE_IP%% *}:$(jsonpath_of service "${BUS}-public" '{.spec.ports[0].nodePort}')"
+            echo "The bus is published at ${BUS_ENDPOINT}."
+
+            # Seed this ControlPlane's own OpenBao admin-password path before the
+            # CR exists, because K-ORC cannot bootstrap without it.
+            KORC_CONTROLPLANES="${CP_NS}/${CP_NAME}" \
+              ../../../../deploy/bases/shared-openbao/bootstrap/write-bootstrap-secrets.sh
+            sed -e "s|@BUS_ENDPOINT@|${BUS_ENDPOINT}|" 00-controlplane-cr.yaml | kubectl apply -n "${CP_NS}" -f -
+            wait_cp_condition InfrastructureReady 600
+            kubectl wait mariadb/openstack-db -n "${CP_NS}" --for=condition=Ready --timeout=120s
+            ../../../../deploy/bases/shared-openbao/bootstrap/setup-database-tenant.sh "${CP_NS}" "${CP_NAME}"
+            unset BAO_TOKEN
+            echo "OK: the database-engine roles are onboarded."
+            wait_cp_condition KeystoneReady 600
+            wait_cp_condition NovaReady 600
+
+            # ── 1. The contract ─────────────────────────────────────────────
+            wait_condition users.rabbitmq.com "${LOGIN}" Ready 30
+            wait_condition permissions.rabbitmq.com "${LOGIN}" Ready 30
+            assert_eq "the broker user of the compute clusters has no tags" "[]" "$(tags_of_login)"
+            assert_eq "the contract names the user and the published address" \
+              "rabbit://${LOGIN}@${BUS_ENDPOINT}/" "$(url_without_password)"
+            remember_password
+            FIRST_URL="$(url_digest)"
+
+            kubectl create configmap remote-compute-scripts -n "${CP_NS}" --from-file=conductor_ping.py
+            client_pod remote-client
+            wait_until "remote-client gets answers from the conductor" 180 answered remote-client 3
+            wait_until "the user is connected with TLS alone" 60 connected_with_tls_alone
+            ../probe-bus-tls.sh "${CP_NS}" "${BUS}" refused
+
+            # ── 2. A new password ───────────────────────────────────────────
+            kubectl delete secret "${LOGIN}" -n "${CP_NS}"
+            wait_until "the contract gets a new URL" 180 url_changed "${FIRST_URL}"
+            assert_eq "the new URL names the same user and address" \
+              "rabbit://${LOGIN}@${BUS_ENDPOINT}/" "$(url_without_password)"
+            wait_until "the broker accepts the new password" 60 broker_accepts_password
+            remember_password
+            client_pod remote-client-2
+            wait_until "remote-client-2 gets answers with the new password" 180 answered remote-client-2 3
+            ANSWERS="$(answers_of remote-client)"
+            wait_until "remote-client still gets answers" 60 answered remote-client $(( ANSWERS + 3 ))
+            wait_cp_condition NovaReady 120
+
+            # ── 3. remoteCompute goes ───────────────────────────────────────
+            kubectl patch controlplane "${CP_NAME}" -n "${CP_NS}" --type json \
+              -p '[{"op":"remove","path":"/spec/services/nova/remoteCompute"}]'
+            wait_until "the User, the Permission, their Secrets and the contract are gone" 300 objects_gone
+            wait_until "the broker has neither the user nor a connection of it" 60 login_gone
+            wait_cp_condition NovaReady 300
+
+            # ── 4. The ControlPlane goes, and the user is still there ───────
+            kubectl patch controlplane "${CP_NAME}" -n "${CP_NS}" --type merge \
+              -p '{"spec":{"services":{"nova":{"remoteCompute":{}}}}}'
+            wait_condition users.rabbitmq.com "${LOGIN}" Ready 180
+            wait_condition permissions.rabbitmq.com "${LOGIN}" Ready 60
+            remember_password
+            kubectl delete controlplane "${CP_NAME}" -n "${CP_NS}" --timeout=300s
+            wait_until "the User and the Permission go with the bus" 180 topology_gone
+          }
+          walk 2>&1 | tee "${WORK}/log"
+
+          # ── 5. The log ────────────────────────────────────────────────────
+          assert_eq "the suite saw three passwords" "3" "$(sort -u "${WORK}/passwords" | grep -c .)"
+          if grep -qF -f "${WORK}/passwords" "${WORK}/log"; then
+            echo "FAIL: the log of the suite contains a password of ${LOGIN}"
+            exit 1
+          fi
+          if grep -qE '://[^/@[:space:]]*:[^/@[:space:]]+@' "${WORK}/log"; then
+            echo "FAIL: the log of the suite contains a URL with a password"
+            exit 1
+          fi
+          echo "OK: the log contains neither a password nor a URL with one."
+    catch:
+    - script:
+        # Pinned, because chainsaw applies the test's exec budget to every
+        # script operation, and an unpinned dump against a wedged apiserver
+        # would inherit 35m. No Secret is printed.
+        timeout: 5m
+        shell: bash
+        content: |
+          echo "=== ControlPlane ==="
+          kubectl get controlplane cp -n "${NAMESPACE}" -o yaml 2>&1 || true
+          echo "=== Nova ==="
+          kubectl get nova cp-nova -n "${NAMESPACE}" -o yaml 2>&1 || true
+          echo "=== Broker user and its Permission ==="
+          kubectl get users.rabbitmq.com,permissions.rabbitmq.com -n "${NAMESPACE}" \
+            -o jsonpath='{range .items[*]}{.kind}/{.metadata.name}: {range .status.conditions[*]}{.type}={.status} ({.reason}: {.message}) {end}{"\n"}{end}' 2>&1 || true
+          echo "=== RabbitmqCluster and the published Service ==="
+          kubectl get rabbitmqcluster cp-rabbitmq -n "${NAMESPACE}" -o yaml 2>&1 || true
+          kubectl get service,endpointslices -n "${NAMESPACE}" -o wide 2>&1 || true
+          echo "=== Broker connections ==="
+          kubectl exec -n "${NAMESPACE}" cp-rabbitmq-server-0 -c rabbitmq -- \
+            rabbitmqctl list_connections user port ssl state 2>&1 || true
+          echo "=== Pods ==="
+          kubectl get pods,pvc -n "${NAMESPACE}" -o wide 2>&1 || true
+          for pod in remote-client remote-client-2 cp-rabbitmq-server-0; do
+            echo "=== ${pod} ==="
+            kubectl logs "${pod}" -n "${NAMESPACE}" --tail=80 2>&1 || true
+          done
+          echo "=== Nova pods ==="
+          for pod in $(kubectl get pods -n "${NAMESPACE}" -l app.kubernetes.io/instance=cp-nova -o name 2>/dev/null); do
+            echo "--- ${pod} ---"
+            kubectl logs -n "${NAMESPACE}" "${pod}" --all-containers --tail=60 2>&1 || true
+          done
+          echo "=== cert-manager objects ==="
+          kubectl get issuers,certificates,certificaterequests -n "${NAMESPACE}" -o wide 2>&1 || true
+          echo "=== RabbitMQ operators ==="
+          kubectl logs -n rabbitmq-system -l app.kubernetes.io/name=rabbitmq-cluster-operator --tail=100 --all-containers 2>&1 || true
+          kubectl logs -n rabbitmq-system -l app.kubernetes.io/name=messaging-topology-operator --tail=100 --all-containers 2>&1 || true
+          echo "=== c5c3-operator ==="
+          OPERATOR_NS="$(kubectl get pods -A -l app.kubernetes.io/name=c5c3-operator \
+            -o 'jsonpath={.items[0].metadata.namespace}' 2>/dev/null || true)"
+          kubectl logs -n "${OPERATOR_NS:-c5c3-system}" -l app.kubernetes.io/name=c5c3-operator --tail=200 --all-containers 2>&1 || true
+          echo "=== nova-operator ==="
+          kubectl logs -n nova-system -l app.kubernetes.io/name=nova-operator --tail=100 --all-containers 2>&1 || true
+          echo "=== K-ORC controller ==="
+          kubectl logs -n orc-system deploy/orc-controller-manager --pod-running-timeout=5s --tail=100 --all-containers 2>&1 || true
+          echo "=== Events ==="
+          kubectl get events -n "${NAMESPACE}" --sort-by='.lastTimestamp' 2>&1 | tail -40 || true
+    finally:
+    - script:
+        # Pinned for the same reason as catch.
+        timeout: 5m
+        shell: bash
+        content: |
+          # The ControlPlane goes before chainsaw deletes the namespace. Its
+          # finalizer takes the K-ORC children out of a Keystone that still
+          # serves, and it deletes the RabbitmqCluster and waits for it. A broker
+          # pod carries a grace period of seven days, and only that delete makes
+          # the RabbitMQ Cluster Operator end it early (see ../messaging/). What
+          # does not go in time is left to chainsaw's cleanup.
+          kubectl delete pod remote-client remote-client-2 -n "${NAMESPACE}" --ignore-not-found --wait=false 2>&1 || true
+          kubectl delete controlplane cp -n "${NAMESPACE}" --ignore-not-found --wait=false 2>&1 || true
+          deadline=$(( $(date +%s) + 240 ))
+          while kubectl get controlplane cp -n "${NAMESPACE}" >/dev/null 2>&1; do
+            if [ "$(date +%s)" -ge "${deadline}" ]; then
+              echo "WARN: controlplane/cp still present after 240s; leaving it to chainsaw cleanup"
+              break
+            fi
+            sleep 5
+          done

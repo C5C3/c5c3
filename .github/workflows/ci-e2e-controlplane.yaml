@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 ---
 # The ControlPlane suites on one kind cluster: the infrastructure for the
-# ControlPlane path, K-ORC, the ten operators, then the twelve suites under
+# ControlPlane path, K-ORC, the ten operators, then the thirteen suites under
 # tests/e2e/c5c3/ one chainsaw invocation after the other, the full chain
 # first. The images of both releases are loaded for the full chain's release
 # upgrade. The 480-minute wall and the suite budgets are explained in the
@@ -317,6 +317,14 @@ jobs:
           chainsaw test --config tests/e2e/chainsaw-config.yaml \
             --report-name chainsaw-report-messaging-tls \
             tests/e2e/c5c3/messaging-tls/
+        env:
+          E2E_REQUIRE_CONTROLPLANE_STACK: "true"
+      - name: Run remote compute E2E test
+        run: |
+          mkdir -p _output/reports
+          chainsaw test --config tests/e2e/chainsaw-config.yaml \
+            --report-name chainsaw-report-remote-compute \
+            tests/e2e/c5c3/remote-compute/
         env:
           E2E_REQUIRE_CONTROLPLANE_STACK: "true"
       - name: Collect the sizing measurement
