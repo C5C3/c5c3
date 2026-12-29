@@ -1,0 +1,60 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# A Nova client that knows the message bus from the remote compute contract
+# alone. It runs conductor_ping.py, which stands for the nova-compute of a compute
+# cluster: a real one exits at start without a Keystone it reaches over https. The
+# contract is mounted where nova-compute reads it, and the transport URL comes
+# from the key nova-compute takes it from. The test replaces @NAME@: remote-client
+# starts with the first password, and remote-client-2 after the rotation.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: "@NAME@"
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  terminationGracePeriodSeconds: 1
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 42424
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+  - name: client
+    image: ghcr.io/c5c3/nova:2026.1
+    imagePullPolicy: IfNotPresent
+    command: ["/var/lib/openstack/bin/python", "-u", "/scripts/conductor_ping.py"]
+    env:
+    - name: OS_DEFAULT__TRANSPORT_URL
+      valueFrom:
+        secretKeyRef:
+          name: cp-nova-remote-compute-config
+          key: transport_url
+    # The contract leaves the lock directory to the compute deployment.
+    # oslo.messaging takes a lock there to name its reply queue.
+    - name: OS_OSLO_CONCURRENCY__LOCK_PATH
+      value: /tmp
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop: ["ALL"]
+    volumeMounts:
+    - {name: scripts, mountPath: /scripts, readOnly: true}
+    - {name: contract, mountPath: /etc/nova/compute-config, readOnly: true}
+    - {name: tmp, mountPath: /tmp}
+    resources:
+      requests:
+        cpu: 20m
+        memory: 128Mi
+      limits:
+        memory: 256Mi
+  volumes:
+  - name: scripts
+    configMap: {name: remote-compute-scripts}
+  - name: contract
+    secret: {secretName: cp-nova-remote-compute-config}
+  - name: tmp
+    emptyDir: {}

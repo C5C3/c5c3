@@ -1,0 +1,80 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# ControlPlane fixture for the remote-compute E2E test.
+#
+# A Nova with an empty remoteCompute block beside a managed bus of one node. The
+# test replaces @BUS_ENDPOINT@ with <node InternalIP>:<node port> of the Service
+# cp-rabbitmq-public, which it creates first, so the first certificate of the bus
+# already carries the address.
+#
+# The webhook admits remoteCompute only while Keystone and the siblings of the
+# Nova are published. Their addresses under example.test exist for that rule, and
+# nothing dials them. Glance names a Secret and Neutron an OVNCentral that do not
+# exist, so both stay not ready. The Nova waits for Keystone and Placement only,
+# and the test waits for NovaReady and never for Ready.
+#
+# The CR carries no metadata.namespace: chainsaw runs the suite in an ephemeral
+# namespace, because the webhook admits one ControlPlane per namespace.
+apiVersion: c5c3.io/v1alpha1
+kind: ControlPlane
+metadata:
+  name: cp
+spec:
+  openStackRelease: "2026.1"
+  region: RegionOne
+  infrastructure:
+    database:
+      clusterRef:
+        name: openstack-db
+      database: keystone
+      secretRef:
+        name: keystone-db
+    cache:
+      clusterRef:
+        name: openstack-memcached
+      backend: dogpile.cache.pymemcache
+    messaging:
+      clusterRef:
+        name: cp-rabbitmq
+    publishedMessagingTLSEndpoint: "@BUS_ENDPOINT@"
+  services:
+    keystone:
+      publicEndpoint: https://keystone.example.test/v3
+    placement:
+      publicEndpoint: https://placement.example.test
+    glance:
+      publicEndpoint: https://glance.example.test
+      backends:
+      - name: default
+        type: S3
+        isDefault: true
+        s3:
+          endpoint: http://s3.example.test
+          bucket: glance-images
+          credentialsSecretRef:
+            name: absent-s3-credentials
+    neutron:
+      publicEndpoint: https://neutron.example.test
+      ovn:
+        centralRef:
+          name: absent-ovn
+    nova:
+      remoteCompute: {}
+      consoleProxy:
+        enabled: false
+  sizing:
+    profile: Minimal
+  korc:
+    adminCredential:
+      cloudCredentialsRef:
+        cloudName: admin
+        secretName: k-orc-clouds-yaml
+      passwordSecretRef:
+        name: keystone-admin
+        key: password
+      applicationCredential:
+        restricted: true
+        rotation:
+          mode: PasswordDriven
