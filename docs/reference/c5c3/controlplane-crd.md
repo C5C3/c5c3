@@ -298,7 +298,7 @@ notes](#infrastructurespec) below.
 | `messagingClearText` | `string` (`WaitForOrders` \| `Refuse`) | No | `WaitForOrders` | When a managed bus that an earlier version of the operator created starts to refuse clear text. The operator first gives the bus a certificate of the ControlPlane's CA and waits until every service connects with TLS. `WaitForOrders` then also waits until no [`RabbitMQVhost`](./rabbitmqvhost-crd.md) order is left on the bus, because the operator cannot tell how the consumers of an order connect. `Refuse` skips that wait, and the `port` an order delivers moves to the TLS listener. A bus that this version creates refuses clear text from the start, whatever the value. `messaging.tls.mode: disabled` turns the encryption off instead. See [reconcileMessagingTLS](./controlplane-reconciler.md#reconcilemessagingtls). |
 | `publishedDatabaseEndpoint` | `string` | No | `""` | The `host:port` a consumer on another cluster than the MariaDB's reaches the shared database at (`MaxLength=262`, and a pattern that admits a host of `[a-zA-Z0-9._-]` characters or a bracketed IPv6 literal, a colon, and a port from 1 to 65535 without a leading zero). The operator publishes nothing itself: the platform operator exposes the port by their own means, for example a LoadBalancer Service or a TCPRoute. Only [`MariaDBDatabase`](./mariadbdatabase-crd.md#orders-on-a-target-cluster) orders read it: an order on a cluster other than Keystone's receives this address, and without it reports `DatabaseNotPublished`. Under `tls.mode: verify-full` the MariaDB server certificate must carry the host as a subject alternative name. No webhook rule applies. |
 | `publishedMessagingEndpoint` | `string` | No | `""` | The clear-text AMQP address, `host:port`, a consumer on another cluster than the broker's reaches the managed bus at (`MaxLength=262`, pattern `^([a-zA-Z0-9._-]+\|\[[0-9a-fA-F:.]+\]):[0-9]{1,5}$`, an IPv6 host in brackets). The operator publishes nothing itself: the platform operator exposes the broker port by their own means and records the address here. [RabbitMQVhost](./rabbitmqvhost-crd.md#orders-on-a-target-cluster) orders on a target cluster alone read it, and only while the bus accepts clear text. No webhook rule. |
-| `publishedMessagingTLSEndpoint` | `string` | No | `""` | The address, `host:port`, of the TLS listener for the same consumers, with the same bounds and pattern. It is a field of its own because the broker listens on two ports. The operator requests the server certificate of a bus it owns with this host as a subject alternative name, a DNS name or an IP address. An order on a target cluster needs one of the two addresses, and on a bus that refuses clear text this one; without it the order reports `MessagingNotPublished`. No webhook rule. |
+| `publishedMessagingTLSEndpoint` | `string` | No | `""` | The address, `host:port`, of the TLS listener for the same consumers, with the same bounds and pattern. It is a field of its own because the broker listens on two ports. The operator requests the server certificate of a bus it owns with this host as a subject alternative name, a DNS name or an IP address. An order on a target cluster needs one of the two addresses, and on a bus that refuses clear text this one; without it the order reports `MessagingNotPublished`. [`services.nova.remoteCompute`](#servicenovaremotecomputespec) beside a managed bus requires the field, and the compute clusters connect to this address. The ControlPlane never writes the certificate of an adopted bus, so the owner of that bus has to add the host to it. |
 
 <!-- DECISION: `database`/`cache` Required flipped from Yes to No because the
      defaulting webhook now constructs a managed-mode block when the field is omitted.
@@ -372,8 +372,10 @@ Brownfield mode (`secretRef`) points at a Secret that already holds a complete
 
 A managed bus also serves [RabbitMQVhost](./rabbitmqvhost-crd.md) orders: a
 vhost and a user of its own per order, created through the RabbitMQ Messaging
-Topology Operator. A brownfield bus serves none, because the operator holds no
-admin account on it. An order on a target cluster reaches the bus at
+Topology Operator. The same operator creates the user of the compute clusters while
+[`services.nova.remoteCompute`](#servicenovaremotecomputespec) is set. A brownfield
+bus serves neither, because the operator holds no admin account on it. An order on a
+target cluster reaches the bus at
 [`publishedMessagingTLSEndpoint`](#infrastructurespec), or at
 `publishedMessagingEndpoint` while the bus accepts clear text.
 
@@ -474,11 +476,10 @@ ControlPlane as its owner, is used as it is. The operator does not write it. If 
 report `MessagingServesNoTLS` until it does or the block says `mode: disabled`.
 
 In brownfield mode the listeners of the broker belong to whoever runs it. The
-operator does not check that the broker serves TLS. A brownfield bus with a bundle
-is also the precondition of
-[`services.nova.remoteCompute`](#servicenovaremotecomputespec): a compute cluster
-reaches the bus across a cluster boundary, and it verifies the broker with this
-bundle.
+operator does not check that the broker serves TLS.
+[`services.nova.remoteCompute`](#servicenovaremotecomputespec) needs the bundle on
+such a bus: a compute cluster reaches the bus across a cluster boundary, and it
+verifies the broker with this bundle.
 
 ---
 
@@ -604,7 +605,6 @@ validating webhook is bypassed) and mirrored by the validating webhook; see
 | `gateway` | [`*commonv1.GatewaySpec`](#gatewayspec) | No | `nil` | Exposes the projected Keystone API externally via a Gateway API HTTPRoute. When `nil`, no HTTPRoute is projected and the Keystone API is reachable in-cluster only (its ClusterIP Service). When set, the reconciler projects it onto the Keystone CR's `spec.gateway`, so the Keystone operator attaches an HTTPRoute to the referenced Gateway. When a `gateway` is set its `hostname` must be non-empty — enforced at admission by the validating webhook (see [Validation Rules](#validation-rules)). |
 | `publicEndpoint` | `string` | No | `""` | Externally routable Keystone identity endpoint URL (e.g. `https://keystone.example.com/v3`). Projected into the Keystone bootstrap (`--bootstrap-public-url`) and used for the K-ORC identity catalog Endpoint, so external clients resolve the same URL Keystone advertises. When set, it must be an HTTP(S) URL (`+kubebuilder:validation:Pattern=^https?://`), so a malformed endpoint fails at admission rather than wedging the projected Keystone CR. When empty and `gateway` is set, the reconciler derives `https://{gateway.hostname}/v3` (the default-443 form); set it explicitly when the externally reachable port differs (e.g. a kind host-port mapping like `:8443`). |
 | `federationProxyImage` | [`*commonv1.ImageSpec`](../keystone/keystone-crd.md#imagespec) | No | `nil` | Overrides the `mod_auth_openidc` sidecar image projected onto the Keystone child's `spec.federation.proxyImage`. When `nil` the reconciler projects `ghcr.io/c5c3/keystone-federation-proxy:latest`. That default is a **mutable tag**: it names no `pullPolicy`, so it resolves to `Always` unless `spec.imagePullPolicy` or the keystone-operator's default names another, every node then re-pulls it on each pod start, and a locally built sidecar cannot be exercised. Override it with a digest-carrying `ImageSpec` for the immutable pin published images are expected to carry. Inert until a federation-typed `KeystoneIdentityBackend` attaches. Forbidden in External mode (CEL + webhook). |
-| `remoteCompute` | [`*ServiceNovaRemoteComputeSpec`](#servicenovaremotecomputespec) | No | `nil` (compute clusters receive the in-cluster contract) | Makes the compute contract resolvable from a compute cluster. The projected child publishes a second contract whose addresses leave the cluster, and the ControlPlane mirrors that one, instead of the in-cluster one, onto compute clusters. Admitted only beside a brownfield bus with `tls`, a published https Keystone, and published siblings (webhook). |
 | `databaseCredentialsMode` | `string` (`Static` \| `Dynamic`) | No | `""` (inherits `spec.infrastructure.database.credentialsMode`) | Per-service override of the ControlPlane-wide credentials mode for the managed **shared** database, so a staged migration can run Keystone on one mode while another service (e.g. Glance) stays on the other. Empty (the default) **inherits** the shared mode — deliberately **not** materialized by the defaulting webhook, so "inherit" stays distinguishable from an explicit override. A `Dynamic` override is **rejected** when the Keystone service declares a [dedicated](#dedicatedbackingservices) database (dedicated is `Static`-only — set `dedicatedBackingServices.database.credentialsMode` instead; see [Credential modes](#credential-modes)) and when the shared database is **brownfield** (`clusterRef` unset); `Static` is always admitted. **Forbidden in External mode (CEL + webhook)** — no managed database is provisioned there, so there is no credentials mode to override. |
 | `dedicatedBackingServices` | [`*KeystoneDedicatedBackingServicesSpec`](#dedicatedbackingservices) | No | `nil` (shares the ControlPlane-wide instances) | Opts the Keystone service **out** of the shared `spec.infrastructure` instances and gives it backing services of its own. Forbidden in External mode (CEL + webhook): no backing services are provisioned at all there. |
 | `namespace` | [`*ServiceNamespaceSpec`](#service-namespaces) | No | `nil` (placed in the ControlPlane's namespace) | Places the Keystone service — and the backing services, secret store, and credential material that follow it — in a namespace of its own. Create-only. In External mode it is admitted only together with `adoption` (CEL + webhook), and then names the namespace the adopted Keystone will run in; see [Placing an adopted Keystone](#placing-an-adopted-keystone). See [Service Namespaces](#service-namespaces). |
@@ -2022,9 +2022,10 @@ compute cluster rather than from inside the control plane, and the agent that
 dials it signs every request with a secret both sides have to hold.
 `consoleProxy` sizes and publishes the noVNC console proxy, a browser-facing
 bridge to the hypervisors no other service runs, and `dbArchive` tunes the
-archive of the rows Nova soft-deletes instead of removing. `remoteCompute` hands
-over what the ControlPlane cannot derive for the compute contract: the external
-listener of the bus, and optionally the CA bundle of the public endpoints.
+archive of the rows Nova soft-deletes instead of removing. `remoteCompute` makes
+the compute contract usable from other clusters. It hands over what the
+ControlPlane cannot derive for that: the external URL of a brownfield bus, and
+optionally the CA bundle of the public endpoints.
 `hypervisorOperator` provisions the Keystone account
 openstack-hypervisor-operator runs as on the compute clusters.
 
@@ -2042,6 +2043,7 @@ per-field External-mode forbid-rules.
 | `metadataSharedSecretRef` | [`*commonv1.SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | No | `nil` (the ControlPlane generates the value) | References a Secret holding the value the Neutron metadata agent signs proxied requests with, which reaches the metadata API of the compute service as `[neutron] metadata_proxy_shared_secret` through an environment variable and is carried by every agent that proxies to it. Leaving it `nil` has the ControlPlane generate the secret and hand it to the child (see [The generated metadata shared secret](#the-generated-metadata-shared-secret)). Supply one when the value has to be seeded from outside this ControlPlane's reach: a metadata request signed with a value only one side knows is rejected, so both sides have to resolve the same Secret. Naming the generated Secret `{controlplane.Name}-nova-metadata-secret` itself keeps it generated. Whichever Secret it names, an agent on a compute cluster reads the value from the copy `{controlplane.Name}-nova-metadata-agent-secret` the ControlPlane delivers there. The shared type rejects an empty `name`. |
 | `databaseCredentialsMode` | `string` (`Static` \| `Dynamic`) | No | `""` (inherits `spec.infrastructure.database.credentialsMode`) | Per-service override of the ControlPlane-wide credentials mode for the managed **shared** database, so a staged migration can run Nova on one mode while another service stays on the other. It applies to **both** database blocks the compute service holds: the Nova CRD rejects a child whose `apiDatabase` and `database` carry different modes, so one value covers both. Empty (the default) **inherits** the shared mode, and is not materialized by the defaulting webhook, so "inherit" stays distinguishable from an explicit override. A `Dynamic` override is **rejected** when Nova declares a [dedicated](#novadedicatedbackingservicesspec) database (dedicated is `Static`-only) and when the shared database is **brownfield** (`clusterRef` unset); `Static` is always admitted. |
 | `dbArchive` | [`*ServiceNovaDBArchiveSpec`](#servicenovadbarchivespec) | No | `nil` | Tunes the recurring archive of the compute service's soft-deleted rows, projected onto the child's `spec.dbArchive`. A nil block resolves exactly like an empty one, so the archive runs on every projected Nova. |
+| `remoteCompute` | [`*ServiceNovaRemoteComputeSpec`](#servicenovaremotecomputespec) | No | `nil` (compute clusters receive the in-cluster contract) | Makes the compute contract resolvable from a compute cluster. The projected child publishes a second contract whose addresses leave the cluster, and the ControlPlane mirrors that one, instead of the in-cluster one, onto compute clusters. Admitted beside a managed bus with `spec.infrastructure.publishedMessagingTLSEndpoint`, or beside a brownfield bus with `tls` and a `transportURLSecretRef`. Both need a published https Keystone and published siblings (webhook). |
 | `hypervisorOperator` | [`*ServiceNovaHypervisorOperatorSpec`](#servicenovahypervisoroperatorspec) | No | `nil` | Opt-in marker with no fields. `{}` provisions the Keystone account openstack-hypervisor-operator authenticates as (user `hypervisor-operator`, role `admin`) and delivers its credentials as `{controlplane.Name}-nova-hypervisor-operator-auth` beside the Nova and on every compute cluster a `NovaCompute` of it runs on. Removing the block deletes the account. |
 | `extraConfig` | `map[string]map[string]string` | No | `nil` | Free-form INI sections for the compute service. Merged **key by key** with `spec.globalExtraConfig` (this per-service value winning per key) and the merged result projected onto the child's `spec.extraConfig`, which carries the `nova.conf` sections. Admission runs shape, operator-owned-key, and option-catalog checks on the merged block. See [ExtraConfig admission checks](#extraconfig-admission-checks). |
 | `errorTracking` | [`*ServiceErrorTrackingSpec`](#serviceerrortrackingspec) | No | `nil` (inherits `spec.errorTracking`) | Overrides `spec.errorTracking` for the compute service, field by field, or switches error tracking off for it. The reconciler projects the merged block onto the Nova child's `spec.errorTracking`. |
@@ -2067,22 +2069,31 @@ disabled proxy for the same reason: the Nova CRD rejects a
 
 ### ServiceNovaRemoteComputeSpec
 
-Hands the ControlPlane the external address of the message bus. The compute
-contract the Nova child publishes names in-cluster addresses: the broker's
-Service, the in-cluster Keystone, and the `internal` catalog rows. A
-`nova-compute` on a compute cluster reaches none of them. The ControlPlane knows
-the public addresses it registers in the catalog, but not how the platform
-exposes the broker outside the cluster, or who signed the Gateway's
-certificates. The platform hands over the URL and, for a private CA, the bundle,
-and the ControlPlane derives the rest.
+Gives compute clusters a contract they can use. The compute contract the Nova
+child publishes names in-cluster addresses: the broker's Service, the in-cluster
+Keystone, and the `internal` catalog rows. A `nova-compute` on a compute cluster
+reaches none of them. The ControlPlane knows the public addresses it registers in
+the catalog. Where the URL of the bus comes from depends on the bus:
+
+- **Managed bus** (`spec.infrastructure.messaging.clusterRef`). The block may be
+  empty. The platform publishes port 5671 of the bus, and
+  `spec.infrastructure.publishedMessagingTLSEndpoint` names that address. The
+  ControlPlane creates one broker user for all compute clusters and builds the URL.
+  This needs the RabbitMQ Messaging Topology Operator.
+- **Brownfield bus** (`secretRef`). The ControlPlane does not know how the platform
+  exposes the broker outside the cluster, so the platform hands over the complete
+  URL in `transportURLSecretRef`.
+
+The ControlPlane also cannot know who signed the Gateway's certificates. For a
+private CA, the platform hands over the bundle.
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `transportURLSecretRef` | [`commonv1.SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | Yes | `key: transport_url` | A Secret in the ControlPlane's namespace on the management cluster holding the complete `rabbit://` URL of the broker's external TLS listener, with the same user, password and vhost as `spec.infrastructure.messaging.secretRef`. The ControlPlane reads it and never writes it. The listener's certificate must chain to the CA bundle `spec.infrastructure.messaging.tls` names, because the remote contract carries no other bundle for the broker. The shared type rejects an empty `name`. |
+| `transportURLSecretRef` | [`*commonv1.SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | Beside a brownfield bus | `nil`; `key: transport_url` when set | Refused beside a managed bus. A Secret in the ControlPlane's namespace on the management cluster holding the complete `rabbit://` URL of the broker's external TLS listener, with the same user, password and vhost as `spec.infrastructure.messaging.secretRef`. The ControlPlane reads it and never writes it. The listener's certificate must chain to the CA bundle `spec.infrastructure.messaging.tls` names, because the remote contract carries no other bundle for the broker. The shared type rejects an empty `name`. |
 | `endpointCABundleSecretRef` | [`*commonv1.SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | No | `nil` (the system trust store of the consumers) | A Secret in the ControlPlane's namespace on the management cluster holding the PEM CA bundle that verifies the public Keystone endpoint and every public catalog row a compute cluster dials. The ControlPlane reads it and never writes it. The bundle replaces the system trust store of its consumers for their OpenStack calls, so whoever can write the Secret chooses the servers every compute sends the `nova` service-user password to. An empty `key` is read as `ca.crt`, and no webhook fills it in. The shared type rejects an empty `name`. |
 
-While the block is set, the reconciler delivers the handed URL into the Nova
-namespace as `{controlplane.Name}-nova-remote-messaging`, and projects the child's
+While the block is set, the reconciler delivers the URL into the Nova namespace as
+`{controlplane.Name}-nova-remote-messaging`, and projects the child's
 `spec.remoteCompute` as the public Keystone URL (`publicEndpoint`, else
 `https://{gateway.hostname}/v3`) paired with that Secret. With
 `endpointCABundleSecretRef` it also delivers the bundle as
@@ -2107,8 +2118,10 @@ the webhook:
 
 | Field | Type | Message |
 | --- | --- | --- |
-| `spec.services.nova.remoteCompute` | `field.Forbidden` | `requires a brownfield bus with tls (spec.infrastructure.messaging.secretRef and spec.infrastructure.messaging.tls): a ControlPlane does not hand the address and the CA of its managed RabbitmqCluster to a compute cluster` |
-| `spec.infrastructure.messaging.tls` | `field.Required` | `is required when services.nova.remoteCompute is set: a compute cluster reaches the bus across a cluster boundary and verifies the broker against this CA bundle` |
+| `spec.services.nova.remoteCompute.transportURLSecretRef` (managed bus) | `field.Forbidden` | `must not be set beside a managed bus (spec.infrastructure.messaging.clusterRef): the ControlPlane creates a broker user of its own for the compute clusters and builds the URL from spec.infrastructure.publishedMessagingTLSEndpoint` |
+| `spec.infrastructure.publishedMessagingTLSEndpoint` (managed bus) | `field.Required` | `is required when services.nova.remoteCompute is set beside a managed bus: a compute cluster reaches the TLS listener of the broker at this address` |
+| `spec.services.nova.remoteCompute.transportURLSecretRef` (brownfield bus) | `field.Required` | `is required when services.nova.remoteCompute is set beside a brownfield bus (spec.infrastructure.messaging.secretRef): the ControlPlane does not know at which address a compute cluster reaches that broker` |
+| `spec.infrastructure.messaging.tls` (brownfield bus) | `field.Required` | `is required when services.nova.remoteCompute is set: a compute cluster reaches the bus across a cluster boundary and verifies the broker against this CA bundle` |
 | `spec.infrastructure.messaging.tls.mode` | `field.Invalid` | `must not be disabled when services.nova.remoteCompute is set: a compute cluster reaches the bus across a cluster boundary` |
 | `spec.services.keystone.publicEndpoint` (absent or unpublished Keystone) | `field.Required` | `one of publicEndpoint or gateway is required when services.nova.remoteCompute is set: a compute cluster authenticates against the public Keystone URL` |
 | `spec.services.keystone.publicEndpoint` (`http://`) | `field.Invalid` | `must use scheme https when services.nova.remoteCompute is set: every compute cluster sends the nova service-user password to this URL across a cluster boundary` |
@@ -2120,7 +2133,31 @@ catalog row without a `publicEndpoint` or a `gateway` falls back to the in-clust
 Service URL, which no compute cluster resolves.
 
 Clearing the block while compute clusters are attached switches the mirror back to
-the in-cluster contract, whose addresses those clusters cannot reach.
+the in-cluster contract, whose addresses those clusters cannot reach. Beside a
+managed bus the ControlPlane also deletes the broker user, and the broker closes its
+connections. That does not wait for Keystone, Placement or Nova to be ready.
+
+#### The broker user of the compute clusters
+
+Beside a managed bus the ControlPlane writes three objects into its own namespace,
+all named `{controlplane.Name}-nova-remote-compute`: a Secret with a generated
+password, a `User` and a `Permission` of the Messaging Topology Operator. The broker
+user has the same name. All compute clusters of the ControlPlane share it. It has no
+tags, so the management API refuses it, and it may configure, write and read
+everything in the vhost `/`, where the services of the ControlPlane exchange their
+messages. No compute cluster gets the administrator account of the bus.
+
+`{controlplane.Name}-nova-remote-messaging` then carries
+`rabbit://{controlplane.Name}-nova-remote-compute:<password>@<publishedMessagingTLSEndpoint>/`.
+The remote contract verifies the broker with the bundle the services of the
+ControlPlane use. The certificate of a bus the ControlPlane owns carries the host of
+the published address. The owner of an adopted bus has to add that host. Whatever
+publishes the port has to pass TLS through to the broker.
+
+To rotate the password, delete the Secret
+`{controlplane.Name}-nova-remote-compute`. The ControlPlane generates a new one, and
+the new URL reaches every compute cluster (see
+[Rotation](../../guides/nova/connect-a-compute-cluster.md#rotation)).
 
 ### ServiceNovaDBArchiveSpec
 
@@ -4333,9 +4370,11 @@ short-circuit on the first error.
 | Projected Cinder name bound | `metadata.name` | `field.Invalid` | The projected child `{controlplane.Name}-cinder` would exceed the 43-character `metadata.name` cap the Cinder CRD enforces, which is itself the 52-character CronJob bound minus the `-db-purge` suffix of the purge CronJob. The ControlPlane name may therefore be at most 36 characters while `services.cinder` is set. Runs on create and on the update that newly declares `services.cinder`, for the reason the Neutron bound above is also gated. **Webhook-only.** |
 | Nova needs Placement, Neutron and Glance | `spec.services.placement`, `spec.services.neutron`, `spec.services.glance` | `field.Required` | `services.nova` is set while one of the three siblings is not. Each message names what the compute service does with it: Placement, "Nova claims every instance's resources in Placement before it boots"; Neutron, "Nova creates and binds a port for every instance"; Glance, "Nova reads the image of every instance it boots". They are the first cross-service dependency rules on the ControlPlane, and errors rather than warnings because the child addresses its siblings by naming convention, so a missing one fails every boot with nothing on the plane naming the cause. **Cross-field, webhook-only.** |
 | Nova needs the shared bus | `spec.infrastructure.messaging` | `field.Required` | `services.nova` is set while `spec.infrastructure` carries no `messaging` block: "is required when services.nova is set: the Nova CRD requires spec.messaging, and the ControlPlane derives the child's transport URL from the shared bus". Reported by the same `validateMessagingConsumers` as the Neutron and Cinder rules above, once per declared consumer. **Cross-field, webhook-only.** |
-| Nova remote compute needs a brownfield bus | `spec.services.nova.remoteCompute` | `field.Forbidden` | `services.nova.remoteCompute` is set beside a managed bus (`spec.infrastructure.messaging.clusterRef`): "requires a brownfield bus with tls (spec.infrastructure.messaging.secretRef and spec.infrastructure.messaging.tls): a ControlPlane does not hand the address and the CA of its managed RabbitmqCluster to a compute cluster". **Cross-field, webhook-only.** |
+| Nova remote compute builds the URL of a managed bus | `spec.services.nova.remoteCompute.transportURLSecretRef` | `field.Forbidden` | The reference is set beside a managed bus (`spec.infrastructure.messaging.clusterRef`): "must not be set beside a managed bus (spec.infrastructure.messaging.clusterRef): the ControlPlane creates a broker user of its own for the compute clusters and builds the URL from spec.infrastructure.publishedMessagingTLSEndpoint". **Cross-field, webhook-only.** |
+| Nova remote compute needs a published managed bus | `spec.infrastructure.publishedMessagingTLSEndpoint` | `field.Required` | `services.nova.remoteCompute` is set beside a managed bus and the address is empty: "is required when services.nova.remoteCompute is set beside a managed bus: a compute cluster reaches the TLS listener of the broker at this address". **Cross-field, webhook-only.** |
+| Nova remote compute needs the URL of a brownfield bus | `spec.services.nova.remoteCompute.transportURLSecretRef` | `field.Required` | `services.nova.remoteCompute` is set beside a brownfield bus (`spec.infrastructure.messaging.secretRef`) without the reference: "is required when services.nova.remoteCompute is set beside a brownfield bus (spec.infrastructure.messaging.secretRef): the ControlPlane does not know at which address a compute cluster reaches that broker". **Cross-field, webhook-only.** |
 | Nova remote compute needs a verified bus | `spec.infrastructure.messaging.tls` | `field.Required` | `services.nova.remoteCompute` is set beside a brownfield bus without `tls`: "is required when services.nova.remoteCompute is set: a compute cluster reaches the bus across a cluster boundary and verifies the broker against this CA bundle". A missing messaging block is left to the shared-bus rule above. **Cross-field, webhook-only.** |
-| Nova remote compute needs an encrypted bus | `spec.infrastructure.messaging.tls.mode` | `field.Invalid` | `services.nova.remoteCompute` is set beside a brownfield bus with `tls.mode: disabled`: "must not be disabled when services.nova.remoteCompute is set: a compute cluster reaches the bus across a cluster boundary". **Cross-field, webhook-only.** |
+| Nova remote compute needs an encrypted bus | `spec.infrastructure.messaging.tls.mode` | `field.Invalid` | `services.nova.remoteCompute` is set beside a bus with `tls.mode: disabled`, managed or brownfield: "must not be disabled when services.nova.remoteCompute is set: a compute cluster reaches the bus across a cluster boundary". **Cross-field, webhook-only.** |
 | Nova remote compute needs a published Keystone | `spec.services.keystone.publicEndpoint` | `field.Required` | `services.nova.remoteCompute` is set while Keystone is absent or carries neither a `publicEndpoint` nor a `gateway`: "one of publicEndpoint or gateway is required when services.nova.remoteCompute is set: a compute cluster authenticates against the public Keystone URL". **Cross-field, webhook-only.** |
 | Nova remote compute needs an https Keystone | `spec.services.keystone.publicEndpoint` | `field.Invalid` | `services.nova.remoteCompute` is set and the Keystone `publicEndpoint` uses `http://`: "must use scheme https when services.nova.remoteCompute is set: every compute cluster sends the nova service-user password to this URL across a cluster boundary". **Cross-field, webhook-only.** |
 | Nova remote compute needs published siblings | `spec.services.{glance,placement,neutron,cinder,barbican}.publicEndpoint` | `field.Required` | `services.nova.remoteCompute` is set while Glance, Placement or Neutron, or Cinder or Barbican when declared, carries neither a `publicEndpoint` nor a `gateway`: "one of publicEndpoint or gateway is required when services.nova.remoteCompute is set: a compute cluster resolves this service through its public catalog row, which otherwise names the in-cluster Service". An undeclared Glance, Placement or Neutron is left to the dependency rule above. **Cross-field, webhook-only.** |
@@ -5136,7 +5175,7 @@ Set by `reconcileInfrastructure`.
 | `False` | `MemcachedError` | Error create-or-updating the Memcached child. |
 | `False` | `WaitingForMessaging` | The managed `RabbitmqCluster` is ensured but does not report `AllReplicasReady` yet. Message: `RabbitmqCluster "<name>" in namespace "<ns>" (spec.infrastructure.messaging) is not ready`. |
 | `False` | `RabbitMQError` | Error create-or-updating the `RabbitmqCluster` child. Message: `ensuring RabbitmqCluster "<name>" in namespace "<ns>" (spec.infrastructure.messaging): <error>`. A cluster that does not serve the `rabbitmq.com` CRD fails closed here, with a `no matches for kind` error from the `Get`. An unauthorised scale-down lands here too: the declared `replicas` is below the owned cluster's and `c5c3.io/allow-messaging-recreate` is not set, so the destructive recreate is refused and the error names the annotation. |
-| `False` | `FinalizingMessaging` | On deletion, the managed `RabbitmqCluster` has been deleted by the teardown (foreground propagation) and the ControlPlane finalizer waits for the RabbitMQ Cluster Operator to release its own finalizer on it before releasing; see [Owner-ref / GC model](./controlplane-reconciler.md#owner-ref-gc-model). Message: `waiting for the managed RabbitmqCluster "<name>" to be deleted before releasing the ControlPlane`. |
+| `False` | `FinalizingMessaging` | On deletion, the managed `RabbitmqCluster` has been deleted by the teardown (foreground propagation) and the ControlPlane finalizer waits for the RabbitMQ Cluster Operator to release its own finalizer on it before releasing; see [Owner-ref / GC model](./controlplane-reconciler.md#owner-ref-gc-model). Message: `waiting for the managed RabbitmqCluster "<name>" to be deleted before releasing the ControlPlane`. The deletion of a ControlPlane on an adopted bus reports the same reason while the Messaging Topology Operator deletes the broker user of the compute clusters. Message: `waiting for the Messaging Topology Operator to delete the broker user of the compute clusters (User "<name>") before releasing the ControlPlane`. |
 | `True` | `ExternallyManaged` | `services.keystone.mode` is `External`: identity is managed against `services.keystone.external.authURL`, so no MariaDB/Memcached is provisioned. |
 | `False` | `InfrastructureNotConfigured` | `spec.infrastructure` is unset on a **non**-External ControlPlane. The validating webhook requires the block outside External mode, so this only fires for a webhook-bypassed CR; it fails closed rather than dereferencing the nil block. |
 
@@ -5380,10 +5419,11 @@ service account. Neutron and Glance are required beside the block at admission
 but gate nothing here; Cinder and Barbican are optional siblings that switch the
 child's `endpoints.cinder` and `endpoints.barbican` on. Once gated through, the
 pass delivers the shared message bus into the namespace the compute service runs
-in (and, while `services.nova.remoteCompute` is set, the handed external bus URL
-as `{controlplane.Name}-nova-remote-messaging` and, when one was handed over, the
-endpoint CA bundle as `{controlplane.Name}-nova-remote-endpoint-ca`), ensures the
-two DB credentials
+in (and, while `services.nova.remoteCompute` is set, the bus URL of the compute
+clusters as `{controlplane.Name}-nova-remote-messaging`, with
+[their broker user](#the-broker-user-of-the-compute-clusters) on a managed bus, and,
+when one was handed over, the endpoint CA bundle as
+`{controlplane.Name}-nova-remote-endpoint-ca`), ensures the two DB credentials
 the `nova_api` and cell schemas take, and generates the metadata shared secret
 before it projects the child, so everything the child references exists by the
 time the nova operator resolves it. Past the child's readiness it delivers the
@@ -5407,8 +5447,8 @@ Managed-mode Keystone.
 | `False` | `WaitingForMessagingCABundle` | The CA certificates the service verifies the bus with are not there: the Secret that `spec.infrastructure.messaging.tls` names, the trust anchors of the ControlPlane for an owned bus, or `ca.crt` beside the server certificate of an adopted one. The Secret of a bus named by `clusterRef` also has to hold PEM certificates and nothing else. Requeue 15s. |
 | `False` | `MessagingServesNoTLS` | `clusterRef` names a `RabbitmqCluster` without `spec.tls.secretName` that the ControlPlane does not own. Nothing is written until it serves TLS or `messaging.tls.mode` is `disabled`. Requeue 15s. |
 | `False` | `NovaMessagingError` | Error resolving the shared transport URL, writing either messaging Secret into the Nova namespace, or removing the stale CA mirror of a bus that went back to clear text. |
-| `False` | `WaitingForRemoteMessaging` | `services.nova.remoteCompute` is set but the handed Secret, or its key, is missing or empty. The message is prefixed `services.nova.remoteCompute.transportURLSecretRef:`. No child is written this pass, so the child never names a Secret that is not there. Requeue 15s. |
-| `False` | `NovaRemoteMessagingError` | The handed URL is not a `rabbit://` URL (the message names the scheme, never the URL), or writing `{controlplane.Name}-nova-remote-messaging` into the Nova namespace failed, or deleting it after `services.nova.remoteCompute` was removed failed. |
+| `False` | `WaitingForRemoteMessaging` | `services.nova.remoteCompute` is set, and the bus URL of the compute clusters is not there yet. Beside a brownfield bus the handed Secret, or its key, is missing or empty, and the message is prefixed `services.nova.remoteCompute.transportURLSecretRef:`. Beside a managed bus the message names what is missing: the published address, TLS on the connections of the services (with `status.messagingTLS.phase`), the `User` or `Permission` that is not `Ready` or is being deleted, the `Permission` that is older than its `User`, or the Messaging Topology Operator. No child is written this pass, so the child never names a Secret that is not there. Requeue 15s. |
+| `False` | `NovaRemoteMessagingError` | The handed URL is not a `rabbit://` URL (the message names the scheme, never the URL), or the published address is not a host and a port. The Messaging Topology Operator cannot create the `User` or the `Permission`; the message carries its reason. Or a read, a write or a delete of the broker user's objects or of `{controlplane.Name}-nova-remote-messaging` failed. |
 | `False` | `WaitingForRemoteEndpointCA` | `services.nova.remoteCompute.endpointCABundleSecretRef` is set but the handed Secret is missing, or its key is absent or empty. The message is prefixed `services.nova.remoteCompute.endpointCABundleSecretRef:`. No child is written this pass, so the child never names a Secret that is not there. The hypervisor operator's auth Secret waits under the same reason when the bundle goes missing after the child was written. Requeue 15s. |
 | `False` | `NovaRemoteEndpointCAError` | Reading the handed bundle failed for another reason, writing `{controlplane.Name}-nova-remote-endpoint-ca` into the Nova namespace failed, or deleting it after the reference or the block was removed failed. |
 | `False` | `TargetClusterUnavailable` | The cluster the Nova namespace lives on did not resolve, so the copy of the error tracking DSN, the messaging Secrets, the endpoint CA Secret, the registration's credential mirror, the DB-credential objects, the metadata generator pair, a compute-config mirror, or the hypervisor operator's auth Secret or one of its copies cannot be written there. The same reason covers the cluster of a metadata agent that asks for the shared-secret copy; the message then names the namespace and the cluster of every such cluster that did not resolve. The resolver's own message is relayed. Requeue 15s from the bus delivery, the metadata secret and the compute-config mirror, 10s from the registration mirror and the DB credentials. |
@@ -5902,7 +5942,7 @@ flows one ControlPlane needs are:
 | each service's namespace | its own database | `3306` | the service's DB connection |
 | each service's namespace | its own cache | `11211` | the service's cache connection |
 | a gateway namespace | the exposed service's namespace | the service port | external ingress via Gateway API |
-| each compute cluster's nodes | the platform's external bus listener | the port of the `services.nova.remoteCompute` transport URL | `nova-compute` RPC over TLS, only while `services.nova.remoteCompute` is set |
+| each compute cluster's nodes | the platform's external bus listener | the port of `publishedMessagingTLSEndpoint` for a managed bus, or of the handed transport URL | `nova-compute` RPC over TLS, only while `services.nova.remoteCompute` is set |
 | each compute cluster's nodes | the Gateway that publishes Keystone, Placement, Neutron and Glance (and Cinder and Barbican when declared) | its listener port | `nova-compute` authenticates against Keystone and calls each service through its public catalog row, only while `services.nova.remoteCompute` is set |
 
 The two compute-cluster flows are filtered elsewhere. `nova-compute` runs with

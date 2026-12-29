@@ -5,8 +5,10 @@
 # Deploy the RabbitMQ Messaging Topology Operator, the controller behind the
 # rabbitmq.com/v1beta1 Vhost, User and Permission CRDs. The c5c3-operator writes
 # one Vhost and, per credential generation, one User and one Permission for
-# every RabbitMQVhost order, in the namespace of the RabbitmqCluster they name,
-# and this operator creates them on the broker through its management API.
+# every RabbitMQVhost order, and one User and one Permission for the compute
+# clusters of a ControlPlane with services.nova.remoteCompute on a managed bus.
+# All of them are in the namespace of the RabbitmqCluster they name, and this
+# operator creates them on the broker through its management API.
 #
 # DECISION: a Flux Kustomization (kustomize.toolkit.fluxcd.io), not a
 # HelmRelease, for the reason releases/rabbitmq-cluster-operator.yaml gives:

@@ -398,6 +398,18 @@ kubectl patch controlplane controlplane -n openstack --type merge -p \
 The phase goes over `ClearTextRollout` to `Disabled`. The services return to port 5672,
 and the TLS listeners stay for the orders that use them.
 
+Admission refuses `tls.mode: disabled` while the ControlPlane sets
+`services.nova.remoteCompute`, because compute clusters reach the bus from outside.
+Remove that block first, or in the same patch:
+
+```bash
+kubectl patch controlplane controlplane -n openstack --type merge -p \
+  '{"spec":{"services":{"nova":{"remoteCompute":null}},"infrastructure":{"messaging":{"tls":{"mode":"disabled"}}}}}'
+```
+
+This cuts off every compute cluster. The operator deletes their broker user, and
+their `nova-compute` services go down until you set the block again.
+
 ### Messaging Topology Operator of your own
 
 The Messaging Topology Operator verifies the bus it talks to, and it knows only the CA
@@ -447,7 +459,11 @@ on a control plane you can lose.
    kubectl annotate controlplane controlplane -n openstack c5c3.io/allow-messaging-restart=true
    ```
 
-2. Set `spec.infrastructure.messaging.tls.mode: disabled`, as above.
+2. Remove `services.nova.remoteCompute` if the ControlPlane sets it, and set
+   `spec.infrastructure.messaging.tls.mode: disabled`, as above. An older webhook
+   refuses the block beside `clusterRef`, and the older CRD requires
+   `transportURLSecretRef` in it. Remove the block also before a downgrade to a version
+   that knows TLS on the bus but not `remoteCompute` beside a managed one.
 3. Wait for the phase `Disabled`. Then check that the nodes have no TLS between them.
    Neither command may print anything:
 
