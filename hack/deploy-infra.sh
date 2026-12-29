@@ -1823,9 +1823,9 @@ preflight_checks() {
   # applies a FluxInstance via kubectl, and source reconciles use kubectl
   # annotate. The external-cluster mode creates no kind cluster and loads no
   # image into one, so it needs neither docker nor kind.
-  local required=(docker kind kubectl jq)
+  local required=(docker kind kubectl jq curl)
   if [[ "${EXTERNAL_CLUSTER}" == "true" ]]; then
-    required=(kubectl jq)
+    required=(kubectl jq curl)
   fi
   local cmd
   for cmd in "${required[@]}"; do
@@ -3648,8 +3648,17 @@ main() {
   # would abort the script under `set -euo pipefail` with 'no matches for kind
   # "HelmRepository" in version "source.toolkit.fluxcd.io/v1"'.
   log "=== Step 2/8: Install flux-operator + apply FluxInstance ==="
-  kubectl apply -f \
-    "https://github.com/controlplaneio-fluxcd/flux-operator/releases/download/${FLUX_OPERATOR_VERSION}/install.yaml"
+  # curl fetches the manifest because kubectl gives a URL three tries, one second
+  # apart, and then ends the run.
+  local flux_operator_url="https://github.com/controlplaneio-fluxcd/flux-operator/releases/download/${FLUX_OPERATOR_VERSION}/install.yaml"
+  local flux_operator_manifest
+  flux_operator_manifest="$(mktemp -t cobaltcore-flux-operator.XXXXXX.yaml)"
+  if ! curl -fsSL --retry 6 --retry-all-errors -o "${flux_operator_manifest}" "${flux_operator_url}"; then
+    log "ERROR: failed to download the flux-operator manifest from ${flux_operator_url}"
+    exit 1
+  fi
+  kubectl apply -f "${flux_operator_manifest}"
+  rm -f "${flux_operator_manifest}"
   kubectl apply -f "${REPO_ROOT}/deploy/bases/operators/namespaces.yaml"
   kubectl apply -f "${REPO_ROOT}/deploy/bases/flux/fluxinstance.yaml"
   wait_for_fluxinstance "${HELMRELEASE_TIMEOUT}"

@@ -145,6 +145,7 @@ stub_path() {
   stub_on kubectl 'config current-context*' --out lab
   stub_on docker '*'
   stub_on kind '*'
+  stub_on curl '*'
 }
 
 # ---------------------------------------------------------------------------

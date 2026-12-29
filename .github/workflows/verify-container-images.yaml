@@ -51,7 +51,7 @@ jobs:
           YQ_VERSION: v4.55.1
           YQ_SHA256: 6e92be74575f4a03255b0aff9f7fcba37071a26c955387d4f62ca21ed4e190e9
         run: |
-          sudo wget -qO /usr/local/bin/yq "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64"
+          sudo curl -fsSL --retry 6 --retry-all-errors -o /usr/local/bin/yq "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64"
           echo "${YQ_SHA256}  /usr/local/bin/yq" | sha256sum --check --strict
           sudo chmod +x /usr/local/bin/yq
           yq --version

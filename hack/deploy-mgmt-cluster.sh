@@ -92,7 +92,7 @@ log() {
 preflight_checks() {
   log "Running pre-flight checks..."
 
-  for cmd in docker kind kubectl; do
+  for cmd in docker kind kubectl curl; do
     if ! command -v "${cmd}" &>/dev/null; then
       log "ERROR: '${cmd}' is not installed or not in PATH."
       exit 1
@@ -242,8 +242,17 @@ main() {
   # manifest comes with it — it declares every namespace the releases below land
   # in, plus the `openstack` namespace the placed CRs live in on this side.
   log "=== Step 2/3: Install flux-operator + apply FluxInstance ==="
-  kubectl apply -f \
-    "https://github.com/controlplaneio-fluxcd/flux-operator/releases/download/${FLUX_OPERATOR_VERSION}/install.yaml"
+  # curl fetches the manifest because kubectl gives a URL three tries, one second
+  # apart, and then ends the run.
+  local flux_operator_url="https://github.com/controlplaneio-fluxcd/flux-operator/releases/download/${FLUX_OPERATOR_VERSION}/install.yaml"
+  local flux_operator_manifest
+  flux_operator_manifest="$(mktemp -t cobaltcore-flux-operator.XXXXXX.yaml)"
+  if ! curl -fsSL --retry 6 --retry-all-errors -o "${flux_operator_manifest}" "${flux_operator_url}"; then
+    log "ERROR: failed to download the flux-operator manifest from ${flux_operator_url}"
+    exit 1
+  fi
+  kubectl apply -f "${flux_operator_manifest}"
+  rm -f "${flux_operator_manifest}"
   kubectl apply -f "${REPO_ROOT}/deploy/bases/operators/namespaces.yaml"
   kubectl apply -f "${REPO_ROOT}/deploy/bases/flux/fluxinstance.yaml"
   wait_for_fluxinstance "${HELMRELEASE_TIMEOUT}"

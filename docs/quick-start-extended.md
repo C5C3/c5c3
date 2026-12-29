@@ -54,7 +54,7 @@ cluster `cobaltcore` on host port 443. The Quick Start creates a cluster of the 
 | [kubectl](https://kubernetes.io/docs/tasks/tools/) | see below |
 | [Helm](https://helm.sh/docs/intro/install/) | platform installer |
 | [jq](https://jqlang.org/download/) | platform installer |
-| [curl](https://curl.se/download.html) | required for the API and Prometheus checks |
+| [curl](https://curl.se/download.html) | required for `make deploy-infra` and the API and Prometheus checks |
 | Chainsaw | installed by `make install-test-deps`; needed for the E2E section |
 | [python-openstackclient](https://docs.openstack.org/python-openstackclient/latest/) | required for the external `openstack token issue` check |
 | [OpenSSL](https://docs.openssl.org/) CLI | required for the optional OpenBao client-certificate setup in Step 4b |
