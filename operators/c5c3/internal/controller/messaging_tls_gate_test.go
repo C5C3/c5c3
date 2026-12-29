@@ -354,6 +354,49 @@ func TestMessagingTLSGate(t *testing.T) {
 	}
 }
 
+// TestMessagingTLSGate_RemoteComputeOnTheManagedBus walks the last steps of a move to TLS
+// with services.nova.remoteCompute set and a pool on another cluster. The broker user of
+// the compute clusters, then the pods of the pool, hold the phase. The listener closes once
+// both are done and messagingPoolSettle has passed since the contract was delivered.
+func TestMessagingTLSGate_RemoteComputeOnTheManagedBus(t *testing.T) {
+	g := NewGomegaWithT(t)
+	h := messagingTLSGateHarness(t)
+	h.cp.Spec.Services.Nova.RemoteCompute = &c5c3v1alpha1.ServiceNovaRemoteComputeSpec{}
+	setPoolPods := func(status metav1.ConditionStatus) {
+		t.Helper()
+		pool := &novav1alpha1.NovaCompute{}
+		g.Expect(h.Get(t.Context(), client.ObjectKey{Namespace: "openstack", Name: "rack1"}, pool)).To(Succeed())
+		pool.Spec.TargetClusterRef = &commonv1.TargetClusterRefSpec{Name: "worker"}
+		pool.Status.Conditions[0].Status = status
+		g.Expect(h.Update(t.Context(), pool)).To(Succeed())
+	}
+	expectHeld := func(message string) {
+		t.Helper()
+		h.pass()
+		h.expect(busServices, message)
+		g.Expect(rabbitmqRefusesClearText(h.bus())).To(BeFalse())
+	}
+
+	setPoolPods(metav1.ConditionFalse)
+	novaReady := conditions.GetCondition(h.cp.Status.Conditions, conditionTypeNovaReady)
+	novaReady.Status, novaReady.Reason = metav1.ConditionFalse, reasonWaitingForRemoteMessaging
+	expectHeld("the compute contract of nova openstack/controlplane-nova is not on every cluster yet")
+
+	novaReady = conditions.GetCondition(h.cp.Status.Conditions, conditionTypeNovaReady)
+	novaReady.Status, novaReady.Reason = metav1.ConditionTrue, "NovaReady"
+	novaReady.LastTransitionTime = metav1.NewTime(h.now)
+	expectHeld("novacompute openstack/rack1 has nodes whose pod does not run with the current compute contract")
+
+	setPoolPods(metav1.ConditionTrue)
+	h.now = h.now.Add(messagingPoolSettle - time.Second)
+	expectHeld("novacompute openstack/rack1 counts from ")
+
+	h.now = h.now.Add(time.Second)
+	h.pass()
+	h.expect(busEnforce, "")
+	g.Expect(rabbitmqRefusesClearText(h.bus())).To(BeTrue())
+}
+
 // TestMessagingTLSGate_FailedListKeepsThePhase closes no listener when the gate cannot
 // tell who uses the bus.
 func TestMessagingTLSGate_FailedListKeepsThePhase(t *testing.T) {
