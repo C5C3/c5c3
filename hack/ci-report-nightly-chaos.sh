@@ -26,10 +26,13 @@
 #                                        the completed self-hosted jobs ran
 #                                        longer than BUDGET_MINUTES together
 #
-# The job "e2e-brownfield-kolla / e2e-brownfield-kolla" of #1951 runs on the
-# night as well. Its minutes stay out of the budget: a job whose name matches
-# BUDGET_EXEMPT_RE adds nothing to the self-hosted total and no row to the
-# budget table. report-nightly-brownfield-kolla files that job.
+# Two more jobs run on the night and test no chaos: "e2e-brownfield-kolla /
+# e2e-brownfield-kolla" of #1951 and "e2e-external-keystone-dumprestore /
+# e2e-external-keystone" of #1950. Their minutes stay out of the budget: a job
+# whose name matches BUDGET_EXEMPT_RE adds nothing to the self-hosted total and
+# no row to the budget table. Each has a report job of its own that files it,
+# report-nightly-brownfield-kolla and
+# report-nightly-external-keystone-dumprestore.
 #
 # A leg is a job named "e2e-chaos / e2e-chaos (<leg>, ...)", or the random
 # chaos run, the job named "e2e-chaos-random / e2e-chaos-random", which is the
@@ -120,7 +123,7 @@ records="$(printf '%s' "${listing}" | jq -rs '
 
 LEG_RE='^e2e-chaos / e2e-chaos \(([a-z0-9-]+),'
 # The jobs whose runner minutes the budget leaves out.
-BUDGET_EXEMPT_RE='^e2e-brownfield-kolla / '
+BUDGET_EXEMPT_RE='^(e2e-brownfield-kolla|e2e-external-keystone-dumprestore) / '
 RANDOM_LEG_RE='^e2e-chaos-random / e2e-chaos-random$'
 
 legs=()

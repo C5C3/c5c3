@@ -28,7 +28,8 @@
 #     scheduled run whose leg did not succeed, on ubuntu-latest with a
 #     5-minute wall, contents: read and issues: write, and the six inputs of
 #     hack/ci-report-red-run.sh; the leg passes DumpRestore and uploads its
-#     JUnit report under a name of its own;
+#     JUnit report under a name of its own, and the chaos budget leaves it out
+#     by its listing name;
 #   - no self-hosted job of ci.yaml holds issues: write, and the three report
 #     jobs, report-nightly-chaos, report-nightly-external-keystone-dumprestore
 #     (#1950) and report-nightly-brownfield-kolla (#1951), are the only
@@ -264,6 +265,14 @@ check_dumprestore_report_job() {
   assert_contains "and uploads its JUnit report under a name of its own" \
     "$(CI_YAML="$wf" job_step "$DUMPRESTORE_JOB" "Upload JUnit report")" \
     "name: \${{ inputs.database-move-method == 'Replication' && 'e2e-external-keystone-junit-report' || 'e2e-external-keystone-dumprestore-junit-report' }}"
+
+  # GitHub names a job of a called workflow in the jobs listing
+  # "<caller> / <called>"; the caller's half is its name: or else its key.
+  assert_eq "the leg carries no name: of its own" "" \
+    "$(CI_YAML="$wf" job_caller "$DUMPRESTORE_JOB" | grep -E '^    name:' || true)"
+  assert_file_contains_fixed "the chaos budget leaves out the leg by its listing name" \
+    "$PROJECT_ROOT/hack/ci-report-nightly-chaos.sh" \
+    "BUDGET_EXEMPT_RE='^(e2e-brownfield-kolla|$DUMPRESTORE_JOB) / '"
 }
 
 check_issue_writers() {

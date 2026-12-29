@@ -1755,14 +1755,12 @@ set 780 for the `multinode` entry: the scheduled nights of 2026-11-01 and
 the eight entries sum to 935 minutes, `e2e-chaos-random` adds 120 and
 `build-e2e-images` a wall of 120, so the walls allow 1175 minutes. The job name of
 the `multinode` entry, `e2e-chaos (multinode, ...`, and its artifact
-`e2e-chaos-junit-report-multinode` reach the report like every entry's. The job
-`e2e-brownfield-kolla` runs on the night as well, and the script leaves every job
-named `e2e-brownfield-kolla / <job>` out of the total and the table
-(`BUDGET_EXEMPT_RE`), so its minutes count against no budget. The `DumpRestore`
-job `e2e-external-keystone-dumprestore` of #1950 has no such exemption. The job
-does not wait for it, so its job
-`e2e-external-keystone-dumprestore / e2e-external-keystone` counts against the 780
-minutes when it completed before the listing.
+`e2e-chaos-junit-report-multinode` reach the report like every entry's. Two more
+jobs run on the night and test no chaos: `e2e-brownfield-kolla`, and
+`e2e-external-keystone-dumprestore` of #1950. The script leaves every job named
+`e2e-brownfield-kolla / <job>` or `e2e-external-keystone-dumprestore / <job>` out
+of the total and the table (`BUDGET_EXEMPT_RE`), so their minutes count against no
+budget.
 
 ### e2e-ovn-overlay
 
@@ -2318,9 +2316,8 @@ when `e2e-external-keystone-dumprestore == 'true'`, the upstream
 No path and no label but `ci:full` set the flag; the night sets it too. On the night `e2e-external-keystone` does not run, so this job is the
 night's only run of the suite, and
 [report-nightly-external-keystone-dumprestore](#report-nightly-external-keystone-dumprestore)
-files a red night of it. It runs on `self-hosted`, and when it completed before
-[report-nightly-chaos](#report-nightly-chaos) lists the run's jobs, its minutes
-count against that job's runner budget.
+files a red night of it. It runs on `self-hosted`, and its minutes stay out of
+the runner budget of [report-nightly-chaos](#report-nightly-chaos).
 
 ### report-nightly-external-keystone-dumprestore
 

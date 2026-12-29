@@ -442,8 +442,9 @@ an alias for it.
 **Nightly run:** a `schedule` event at 22:00 UTC runs every entry against
 `main`, and `workflow_dispatch` runs the same on demand
 (`gh workflow run ci.yaml --ref main`). The resolver switches on
-`build-e2e-images`, this job and the two other jobs of the night,
-`e2e-chaos-random` and `e2e-brownfield-kolla`. A night passes `--fail-fast=false` to
+`build-e2e-images`, this job and the three other jobs of the night,
+`e2e-chaos-random`, `e2e-brownfield-kolla` and
+`e2e-external-keystone-dumprestore`. A night passes `--fail-fast=false` to
 chainsaw, which overrides `failFast: true` of the config, so a red suite skips
 none of the entry's later suites; a pull request keeps `failFast`. After a
 scheduled night the GitHub-hosted job `report-nightly-chaos` lists the run's jobs
@@ -455,7 +456,7 @@ on the open issue of the title that `github-actions[bot]` opened, or opens one:
 | `Nightly chaos suite <suite> is red` | A suite of an entry that is not green failed; one issue per suite, read from the entry's JUnit report |
 | `Nightly chaos leg <leg> is red` | An entry is not green and names no failed suite: it hit its wall, a step outside the suites failed, or its report is missing or unreadable |
 | `Nightly chaos run is red` | No entry ran, because `changes` or `build-e2e-images` did not succeed |
-| `Nightly chaos run is over its runner budget` | The completed self-hosted jobs of the night, `e2e-brownfield-kolla` left out, took more than 780 minutes together |
+| `Nightly chaos run is over its runner budget` | The completed self-hosted jobs of the night, `e2e-brownfield-kolla` and `e2e-external-keystone-dumprestore` left out, took more than 780 minutes together |
 
 A suite or entry issue names the entry, the suite and the job, and quotes the
 failure message inside a fence. Every night writes a table of the entries, their
@@ -470,10 +471,11 @@ random run, and #1392 to 780 for the `multinode` entry. The eight job timeouts s
 to 935 minutes and `build-e2e-images` adds a wall of 120. The scheduled nights of
 2026-11-01 and 2026-11-02 measured 574 and 591 minutes, and the `multinode` entry
 adds about 130. The nights of 2026-12-09 to 2026-12-14 measured 679 to 686
-minutes. The `cinder` entry adds the setup of a second cluster, about 20 minutes,
-which no night has measured yet. A night over 780 minutes files the budget issue
-above. The
-night also runs `e2e-brownfield-kolla`, whose minutes stay out of the budget.
+minutes. The `cinder` entry adds the setup of a second cluster, and the nights of
+2026-12-18 to 2026-12-29, which ran it, measured 692 to 740 minutes. A night over
+780 minutes files the budget issue above. The night also runs
+`e2e-brownfield-kolla` and `e2e-external-keystone-dumprestore`, whose minutes stay
+out of the budget.
 
 **Matrix entries and what they carry:** the `pod` entry runs the PodChaos suites
 of the keystone stack, the Keystone outage suites of Glance, Placement and

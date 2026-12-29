@@ -469,7 +469,8 @@ check_listing_name() {
   assert_file_contains_fixed "the reporter reads the job by its listing name" \
     "$PROJECT_ROOT/hack/ci-report-nightly-brownfield-kolla.sh" "JOB_NAME=\"$JOB / $JOB\""
   assert_file_contains_fixed "the chaos budget leaves out the job by its listing name" \
-    "$PROJECT_ROOT/hack/ci-report-nightly-chaos.sh" "BUDGET_EXEMPT_RE='^$JOB / '"
+    "$PROJECT_ROOT/hack/ci-report-nightly-chaos.sh" \
+    "BUDGET_EXEMPT_RE='^($JOB|e2e-external-keystone-dumprestore) / '"
 }
 
 # ---------------------------------------------------------------------------
