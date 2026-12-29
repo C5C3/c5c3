@@ -737,7 +737,11 @@ in one consolidated script:
    `keystone-unreachable` (never a silent-empty import), while `public`
    converges.
 8. **Negative paths** — a wrong password yields a distinct `AuthenticationFailed`
-   condition; an ambiguous identity catalog fails with `CatalogFailed`.
+   condition; an ambiguous identity catalog fails with `CatalogFailed`. The suite
+   then deletes these two ControlPlanes and the one of item 7, and the takeover
+   (item 11) waits until they are gone. K-ORC logs in with the password each of
+   them holds, and a login that fails after the switch of the database move
+   changes `keystone.local_user` on the target alone, which item 12 would report.
 9. **Zero blast radius** — deleting the main CP revokes the app credential, removes
    the OpenBao-backed Secrets, emits `ORCTeardownComplete`, leaves the external
    users/domains/regions/catalog bit-for-bit identical to the baseline, and the fixture

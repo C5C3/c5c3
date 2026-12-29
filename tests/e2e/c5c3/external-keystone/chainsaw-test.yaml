@@ -44,7 +44,9 @@
 #                         unreachable is DETECTED loudly, never silently empty.
 #   - Negative           : a wrong password from the start yields a distinct
 #                         authentication-failure condition; an ambiguous catalog
-#                         (two identity services) fails loudly.
+#                         (two identity services) fails loudly. Block 7 then
+#                         deletes the three negative ControlPlanes, and Block 11
+#                         waits until they are gone.
 #   - Zero blast radius   : deleting the CP revokes the app credential and removes
 #                         the OpenBao-backed Secrets; the external users, domains
 #                         and catalog are bit-for-bit identical to the baseline;
@@ -363,6 +365,14 @@ spec:
               sleep 5
             done
             echo "OK: ${res}/${name}${ns:+ in ${ns}} is gone"
+          }
+          # assert_no_korc_crs fails when a K-ORC CR is left in <ns>.
+          assert_no_korc_crs() { # <ns>
+            local kind n
+            for kind in applicationcredentials services endpoints regions users domains projects; do
+              n="$(kubectl get "${kind}.openstack.k-orc.cloud" -n "$1" --no-headers 2>/dev/null | wc -l | tr -d ' ')"
+              assert_eq "no ${kind}.openstack.k-orc.cloud remain in $1" "0" "${n}"
+            done
           }
 
           # kubectl wait --for=condition=complete only ever watches the condition it
@@ -1221,6 +1231,17 @@ spec:
             "$(cp_message controlplane-ambiguous brownfield-ambiguous CatalogReady)" \
             "terminal error importing the identity"
           echo "OK: an ambiguous identity catalog fails loudly (CatalogFailed)."
+          # 7d: the negative ControlPlanes go. While one exists, K-ORC logs in as
+          # admin with the password of its Secret, and Keystone writes each
+          # failed login into keystone.local_user. After the switch of the
+          # database move that write reaches the target alone, and 12f finds the
+          # table different on the two sides. controlplane-wrong-password never
+          # had the right password, and 11f replaces the one the other two hold.
+          # The teardown runs beside Blocks 8 to 10, and Block 11 waits for its
+          # end.
+          for plane in wrong-password stalled ambiguous; do
+            kubectl delete controlplane "controlplane-${plane}" -n "brownfield-${plane}" --wait=false
+          done
 
           # ── Block 8: admin drift -> out-of-band rotation arc (main CP) ───────
           OLD_CLOUDS="$CLOUDS"
@@ -1313,10 +1334,7 @@ spec:
 
           # All K-ORC CRs owned by the CP are gone (imports GC'd; the managed AC
           # revoked and deleted in Keystone by the finalizers).
-          for kind in applicationcredentials services endpoints regions users domains projects; do
-            n="$(kubectl get "${kind}.openstack.k-orc.cloud" -n "${CP_NS}" --no-headers 2>/dev/null | wc -l | tr -d ' ')"
-            assert_eq "no ${kind}.openstack.k-orc.cloud remain in ${CP_NS}" "0" "${n}"
-          done
+          assert_no_korc_crs "${CP_NS}"
           wait_gone secret "${CLOUDS_SECRET}" "${CP_NS}" 120
           # OpenBao paths purged (tolerate ESO soft-delete: data:null counts as purged).
           for kv in "${ADMIN_AC_KV}" "${NOVA_KV}"; do
@@ -1619,6 +1637,15 @@ spec:
           TK_ADMIN_KV="bootstrap/${TK_KS_NS}/${TK_CHILD}/admin"
           TK_NEW_ADMIN_PW="takeover_admin_rotated_pw_0"
           LOAD_PY="../../../e2e-brownfield-kolla/load.py"
+
+          # The negative ControlPlanes of Block 7 are gone, and with them every
+          # K-ORC CR that logs in as admin with a password of theirs. The
+          # operator force-releases the CRs of a teardown after 7 minutes, so
+          # 480s covers one that stalls.
+          for plane in wrong-password stalled ambiguous; do
+            wait_gone controlplane "controlplane-${plane}" "brownfield-${plane}" 480
+            assert_no_korc_crs "brownfield-${plane}"
+          done
 
           # korc_state prints kind, name, UID, managementPolicy and OpenStack
           # id of every K-ORC CR in ${TK_NS}, one line each, sorted.
