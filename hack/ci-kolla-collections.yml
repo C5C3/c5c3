@@ -7,37 +7,40 @@
 # requirements-core.yml of Kolla-Ansible at KOLLA_ANSIBLE_REF, each at the
 # newest version within its range on 2026-12-17, and
 # community.library_inventory_filtering_v1, which
-# community.docker pulls in. openstack.kolla is a commit of its
-# stable/2026.1 branch. Renovate follows that commit as a digest of
-# stable/2026.1 in the group brownfield-kolla; the Galaxy
-# collections move by hand with KOLLA_ANSIBLE_REF
+# community.docker pulls in. Each one comes from its Git repository at a
+# commit, so no deployment depends on galaxy.ansible.com. The file names every
+# collection the others need, and ansible-galaxy asks Galaxy for none.
+# openstack.kolla is a commit of its stable/2026.1 branch. Renovate follows
+# that commit as a digest of stable/2026.1 in the group brownfield-kolla. The
+# other commits are those of the release tag the comment behind them names, and
+# move by hand with KOLLA_ANSIBLE_REF
 # (docs/reference/testing/brownfield-kolla-e2e-tests.md).
 ---
 collections:
   - name: https://opendev.org/openstack/ansible-collection-kolla
     type: git
     version: d391697ea4a0d3a5e421c0685e7156ddf6165646
-  - name: ansible.netcommon
-    source: https://galaxy.ansible.com
-    version: 8.8.1
-  - name: ansible.posix
-    source: https://galaxy.ansible.com
-    version: 2.2.2
-  - name: ansible.utils
-    source: https://galaxy.ansible.com
-    version: 6.1.1
-  - name: community.crypto
-    source: https://galaxy.ansible.com
-    version: 3.7.0
-  - name: community.docker
-    source: https://galaxy.ansible.com
-    version: 4.8.11
-  - name: community.general
-    source: https://galaxy.ansible.com
-    version: 11.4.10
-  - name: community.library_inventory_filtering_v1
-    source: https://galaxy.ansible.com
-    version: 1.1.5
-  - name: containers.podman
-    source: https://galaxy.ansible.com
-    version: 1.21.2
+  - name: https://github.com/ansible-collections/ansible.netcommon
+    type: git
+    version: 7ac21f9a01c04d76bf6a1d16fcd1a4f8dec3c4de # ansible.netcommon v8.8.1
+  - name: https://github.com/ansible-collections/ansible.posix
+    type: git
+    version: e98d9a0756458be1ac710988498000973889075c # ansible.posix 2.2.2
+  - name: https://github.com/ansible-collections/ansible.utils
+    type: git
+    version: 1f3e1bdfe2ba8904d397222dd6f90911d6f2402b # ansible.utils v6.1.1
+  - name: https://github.com/ansible-collections/community.crypto
+    type: git
+    version: 91f6ba4ba0ad5947d54fbe9dbe0873efb92a58e0 # community.crypto 3.7.0
+  - name: https://github.com/ansible-collections/community.docker
+    type: git
+    version: b57a86b165807b54f49988e11a8e2a053f575c37 # community.docker 4.8.11
+  - name: https://github.com/ansible-collections/community.general
+    type: git
+    version: 19c23c5d46dc5d094845ce17792df7e38762f7ed # community.general 11.4.10
+  - name: https://github.com/ansible-collections/community.library_inventory_filtering
+    type: git
+    version: 5f70dd8678885157cb186e8b64382a30cab3e12f # community.library_inventory_filtering_v1 1.1.5
+  - name: https://github.com/containers/ansible-podman-collections
+    type: git
+    version: ce4ffb26664ff016927abe6e1afa2f7aa1957d2d # containers.podman 1.21.2

@@ -2396,7 +2396,7 @@ workspace, where the Kolla scripts and the suite write their measurements.
 | 8 | Set up Buildx for K-ORC provenance | `docker/setup-buildx-action` with `driver: docker` |
 | 9 | Deploy K-ORC | `hack/ci-deploy-korc.sh` with `GITHUB_TOKEN` |
 | 10 | Deploy the ControlPlane operators | The [`deploy-keystone-controlplane-operators`](#composite-action-tests-deploy-keystone-controlplane-operators) composite action |
-| 11 | Deploy Kolla-Ansible | `hack/ci-kolla-deploy.sh`, which deploys `KOLLA_CONTROLLERS` controllers |
+| 11 | Deploy Kolla-Ansible | `hack/ci-kolla-deploy.sh` with `GITHUB_TOKEN`, which deploys `KOLLA_CONTROLLERS` controllers |
 | 12 | Probe reachability | `hack/ci-kolla-probe.sh reach` |
 | 13 | Run the suite | `chainsaw test` on `tests/e2e-brownfield-kolla/`, whose steps call `hack/ci-kolla-migrate.sh` and `hack/ci-run-tempest.sh`; appends the row `suite<TAB><seconds>` to `timings.tsv` whatever Chainsaw returns, then ends with Chainsaw's status |
 | 14 | Dump diagnostic info | `hack/ci-dump-diagnostics.sh` with `OPERATOR: c5c3`, `if: always()` |

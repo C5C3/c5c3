@@ -14,7 +14,7 @@
 # brownfield-kolla without automerge on the weekly schedule; a second turns off
 # every other update of ubuntu in hack/ci-kolla-deploy.sh. No custom manager
 # reads hack/ci-kolla-constraints.txt, APT_SNAPSHOT of hack/ci-kolla-deploy.sh
-# or a Galaxy collection of hack/ci-kolla-collections.yml: they move by hand.
+# or another collection of hack/ci-kolla-collections.yml: they move by hand.
 #
 # Usage: bin/bats tests/unit/renovate/kolla_pins_custommanager.bats
 
@@ -135,7 +135,7 @@ captures() {
   assert_eq "hack/ci-kolla-constraints.txt moves by hand" "" "$found"
 }
 
-@test "no custom manager reads APT_SNAPSHOT or a Galaxy version" {
+@test "no custom manager reads APT_SNAPSHOT or another collection" {
   local entry snapshot found=""
   snapshot="$(sed -n 's/^APT_SNAPSHOT="\(.*\)"$/\1/p' "$PROJECT_ROOT/$DEPLOY")"
   assert_not_empty "the script pins a snapshot" "$snapshot"
@@ -149,5 +149,5 @@ captures() {
       found="${found}collections: $(jq -r '.depNameTemplate // .matchStrings[0]' <<<"$entry")"$'\n'
     fi
   done < <(jq -c '.customManagers[]' "$RENOVATE_FILE")
-  assert_eq "APT_SNAPSHOT and the Galaxy versions move by hand" "" "$found"
+  assert_eq "APT_SNAPSHOT and the other collections move by hand" "" "$found"
 }

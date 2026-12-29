@@ -643,7 +643,7 @@
     },
     {
       "customType": "regex",
-      "description": "Brownfield Kolla test bed (#1951): the commit of the openstack.kolla collection in hack/ci-kolla-collections.yml, tracked as a digest of stable/2026.1. The Galaxy collections of that file move by hand",
+      "description": "Brownfield Kolla test bed (#1951): the commit of the openstack.kolla collection in hack/ci-kolla-collections.yml, tracked as a digest of stable/2026.1. The other collections of that file move by hand",
       "managerFilePatterns": [
         "/hack/ci-kolla-collections\\.yml$/"
       ],
