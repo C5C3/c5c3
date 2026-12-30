@@ -23,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/listenertls"
@@ -457,19 +458,28 @@ func TestCinderWorkloadVolumes_TLSProjections(t *testing.T) {
 func TestCinderPodAnnotations(t *testing.T) {
 	g := NewGomegaWithT(t)
 
-	g.Expect(cinderPodAnnotations(workloadDigests{})).To(BeNil(),
+	g.Expect(cinderPodAnnotations(workloadCinder(), workloadDigests{})).To(BeNil(),
 		"a template with no digest at all carries no annotations")
-	g.Expect(cinderPodAnnotations(workloadDigests{dsn: "dsn123"})).To(Equal(map[string]string{
+	g.Expect(cinderPodAnnotations(workloadCinder(), workloadDigests{dsn: "dsn123"})).To(Equal(map[string]string{
 		dbConnectionHashAnnotation: "dsn123",
 	}))
-	g.Expect(cinderPodAnnotations(workloadTestDigests())).To(Equal(map[string]string{
+	g.Expect(cinderPodAnnotations(workloadCinder(), workloadTestDigests())).To(Equal(map[string]string{
 		dbConnectionHashAnnotation: "dsn123",
 		authTokenHashAnnotation:    "auth456",
 		transportURLHashAnnotation: "bus789",
 	}))
-	g.Expect(cinderPodAnnotations(workloadDigests{errorTracking: "sentry012"})).To(Equal(map[string]string{
+	g.Expect(cinderPodAnnotations(workloadCinder(), workloadDigests{errorTracking: "sentry012"})).To(Equal(map[string]string{
 		"cinder.c5c3.io/error-tracking-dsn-hash": "sentry012",
 	}))
+
+	encrypted := workloadCinder()
+	encrypted.Status.CacheTLS = &commonv1.CacheTLSStatus{
+		Enabled: true, CABundleSecretName: "memcached-ca", CABundleSecretKey: "ca.crt", CABundleHash: "ca345",
+	}
+	g.Expect(cinderPodAnnotations(encrypted, workloadDigests{dsn: "dsn123"})).To(Equal(map[string]string{
+		dbConnectionHashAnnotation: "dsn123",
+		cache.CAHashAnnotation:     "ca345",
+	}), "a renewed CA of the cache rolls the pods")
 }
 
 // TestCinderRPCPodAnnotations covers the extra stamp the three bus processes
@@ -491,7 +501,7 @@ func TestCinderRPCPodAnnotations(t *testing.T) {
 		installedReleaseAnnotation: "2026.1",
 	}), "once the schema is installed, the marker is what the pods run against")
 
-	g.Expect(cinderPodAnnotations(workloadDigests{})).To(BeNil(),
+	g.Expect(cinderPodAnnotations(workloadCinder(), workloadDigests{})).To(BeNil(),
 		"the API template stays free of the release stamp")
 }
 

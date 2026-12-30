@@ -872,6 +872,9 @@ func TestOperatorDefaults_RegistryDriftGuard(t *testing.T) {
 		Debug:           ptr.To(true),
 		PerLoggerLevels: map[string]string{"cinder": "DEBUG"},
 	}
+	cinder.Status.CacheTLS = &commonv1.CacheTLSStatus{
+		Enabled: true, CABundleSecretName: "memcached-ca", CABundleSecretKey: "ca.crt",
+	}
 
 	defaults := config.InjectOsloPolicyConfig(
 		operatorDefaults(cinder, cache.ResolveServers(&cinder.Spec.Cache, nil)), policyFilePath)

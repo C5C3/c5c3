@@ -201,11 +201,11 @@ func configBaseName(cinder *cinderv1alpha1.Cinder) string {
 	return cinder.Name + "-config"
 }
 
-// renderCinderConfig renders the payload of the immutable config ConfigMap from
-// the CR and the inputs reconcileConfig resolved, and nothing else. extraConfig
-// overrides the operator defaults (the true escape hatch; the ownership guard
-// reports what it took over), except for the TLS of the message bus, and a
-// non-empty policyYAML wires [oslo_policy] policy_file at the file it ships beside.
+// renderCinderConfig renders the payload of the immutable config ConfigMap from the CR and
+// the inputs reconcileConfig resolved, and nothing else. extraConfig overrides the operator
+// defaults (the true escape hatch; the ownership guard reports what it took over), except
+// for the TLS of the message bus and of the cache, and a non-empty policyYAML wires
+// [oslo_policy] policy_file at the file it ships beside.
 //
 // It is the last line of defense behind the validating webhook: a newline in an
 // option name or value injects further INI lines into the rendered section, and
@@ -218,7 +218,8 @@ func renderCinderConfig(cinder *cinderv1alpha1.Cinder, cacheServers, policyYAML 
 		policyPath = policyFilePath
 	}
 	defaults := operatorDefaults(cinder, cacheServers)
-	merged := config.InjectOsloPolicyConfig(config.MergeDefaults(cinder.Spec.ExtraConfig, defaults), policyPath)
+	extraConfig := cache.WithoutTLSKeys(cinder.Spec.ExtraConfig, cinder.Status.CacheTLS)
+	merged := config.InjectOsloPolicyConfig(config.MergeDefaults(extraConfig, defaults), policyPath)
 	// A CR stored before the webhook refused these keys still carries them.
 	messaging.OwnRabbitTLSKeys(merged, defaults["oslo_messaging_rabbit"])
 	for _, section := range slices.Sorted(maps.Keys(merged)) {
@@ -313,13 +314,12 @@ func (r *CinderReconciler) pruneArtifactHistory(ctx context.Context, children cl
 	return nil
 }
 
-// operatorDefaults builds the operator-owned cinder.conf sections from the CRD
-// spec: the static [DEFAULT]/[database]/[oslo_*] scaffolding plus the Keystone,
-// key-manager, image-service and logging conditionals. It is a pure function of
-// the spec, status.messagingTLS and cacheServers, the list cache.ResolveServers
-// returned (no cluster access), so the registry drift-guard test can call it
-// directly to assert the
-// rendered defaults stay in lockstep with cinderv1alpha1.OwnedConfigKeys.
+// operatorDefaults builds the operator-owned cinder.conf sections from the CRD spec: the
+// static [DEFAULT]/[database]/[oslo_*] scaffolding plus the Keystone, key-manager,
+// image-service and logging conditionals. It is a pure function of the spec,
+// status.messagingTLS, status.cacheTLS and cacheServers, the list cache.ResolveServers
+// returned (no cluster access), so the registry drift-guard test can call it directly to
+// assert the rendered defaults stay in lockstep with cinderv1alpha1.OwnedConfigKeys.
 //
 // [DEFAULT] enabled_backends is deliberately absent. Each cinder-volume serves
 // exactly one backend and gets a per-backend overlay naming it
@@ -395,6 +395,12 @@ func operatorDefaults(cinder *cinderv1alpha1.Cinder, cacheServers string) map[st
 		defaults["DEFAULT"]["cinder_internal_tenant_project_id"] = tenant.ProjectID
 		defaults["DEFAULT"]["cinder_internal_tenant_user_id"] = tenant.UserID
 	}
+	// The token cache of keystonemiddleware is an oslo.cache region while the cache
+	// serves TLS, and reads its servers and its CA from this section. Nothing reads
+	// the section in clear text.
+	if tls := cinder.Status.CacheTLS; tls.IsEnabled() {
+		defaults["cache"] = cache.OsloSection(&cinder.Spec.Cache, cacheServers, tls)
+	}
 	// PerLoggerLevels render into oslo.log's default_log_levels CSV; empty omits
 	// the key so oslo.log keeps its compiled-in defaults.
 	if levels := config.RenderSortedPairs(logging.PerLoggerLevels, "="); levels != "" {
@@ -416,6 +422,7 @@ func operatorDefaults(cinder *cinderv1alpha1.Cinder, cacheServers string) map[st
 			ProjectDomainName:  serviceUser.ProjectDomainName,
 			RegionName:         cinder.Spec.Region,
 			MemcachedServers:   cacheServers,
+			UseOsloCache:       cinder.Status.CacheTLS.IsEnabled(),
 		}
 		defaults["keystone_authtoken"] = keystoneauth.Section(params)
 		// The same account, sending a token of cinder's own alongside the user's,

@@ -14,31 +14,31 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 
+	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	"github.com/c5c3/cobaltcore/internal/common/watch"
 	cinderv1alpha1 "github.com/c5c3/cobaltcore/operators/cinder/api/v1alpha1"
 )
 
-// CinderSecretNameIndexKey is the field-indexer key under which Cinder CRs are
-// indexed by the union of their referenced Secret names
-// (spec.database.secretRef.name, spec.serviceUser.secretRef.name,
-// spec.messaging.secretRef.name, spec.messaging.tls.caBundleSecretRef.name,
-// spec.trustBundleSecretRef.name and spec.errorTracking.dsnSecretRef.name). Used by
-// SetupWithManager to register the indexer and by secretToCinderMapper to perform an
-// O(1) reverse lookup instead of an unfiltered List of all Cinder CRs in the
-// namespace.
+// CinderSecretNameIndexKey is the field-indexer key under which Cinder CRs are indexed by
+// the union of their referenced Secret names (spec.database.secretRef.name,
+// spec.serviceUser.secretRef.name, spec.messaging.secretRef.name,
+// spec.messaging.tls.caBundleSecretRef.name, spec.trustBundleSecretRef.name,
+// spec.errorTracking.dsnSecretRef.name, spec.cache.tls.caBundleSecretRef.name and
+// status.cacheTLS.caBundleSecretName). Used by SetupWithManager to register the indexer and
+// by secretToCinderMapper to perform an O(1) reverse lookup instead of an unfiltered List of
+// all Cinder CRs in the namespace.
 // #nosec G101 -- field-indexer key (a JSONPath-like field selector), not a credential.
 const CinderSecretNameIndexKey = "spec.secretRefs.name"
 
-// cinderSecretNameExtractor is the controller-runtime IndexerFunc registered
-// under CinderSecretNameIndexKey. It returns the deduplicated, non-empty union
-// of Secret names a Cinder CR references, so the field indexer can resolve a
-// Secret event to the referencing CR(s) without listing every Cinder in the
-// namespace. spec.serviceUser is nil on a Keystone-free Cinder, and
-// spec.messaging.secretRef is nil in managed mode, where the transport URL is
-// derived from a RabbitmqCluster instead of read from a Secret. The two CA bundles
-// and the DSN Secret are optional.
+// cinderSecretNameExtractor is the controller-runtime IndexerFunc registered under
+// CinderSecretNameIndexKey. It returns the deduplicated, non-empty union of Secret names a
+// Cinder CR references, so the field indexer can resolve a Secret event to the referencing
+// CR(s) without listing every Cinder in the namespace. spec.serviceUser is nil on a
+// Keystone-free Cinder, and spec.messaging.secretRef is nil in managed mode, where the
+// transport URL is derived from a RabbitmqCluster instead of read from a Secret. The CA
+// bundles, the CA of the cache in status.cacheTLS and the DSN Secret are optional.
 func cinderSecretNameExtractor(obj client.Object) []string {
 	cinder, ok := obj.(*cinderv1alpha1.Cinder)
 	if !ok {
@@ -63,6 +63,7 @@ func cinderSecretNameExtractor(obj client.Object) []string {
 	if cinder.Spec.ErrorTracking != nil {
 		referenced = append(referenced, cinder.Spec.ErrorTracking.DSNSecretRef.Name)
 	}
+	referenced = append(referenced, cache.CASecretNames(&cinder.Spec.Cache, cinder.Status.CacheTLS)...)
 
 	names := make([]string, 0, len(referenced))
 	for _, name := range referenced {
