@@ -272,6 +272,9 @@ tests_controlplane:
   # The keystone-service, keystone-service-foreign-namespace and
   # keystone-user suites read their verify Jobs through this script.
   - 'tests/e2e/c5c3/completed-job-log.sh'
+  # The keystone-user suite and the two TLS probes start their pods through
+  # this script.
+  - 'tests/e2e/c5c3/run-pod.sh'
   # Link 7f of the full-chain suite applies this GlitchTip and runs this
   # NetworkPolicy probe.
   - 'tests/e2e/keystone/error-tracking/00-glitchtip.yaml'
@@ -282,13 +285,17 @@ tests_controlplane:
   - '.github/workflows/ci-e2e-controlplane.yaml'
 tests_controlplane_sso:
   - 'tests/e2e-controlplane-sso/**'
-  # The suite checks the listeners of Keystone and Horizon through this script.
+  # The suite checks the listeners of Keystone and Horizon through this script,
+  # which starts its pod through run-pod.sh.
   - 'tests/e2e/c5c3/probe-api-tls.sh'
+  - 'tests/e2e/c5c3/run-pod.sh'
   - '.github/workflows/ci-e2e-controlplane-sso.yaml'
   - '.github/actions/tests/deploy-keystone-controlplane-operators/**'
 tests_external_keystone:
   - 'tests/e2e/c5c3/external-keystone/**'
   - 'tests/e2e/c5c3/completed-job-log.sh'
+  # The suite runs its client pods through this script.
+  - 'tests/e2e/c5c3/run-pod.sh'
   - '.github/workflows/ci-e2e-external-keystone.yaml'
   - '.github/actions/tests/deploy-keystone-controlplane-operators/**'
   # Block 2c of the suite runs the preflight against the fixture.
