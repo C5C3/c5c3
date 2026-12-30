@@ -208,6 +208,19 @@ let
       buildInputs = [ libvirt ];
     };
   }
+  // lib.optionalAttrs (name == "tempest" && release == "2026.1") {
+    # keystonemiddleware 12.1.1 answers 401 to a service token without the
+    # role service, and two volume scenarios of tempest 46.3.0 accept only a
+    # 403 or a 409 for one. The patch is the upstream commit that accepts the
+    # 401. It is part of tempest 47.0.0, which the 2026.2 tempest lock and
+    # the test group of both barbican locks hold, hence the condition. A
+    # 2026.1 bump to 47.0.0 fails here with "Reversed (or previously applied)
+    # patch detected"; drop the row and the patch then.
+    tempest.attrs.postInstall = ''
+      patch -p1 --fuzz=0 --no-backup-if-mismatch -d "$out/${python.sitePackages}" \
+        < ${./patches/tempest-46.3.0-accept-401-for-a-user-service-token.patch}
+    '';
+  }
   // lib.optionalAttrs hasSource {
     # pbr reads the version from git metadata, which the fetched tree lacks:
     # "Versioning for this project requires either an sdist tarball, or

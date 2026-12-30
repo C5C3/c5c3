@@ -1,0 +1,109 @@
+SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+SPDX-License-Identifier: Apache-2.0
+
+Accept a 401 when a user's token is sent as the service token
+
+test_server_detach_rules and test_old_versions_reject ask Cinder to detach a
+volume with the token of a normal user in X-Service-Token, and Tempest 46.3.0
+accepts only a 403 or a 409 for it. keystonemiddleware 12.1.1, which
+overrides/2026.1/constraints.txt pins, rejects a service token without the
+role service, so the request ends with a 401 before Cinder's own rule runs.
+The detach is refused either way.
+
+This is openstack/tempest commit 65f0c1ae4ca5b3e599291d309b068976b9bdc9e1,
+"Add Unauthorized exception for operations." by Keigo Noha, unchanged. It adds
+the 401 to every refusal the two scenarios check.
+
+Applies to: tempest 46.3.0 (the 2026.1 tempest lock)
+Upstream status: released in Tempest 47.0.0, which 2026.2 pins. Drop this
+patch when 2026.1 moves to 47.0.0; the build then fails with "Reversed (or
+previously applied) patch detected".
+
+diff --git a/tempest/scenario/test_server_volume_attachment.py b/tempest/scenario/test_server_volume_attachment.py
+index 076b835d49..75450ed470 100644
+--- a/tempest/scenario/test_server_volume_attachment.py
++++ b/tempest/scenario/test_server_volume_attachment.py
+@@ -93,21 +93,33 @@ def test_server_detach_rules(self):
+         self.addCleanup(self.nova_volume_detach, server, volume)
+         att_id = volume['attachments'][0]['attachment_id']
+ 
++        # The following exceptions are needs to be catched.
++        # Forbidden: This will be thrown when the environment applies
++        # short-term mitigation described at OSSN-0092.
++        # Conflict: This will be thrown when the environment applies fixes
++        # for OSSA-2023-003.
++        # Unauthorized: This will be thrown when OSSA-2023-003 and
++        # service_token_roles_required = true.
++
+         # Test user call to detach volume is rejected
+-        self.assertRaises((exceptions.Forbidden, exceptions.Conflict),
++        self.assertRaises((exceptions.Forbidden,
++                           exceptions.Conflict,
++                           exceptions.Unauthorized),
+                           self.volumes_client.detach_volume, volume['id'])
+ 
+         # Test user call to terminate connection is rejected
+-        self.assertRaises((exceptions.Forbidden, exceptions.Conflict),
++        self.assertRaises((exceptions.Forbidden,
++                           exceptions.Conflict,
++                           exceptions.Unauthorized),
+                           self.volumes_client.terminate_connection,
+                           volume['id'], connector={})
+ 
+         # Test faking of service token on call to detach, force detach,
+         # terminate_connection
+         for valid_token in (True, False):
+-            valid_exceptions = [exceptions.Forbidden, exceptions.Conflict]
+-            if not valid_token:
+-                valid_exceptions.append(exceptions.Unauthorized)
++            valid_exceptions = [exceptions.Forbidden,
++                                exceptions.Conflict,
++                                exceptions.Unauthorized]
+             self.assertRaises(
+                 tuple(valid_exceptions),
+                 self._call_with_fake_service_token,
+@@ -138,16 +150,18 @@ def test_server_detach_rules(self):
+ 
+         # Test user call to force detach volume is rejected
+         self.assertRaises(
+-            (exceptions.Forbidden, exceptions.Conflict),
++            (exceptions.Forbidden,
++             exceptions.Conflict,
++             exceptions.Unauthorized),
+             self.admin_volume_client.force_detach_volume,
+             volume['id'], connector=None,
+             attachment_id=att_id)
+ 
+         # Test trying to override detach with force and service token
+         for valid_token in (True, False):
+-            valid_exceptions = [exceptions.Forbidden, exceptions.Conflict]
+-            if not valid_token:
+-                valid_exceptions.append(exceptions.Unauthorized)
++            valid_exceptions = [exceptions.Forbidden,
++                                exceptions.Conflict,
++                                exceptions.Unauthorized]
+             self.assertRaises(
+                 tuple(valid_exceptions),
+                 self._call_with_fake_service_token,
+@@ -191,9 +205,8 @@ def test_old_versions_reject(self):
+ 
+         for valid_token in (True, False):
+             valid_exceptions = [exceptions.Forbidden,
+-                                exceptions.Conflict]
+-            if not valid_token:
+-                valid_exceptions.append(exceptions.Unauthorized)
++                                exceptions.Conflict,
++                                exceptions.Unauthorized]
+             self.assertRaises(
+                 tuple(valid_exceptions),
+                 self._call_with_fake_service_token,
+@@ -203,6 +216,8 @@ def test_old_versions_reject(self):
+                 att_id)
+ 
+         self.assertRaises(
+-            (exceptions.Forbidden, exceptions.Conflict),
++            (exceptions.Forbidden,
++             exceptions.Conflict,
++             exceptions.Unauthorized),
+             self.attachments_client.delete_attachment,
+             att_id)

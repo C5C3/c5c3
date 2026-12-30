@@ -13,6 +13,7 @@ name: Verify Container Images
     paths:
       - images/**
       - releases/**
+      - overrides/**
       - patches/**
       - scripts/**
       - hack/tempest/**

@@ -391,7 +391,6 @@ constraint-dependencies = [
     "XStatic-tv4==1.2.7.1",
     "XStatic-JSEncrypt==2.3.1.2",
     "python-cinderclient==9.10.0",
-    "keystonemiddleware==13.0.1",
     "django-formtools==2.7",
     "XStatic-Spin==1.2.5.3",
     "rich==15.0.0",
@@ -621,6 +620,7 @@ constraint-dependencies = [
     "scikit-learn==1.9.0",
     "lhafile==0.4.1",
     "sentry-sdk==3.1.0",
+    "keystonemiddleware==13.0.3",
 ]
 
 [tool.uv.sources]

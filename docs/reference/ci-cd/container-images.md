@@ -138,6 +138,17 @@ patched methods in the built image, and the
 fails a keystone run of the `tempest` job that leaves an object behind. Upstream
 status: not submitted; #1840 tracks the patch.
 
+**Library patch:** the 2026.1 tempest image carries
+`nix/lib/patches/tempest-46.3.0-accept-401-for-a-user-service-token.patch`,
+which `nix/lib/python-env.nix` applies to the tempest 46.3.0 of that lock alone.
+`test_server_detach_rules` and `test_old_versions_reject` send a normal user's
+token as the service token and accept only a 403 or a 409, but
+keystonemiddleware 12.1.1 refuses such a token with a 401. The patch is the
+upstream commit that accepts the 401 as well.
+`test_volume_scenarios_accept_unauthorized` in `verify_tempest.sh` runs both
+scenarios on mocked clients in the built image. Upstream status: released in
+Tempest 47.0.0, which 2026.2 pins; the patch goes when 2026.1 moves there.
+
 **Library patches:** every service image, nova-compute and tempest included,
 carries `nix/lib/patches/uwsgi-2.0.31-retry-write-poll-on-eintr.patch` and
 `nix/lib/patches/uwsgi-2.0.31-flush-logs-under-threaded-logger-lock.patch`,

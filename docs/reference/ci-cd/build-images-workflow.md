@@ -1869,7 +1869,7 @@ The workflow triggers on pull requests only:
 
 | Event | Scope | Description |
 | --- | --- | --- |
-| `pull_request` | all branches | Runs when a changed path matches `images/**`, `releases/**`, `patches/**`, `scripts/**`, `hack/tempest/**`, `hack/gen-option-catalog.sh`, the keystone or glance option catalogs, `tests/container-images/**`, `tests/scripts/**`, `tests/tempest/test_retry_helpers.py`, `tests/tempest/test_keystone_inventory.py`, `flake.nix`, `nix/lib/**`, `nix/pkgs/**`, the `build-nix-image` action, `build-images.yaml` or `verify-container-images.yaml` |
+| `pull_request` | all branches | Runs when a changed path matches `images/**`, `releases/**`, `overrides/**`, `patches/**`, `scripts/**`, `hack/tempest/**`, `hack/gen-option-catalog.sh`, the keystone or glance option catalogs, `tests/container-images/**`, `tests/scripts/**`, `tests/tempest/test_retry_helpers.py`, `tests/tempest/test_keystone_inventory.py`, `flake.nix`, `nix/lib/**`, `nix/pkgs/**`, the `build-nix-image` action, `build-images.yaml` or `verify-container-images.yaml` |
 
 ### Permissions and Concurrency
 
@@ -1908,7 +1908,7 @@ non-zero, the job fails.
 | --- | --- |
 | `verify_build_images_workflow.sh` | Workflow structure: job names, dependency chain, trigger events, permissions, action pinning, concurrency, matrix strategy, SBOM/attestation configuration, cosign signing configuration, OCI annotation configuration, vulnerability scanning configuration, test-service-images job structure and steps |
 | `verify_deviation_comments.sh` | `# DEVIATION` paragraphs in `images/<name>/image.nix` and `nix/lib/service-image.nix` cross-reference the Design Deviations section |
-| `verify_release_config.sh` | `source-refs.yaml`, `extra-packages.yaml` structure and content validity, `sentry-sdk` in every service block and its pin in `overrides/<release>/constraints.txt`, test-excludes file format and directory structure |
+| `verify_release_config.sh` | `source-refs.yaml`, `extra-packages.yaml` structure and content validity, `sentry-sdk` in every service block and its pin in `overrides/<release>/constraints.txt`, every other override newer than the `upper-constraints.txt` pin it replaces, test-excludes file format and directory structure |
 | `verify_spdx_headers.sh` | SPDX Apache-2.0 license headers present on all infrastructure files |
 | `test_apply_constraint_overrides.sh` | `scripts/apply-constraint-overrides.sh` correctly applies constraint overrides |
 | `tests/tempest/test_retry_helpers.py` | Tempest retry helper behavior |

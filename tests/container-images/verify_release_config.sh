@@ -544,6 +544,45 @@ test_sentry_sdk_listed_and_pinned() {
   fi
 }
 
+# newest_version prints the newest of the versions on stdin. sort -V alone puts
+# the prerelease 2.0.0a0 after 2.0.0; a tilde sorts it first.
+newest_version() {
+  sed -E 's/(a|b|rc)([0-9]+)$/~\1\2/' | sort -V | tail -n 1 | tr -d '~'
+}
+
+# --- Test 11: a raised pin is newer than the pin it replaces ---
+test_raised_pins_are_newer() {
+  echo "Test: an override of a package that upper-constraints.txt pins is newer than that pin"
+
+  # scripts/apply-constraint-overrides.sh replaces the pin without comparing
+  # the versions, so a line that outlived its reason, or was copied from an
+  # older release, puts an older version into every image.
+  local release_dir
+  for release_dir in "$PROJECT_ROOT"/releases/*/; do
+    local release_name overrides line package raised pinned newest
+    release_name=$(basename "$release_dir")
+    overrides="overrides/$release_name/constraints.txt"
+    [ -f "$PROJECT_ROOT/$overrides" ] || continue
+
+    while IFS= read -r line; do
+      package="${line%%===*}"
+      raised="${line#*===}"
+      pinned=$(awk -F'===|;' -v package="$package" \
+        'tolower($1) == tolower(package) { print $2 }' \
+        "${release_dir}upper-constraints.txt" | newest_version)
+      [ -n "$pinned" ] || continue
+      newest=$(printf '%s\n' "$raised" "$pinned" | newest_version)
+      if [ "$raised" != "$pinned" ] && [ "$raised" = "$newest" ]; then
+        echo "  PASS: [$release_name] $package $raised is newer than $pinned"
+        PASS=$((PASS + 1))
+      else
+        echo "  FAIL: [$release_name] $package $raised is not newer than $pinned; remove the line from $overrides"
+        FAIL=$((FAIL + 1))
+      fi
+    done < <(grep -E '^[A-Za-z0-9_.-]+===' "$PROJECT_ROOT/$overrides")
+  done
+}
+
 # --- Run all tests ---
 echo "=== Release config verification tests ==="
 echo ""
@@ -564,6 +603,8 @@ echo ""
 test_cleanup_matrix_covers_services
 echo ""
 test_sentry_sdk_listed_and_pinned
+echo ""
+test_raised_pins_are_newer
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 
