@@ -1598,7 +1598,8 @@ func (r *ControlPlaneReconciler) deleteManagedNamespace(
 // placed in a namespace it does NOT own — the namespace itself must survive, so
 // nothing cascades and every object has to be named. The set is deterministic
 // (every name is derived from the ControlPlane), so nothing has to be discovered:
-// the backing services, the admin-password and Keystone DB-credential material, the
+// the backing services with the bridge and the trust Secret of each Memcached, the
+// admin-password and Keystone DB-credential material, the
 // Jobs, the derived Secret and the takeover PushSecret of an adoption, the Glance,
 // Placement, Barbican, Neutron, Cinder, and Nova DB-credential material, the
 // Barbican secret store with the dedicated OpenBao ensemble behind it, the Nova
@@ -1647,7 +1648,11 @@ func (r *ControlPlaneReconciler) sweepExternalNamespaceResidue(
 				ObjectMeta: metav1.ObjectMeta{Name: inst.name, Namespace: namespace},
 			})
 		case "Memcached":
-			objs = append(objs, unstructuredIn(cache.MemcachedGVK, inst.name))
+			objs = append(objs,
+				unstructuredIn(cache.MemcachedGVK, inst.name),
+				unstructuredIn(cache.MemcachedGVK, cacheBridgeName(inst.name)),
+				&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: cacheTrustSecretName(inst.name), Namespace: namespace}},
+			)
 		}
 	}
 	// The credential material, which follows the Keystone service.

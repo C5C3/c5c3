@@ -51,6 +51,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	mcruntime "sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 
+	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
@@ -4230,6 +4231,42 @@ func TestSweepExternalNamespaceResidue_RemovesTheDatabaseTrust(t *testing.T) {
 
 	expectSwept(t, c, ours, certificate)
 	NewGomegaWithT(t).Expect(c.Get(t.Context(), client.ObjectKeyFromObject(foreign), foreign)).To(Succeed())
+}
+
+// TestSweepExternalNamespaceResidue_RemovesTheCache covers what a Memcached leaves in a
+// namespace that survives the ControlPlane: the instance, its bridge and the Secret with the
+// CA certificates. Objects of these names that belong to somebody else stay.
+func TestSweepExternalNamespaceResidue_RemovesTheCache(t *testing.T) {
+	for name, owned := range map[string]bool{"ours": true, "foreign": false} {
+		t.Run(name, func(t *testing.T) {
+			cp := managedInfraControlPlane()
+			cp.Spec.Services.Keystone = &c5c3v1alpha1.ServiceKeystoneSpec{Namespace: &c5c3v1alpha1.ServiceNamespaceSpec{
+				Name: "identity", Lifecycle: c5c3v1alpha1.ServiceNamespaceLifecycleExternal,
+			}}
+			residue := []client.Object{&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "openstack-memcached-cache-trust"}}}
+			for _, memcached := range []string{"openstack-memcached", "openstack-memcached-bridge"} {
+				u := cache.NewMemcached()
+				u.SetName(memcached)
+				residue = append(residue, u)
+			}
+			for _, obj := range residue {
+				obj.SetNamespace("identity")
+				if owned {
+					obj.SetLabels(controlPlaneChildLabels(cp))
+				}
+			}
+			c := fake.NewClientBuilder().WithScheme(namespaceTeardownScheme(t)).WithObjects(cp).WithObjects(residue...).Build()
+			r := &ControlPlaneReconciler{Client: c, Scheme: c.Scheme(), Recorder: record.NewFakeRecorder(10)}
+
+			r.sweepExternalNamespaceResidue(t.Context(), c, cp, "identity")
+
+			if owned {
+				expectSwept(t, c, residue...)
+			} else {
+				expectPresent(t, c, residue...)
+			}
+		})
+	}
 }
 
 // neutronTeardownNamespace is the namespace the Neutron fixtures below place the
