@@ -1,0 +1,47 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The client of the cache-tls E2E test (see cache_client.py). It asks Placement
+# for its resource classes from before the first phase until after the last, and
+# the test runs the checks of the two caches in it with kubectl exec. The test
+# replaces @CP_NS@. Of the Secret with the CA of the ControlPlane the pod gets
+# the certificate alone.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: cache-client
+spec:
+  restartPolicy: Never
+  terminationGracePeriodSeconds: 1
+  automountServiceAccountToken: false
+  containers:
+  - name: client
+    image: ghcr.io/c5c3/keystone:2026.1
+    imagePullPolicy: IfNotPresent
+    command: ["python3", "-u", "/scripts/cache_client.py"]
+    args:
+    - requests
+    - https://cp-keystone.@CP_NS@.svc:5000/v3
+    - https://cp-placement.@CP_NS@.svc:8778
+    volumeMounts:
+    - {name: scripts, mountPath: /scripts, readOnly: true}
+    - {name: login, mountPath: /etc/client, readOnly: true}
+    resources:
+      requests:
+        cpu: 20m
+        memory: 64Mi
+      limits:
+        memory: 256Mi
+  volumes:
+  - name: scripts
+    configMap: {name: cache-tls-scripts}
+  - name: login
+    projected:
+      sources:
+      - secret:
+          name: cp-keystone-admin-credentials
+          items: [{key: password, path: password}]
+      - secret:
+          name: cp-internal-ca
+          items: [{key: ca.crt, path: ca.crt}]

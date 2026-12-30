@@ -166,6 +166,11 @@
 #                        name, and refuses clear text (../probe-api-tls.sh).
 #                        APITLSReady is True in phase Enforced, and no Endpoint
 #                        of the catalog names http.
+#   7a3. Cache TLS     — the shared Memcached answers over TLS with a certificate
+#                        that names its servers, fails the check under another
+#                        name, and refuses clear text (../probe-cache-tls.sh).
+#                        CacheTLSReady is True in phase Enforced, and no bridge
+#                        was created.
 #   7d. Hypervisor op. — the auth Secret ("…-nova-hypervisor-operator-auth")
 #                        carries exactly the seven keys of the hypervisor
 #                        operator's chart values and ca.crt; the K-ORC fixtures of
@@ -2069,6 +2074,17 @@ spec:
             "$(kubectl get endpoints.openstack.k-orc.cloud -n "${CP_NS}" \
               -o 'jsonpath={range .items[*]}{.spec.resource.url}{"\n"}{end}' | { grep '^http:' || true; })"
           ../probe-api-tls.sh "${CP_NS}" "${CP_NAME}" refused
+
+          # ── Link 7a3: TLS on the shared Memcached ──────────────────────────
+          # A new ControlPlane creates its Memcached with TLS, so the instance
+          # starts in the last phase and never gets a bridge.
+          wait_cp_condition CacheTLSReady 120
+          assert_eq "status.cacheTLS of a new ControlPlane" "openstack-memcached=Enforced" \
+            "$(kubectl get controlplane "${CP_NAME}" -n "${CP_NS}" \
+              -o 'jsonpath={range .status.cacheTLS[*]}{.name}={.phase}{end}')"
+          assert_eq "no bridge exists" "" \
+            "$(kubectl get memcacheds.memcached.c5c3.io openstack-memcached-bridge -n "${CP_NS}" --ignore-not-found -o name)"
+          ../probe-cache-tls.sh "${CP_NS}" openstack-memcached refused
 
           # ── Link 7b: openstack token issue + catalog list ─────────────────
           # run_openstack_verify (Helpers) holds the check; Link 8e runs it again

@@ -1,0 +1,463 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Chainsaw E2E test for the move of the caches of a ControlPlane to TLS and back
+# (status.cacheTLS). Its ControlPlane has two Memcacheds that were created with
+# tls.mode disabled: the shared one, which Keystone and a Horizon with cache
+# sessions use, and one for Placement alone. A memcached port speaks TLS or clear
+# text and never both, so the operator moves the services to a second Memcached,
+# the bridge, while it changes the instance. A client pod asks Placement for its
+# resource classes once a second from before the first phase until after the last
+# (cache_client.py). The stages:
+#
+#   1. DISABLED      both instances answer in clear text (../probe-cache-tls.sh).
+#   2. WALK          the suite removes both tls blocks and prints each phase of
+#                    each instance until both are Enforced.
+#   3. ENFORCED      no bridge is left, and no Certificate or Secret of one. Both
+#                    instances refuse clear text. A fresh token reaches both
+#                    Placement pods, and get_hits of Placement's Memcached rises
+#                    by the requests that found it there. A login to Horizon
+#                    puts a session into the shared Memcached.
+#   4. WAY BACK      tls.mode disabled takes both instances to Disabled, and no
+#                    server Secret and no trust Secret is left.
+#
+# The first answer of Placement other than 200 stops the client and fails the
+# suite. The Memcacheds keep their identity: the UID at the end is the one of the
+# start.
+#
+# The envtest walk in operators/c5c3/internal/controller covers the conditions of
+# every phase, and ../full-controlplane-keystone/ a ControlPlane that starts with
+# TLS and runs all eight services. This suite covers what only live pods show:
+# that a service reaches one of the two Memcacheds while both change, and that it
+# reads what another pod has written there.
+#
+# ── Its own ControlPlane, and the seeds it needs ─────────────────────────────
+# Like messaging-tls, the suite brings up its plane in chainsaw's ephemeral
+# namespace, because the webhook admits one ControlPlane per namespace. It seeds
+# the per-CR admin password and the database-engine roles with the scripts
+# deploy-infra runs, and creates the Django SECRET_KEY.
+#
+# ── Presence guard ───────────────────────────────────────────────────────────
+# Mirrors the sibling c5c3 suites. The e2e-operator c5c3 matrix leg runs this
+# whole directory on a cluster carrying the stack's CRDs but none of its
+# operators, so the guard prints a SKIP line and exits 0 there.
+# E2E_REQUIRE_CONTROLPLANE_STACK=true flips the guard from SKIP to a hard
+# failure on the e2e-controlplane job, which IS meant to carry the stack.
+---
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: c5c3-cache-tls
+spec:
+  # A bring-up of three services, the walk, the way back, and a bounded teardown:
+  # exec + catch + finally + cleanup = 80m, the number
+  # .github/workflows/ci-e2e-controlplane.yaml budgets against.
+  timeouts:
+    assert: 5m
+    exec: 60m
+    cleanup: 10m
+  steps:
+  - try:
+    - script:
+        timeout: 60m
+        # Chainsaw defaults to `sh`, which rejects `set -o pipefail`.
+        shell: bash
+        content: |
+          set -euo pipefail
+
+          CP_NS="${NAMESPACE}"
+          CP_NAME="cp"
+          KEYSTONE_CR=cp-keystone
+          HORIZON_CR=cp-horizon
+          PLACEMENT_CR=cp-placement
+          SHARED=openstack-memcached
+          DEDICATED=cp-placement-memcached
+          KEYSTONE_URL="https://${KEYSTONE_CR}.${CP_NS}.svc:5000/v3"
+          PLACEMENT_URL="https://${PLACEMENT_CR}.${CP_NS}.svc:8778"
+          # horizon-login.sh reads the names above and this image.
+          LOGIN_CLIENT_IMAGE=ghcr.io/c5c3/keystone:2026.1
+
+          REQUIRE_STACK="${E2E_REQUIRE_CONTROLPLANE_STACK:-false}"
+          skip_or_fail() { # <reason...>
+            if [ "${REQUIRE_STACK}" = "true" ]; then
+              echo "ERROR: $*"
+              echo "       E2E_REQUIRE_CONTROLPLANE_STACK=true — the ControlPlane"
+              echo "       stack is required on this job, so this is a hard failure."
+              exit 1
+            fi
+            echo "SKIP: $*"
+            exit 0
+          }
+
+          # ── Presence guard ────────────────────────────────────────────────
+          missing=""
+          for crd in \
+            controlplanes.c5c3.io \
+            keystones.keystone.openstack.c5c3.io \
+            placements.placement.openstack.c5c3.io \
+            horizons.horizon.openstack.c5c3.io \
+            mariadbs.k8s.mariadb.com \
+            memcacheds.memcached.c5c3.io \
+            applicationcredentials.openstack.k-orc.cloud \
+            users.openstack.k-orc.cloud \
+            projects.openstack.k-orc.cloud \
+            roles.openstack.k-orc.cloud \
+            roleassignments.openstack.k-orc.cloud \
+            services.openstack.k-orc.cloud \
+            endpoints.openstack.k-orc.cloud \
+            domains.openstack.k-orc.cloud \
+            regions.openstack.k-orc.cloud \
+            externalsecrets.external-secrets.io \
+            pushsecrets.external-secrets.io \
+            secretstores.external-secrets.io \
+            certificates.cert-manager.io \
+            issuers.cert-manager.io; do
+            if ! kubectl get crd "$crd" >/dev/null 2>&1; then
+              missing="${missing} ${crd}"
+            fi
+          done
+          if [ -n "${missing}" ]; then
+            skip_or_fail "required CRDs not present:${missing}"
+          fi
+          if ! kubectl get clustersecretstore openbao-cluster-store >/dev/null 2>&1; then
+            skip_or_fail "openbao-cluster-store ClusterSecretStore not present."
+          fi
+          if ! kubectl get pod openbao-0 -n shared-services >/dev/null 2>&1; then
+            skip_or_fail "shared-services/openbao-0 not present."
+          fi
+          # The CRDs alone do not prove the stack: the e2e-operator (c5c3) leg
+          # installs them without the sibling operators. The probe captures via
+          # command substitution and retries, so a transient apiserver error is
+          # not read as "no pods".
+          operator_running() { # <app.kubernetes.io/name label value>
+            local pods
+            for _ in 1 2 3 4 5; do
+              if pods="$(kubectl get pods -A -l "app.kubernetes.io/name=$1" --no-headers 2>/dev/null)" \
+                && [ -n "${pods}" ]; then
+                return 0
+              fi
+              sleep 2
+            done
+            return 1
+          }
+          for operator in keystone-operator placement-operator horizon-operator c5c3-operator; do
+            if ! operator_running "${operator}"; then
+              skip_or_fail "no ${operator} is running; the cluster carries the stack's CRDs only."
+            fi
+          done
+          echo "OK: prerequisites present — running the cache-tls suite."
+
+          # The two bootstrap scripts read the root token from their
+          # environment.
+          export BAO_TOKEN
+          BAO_TOKEN="$(kubectl get secret openbao-init-keys -n shared-services \
+            -o jsonpath='{.data.init-output}' | base64 -d | jq -r '.root_token')"
+          if [ -z "${BAO_TOKEN}" ] || [ "${BAO_TOKEN}" = "null" ]; then
+            skip_or_fail "could not extract the OpenBao root token."
+          fi
+
+          # ── Helpers ───────────────────────────────────────────────────────
+          assert_eq() { # <description> <expected> <actual>
+            if [ "$2" != "$3" ]; then
+              echo "FAIL: $1: expected '$2', got '$3'"
+              exit 1
+            fi
+            echo "OK: $1 ('$3')"
+          }
+          # One jsonpath read of an object; an absent field or object reads empty.
+          jsonpath_of() { # <resource> <name> <jsonpath>
+            kubectl get "$1" "$2" -n "${CP_NS}" -o "jsonpath=$3" 2>/dev/null || true
+          }
+          # Explicit polls rather than `kubectl wait`, so a condition or an
+          # object that is briefly absent retries instead of erroring out, and
+          # the failure names the last observed status.
+          wait_condition() { # <resource> <name> <conditionType> <timeoutSeconds>
+            local res="$1" name="$2" ctype="$3" timeout="$4" deadline status
+            deadline=$(( $(date +%s) + timeout ))
+            while true; do
+              status="$(jsonpath_of "${res}" "${name}" "{.status.conditions[?(@.type=='${ctype}')].status}")"
+              if [ "${status}" = "True" ]; then
+                echo "OK: ${res}/${name} ${ctype}=True"
+                return 0
+              fi
+              if [ "$(date +%s)" -ge "${deadline}" ]; then
+                echo "FAIL: ${res}/${name} ${ctype} not True within ${timeout}s (last: '${status:-<none>}')"
+                jsonpath_of "${res}" "${name}" '{range .status.conditions[*]}{.type}={.status} ({.reason}: {.message}){"\n"}{end}'
+                exit 1
+              fi
+              sleep 5
+            done
+          }
+          wait_cp_condition() { # <conditionType> <timeoutSeconds>
+            wait_condition controlplane "${CP_NAME}" "$1" "$2"
+          }
+          # wait_until <description> <timeoutSeconds> <command...> polls the
+          # command until it succeeds, and prints its last output when it never
+          # does.
+          wait_until() {
+            local what="$1" timeout="$2" deadline out
+            shift 2
+            deadline=$(( $(date +%s) + timeout ))
+            until out="$("$@" 2>&1)"; do
+              if [ "$(date +%s)" -ge "${deadline}" ]; then
+                echo "FAIL: ${what}: not within ${timeout}s. Last output:"
+                printf '%s\n' "${out}"
+                exit 1
+              fi
+              sleep 3
+            done
+            echo "OK: ${what}"
+          }
+          # The phase of one Memcached.
+          phase() { # <instance>
+            jsonpath_of controlplane "${CP_NAME}" "{.status.cacheTLS[?(@.name==\"$1\")].phase}"
+          }
+          uid_of() { # <instance>
+            jsonpath_of memcacheds.memcached.c5c3.io "$1" '{.metadata.uid}'
+          }
+          # A watch writes the phases of every version of the ControlPlane to a
+          # file, so a phase that ends between two polls is in the record too.
+          PHASE_LOG="$(mktemp)"
+          watch_phases() {
+            while true; do
+              kubectl get controlplane "${CP_NAME}" -n "${CP_NS}" --watch \
+                -o 'jsonpath={range .status.cacheTLS[*]}{.name}={.phase}{"\n"}{end}' 2>/dev/null || true
+              sleep 1
+            done
+          }
+          passed_phases() { # <instance>
+            sed -n "s/^$1=//p" "${PHASE_LOG}" | uniq | paste -sd ' ' -
+          }
+          # The client ends at the first answer of Placement other than 200, so
+          # it has to be running, and its counter has to have moved since the
+          # last call that asked for that.
+          client_runs() {
+            [ "$(jsonpath_of pod cache-client '{.status.phase}')" = "Running" ] && return 0
+            echo "FAIL: the client has stopped:"
+            kubectl logs cache-client -n "${CP_NS}" --tail=20 2>&1 || true
+            exit 1
+          }
+          requests_sent() {
+            kubectl logs cache-client -n "${CP_NS}" | sed -n 's/^requests //p' | tail -1
+          }
+          SENT=0
+          client_has_sent() { # polled until the counter is past the last one
+            local now
+            now="$(requests_sent)"
+            echo "requests: ${now:-0}, at the last check: ${SENT}"
+            [ "${now:-0}" -gt "${SENT}" ]
+          }
+          assert_client() { # <when>
+            client_runs
+            wait_until "Placement answers the client $1" 60 client_has_sent
+            client_runs
+            SENT="$(requests_sent)"
+            echo "OK: ${SENT} requests answered with 200 $1"
+          }
+          # wait_phase prints every phase an instance passes on the way, with the
+          # seconds since the walk began, until both have reached the last one.
+          WALK_BEGAN="$(date +%s)"
+          wait_phase() { # <phase> <timeoutSeconds>
+            local want="$1" deadline instance now shared="" dedicated=""
+            deadline=$(( $(date +%s) + $2 ))
+            while true; do
+              for instance in "${SHARED}" "${DEDICATED}"; do
+                now="$(phase "${instance}")"
+                [ -n "${now}" ] || continue
+                if [ "${instance}" = "${SHARED}" ]; then
+                  [ "${now}" != "${shared}" ] || continue
+                  shared="${now}"
+                else
+                  [ "${now}" != "${dedicated}" ] || continue
+                  dedicated="${now}"
+                fi
+                echo "PHASE: +$(( $(date +%s) - WALK_BEGAN ))s ${instance} ${now}"
+              done
+              client_runs
+              if [ "${shared}" = "${want}" ] && [ "${dedicated}" = "${want}" ]; then
+                return 0
+              fi
+              if [ "$(date +%s)" -ge "${deadline}" ]; then
+                echo "FAIL: the caches did not reach ${want} within $2s"
+                jsonpath_of controlplane "${CP_NAME}" '{.status.conditions[?(@.type=="CacheTLSReady")].message}'
+                exit 1
+              fi
+              sleep 3
+            done
+          }
+          # none_left <resource> <name>... succeeds when no such object exists.
+          none_left() {
+            local resource="$1" left
+            shift
+            left="$(kubectl get "${resource}" "$@" -n "${CP_NS}" --ignore-not-found -o name)" || return 1
+            echo "left: ${left:-none}"
+            [ -z "${left}" ]
+          }
+          servers_of() { # <instance>
+            jsonpath_of memcacheds.memcached.c5c3.io "$1" '{.status.serverList[*]}'
+          }
+          # in_client <instance> <arguments of cache_client.py...> runs a check
+          # in the client pod, with the CA certificates of the instance.
+          in_client() {
+            local ca
+            ca="$(kubectl get secret "$1-cache-trust" -n "${CP_NS}" -o 'jsonpath={.data.ca\.crt}' | base64 -d)" || return 1
+            shift
+            kubectl exec cache-client -n "${CP_NS}" -- env "CACHE_CA=${ca}" python3 /scripts/cache_client.py "$@"
+          }
+          sessions() {
+            local out
+            # shellcheck disable=SC2046 # one argument per server
+            out="$(in_client "${SHARED}" sessions $(servers_of "${SHARED}"))" || return 1
+            sed -n 's/^SESSIONS //p' <<<"${out}"
+          }
+          more_sessions_than() { # <n>
+            local now
+            now="$(sessions)" || return 1
+            echo "sessions: ${now}, before the login: $1"
+            [ "${now}" -gt "$1" ]
+          }
+          . ../full-controlplane-keystone/horizon-login.sh
+
+          # ── Bring-up ──────────────────────────────────────────────────────
+          # Seed this ControlPlane's own OpenBao admin-password path before the
+          # CR exists, because K-ORC cannot bootstrap without it.
+          KORC_CONTROLPLANES="${CP_NS}/${CP_NAME}" \
+            ../../../../deploy/bases/shared-openbao/bootstrap/write-bootstrap-secrets.sh
+          kubectl create secret generic horizon-secret-key -n "${CP_NS}" \
+            --from-literal=secret-key="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
+          kubectl apply -n "${CP_NS}" -f 00-controlplane-cr.yaml
+          watch_phases >"${PHASE_LOG}" &
+          WATCH_PID=$!
+          trap 'pkill -P "${WATCH_PID}" 2>/dev/null; kill "${WATCH_PID}" 2>/dev/null; rm -f "${PHASE_LOG}"' EXIT
+          wait_cp_condition InfrastructureReady 600
+          kubectl wait mariadb/openstack-db -n "${CP_NS}" --for=condition=Ready --timeout=120s
+          ../../../../deploy/bases/shared-openbao/bootstrap/setup-database-tenant.sh "${CP_NS}" "${CP_NAME}"
+          unset BAO_TOKEN
+          echo "OK: the database-engine roles are onboarded."
+          wait_cp_condition KeystoneReady 600
+          wait_cp_condition Ready 900
+
+          # ── 1. Caches in clear text ───────────────────────────────────────
+          wait_cp_condition CacheTLSReady 60
+          for instance in "${SHARED}" "${DEDICATED}"; do
+            assert_eq "${instance} starts without TLS" "Disabled" "$(phase "${instance}")"
+            ../probe-cache-tls.sh "${CP_NS}" "${instance}" accepted
+          done
+          SHARED_UID="$(uid_of "${SHARED}")"
+          DEDICATED_UID="$(uid_of "${DEDICATED}")"
+          kubectl create configmap cache-tls-scripts -n "${CP_NS}" --from-file=cache_client.py
+          sed -e "s|@CP_NS@|${CP_NS}|g" 01-client-pod.yaml | kubectl apply -n "${CP_NS}" -f -
+          kubectl wait pod/cache-client -n "${CP_NS}" --for=condition=Ready --timeout=120s
+          assert_client "in clear text"
+
+          # ── 2. The walk ───────────────────────────────────────────────────
+          WALK_BEGAN="$(date +%s)"
+          kubectl patch controlplane "${CP_NAME}" -n "${CP_NS}" --type json -p '[
+            {"op":"remove","path":"/spec/infrastructure/cache/tls"},
+            {"op":"remove","path":"/spec/services/placement/dedicatedBackingServices/cache/tls"}]'
+          wait_phase Enforced 1800
+          assert_client "up to Enforced"
+
+          # ── 3. TLS alone ──────────────────────────────────────────────────
+          wait_cp_condition CacheTLSReady 180
+          wait_cp_condition Ready 300
+          for instance in "${SHARED}" "${DEDICATED}"; do
+            # The operator looks at a leftover again after a minute.
+            wait_until "no bridge of ${instance} is left" 180 none_left memcacheds.memcached.c5c3.io "${instance}-bridge"
+            wait_until "no Certificate of the bridge of ${instance} is left" 180 none_left certificates.cert-manager.io "${instance}-bridge-tls"
+            wait_until "no Secret of the bridge of ${instance} is left" 180 none_left secrets "${instance}-bridge-tls"
+            ../probe-cache-tls.sh "${CP_NS}" "${instance}" refused
+          done
+          PLACEMENT_PODS="$(kubectl get pods -n "${CP_NS}" \
+            -l "app.kubernetes.io/instance=${PLACEMENT_CR},app.kubernetes.io/component=api" \
+            --field-selector=status.phase=Running -o 'jsonpath={.items[*].status.podIP}')"
+          assert_eq "Placement runs two pods" "2" "$(wc -w <<<"${PLACEMENT_PODS}" | tr -d ' ')"
+          # shellcheck disable=SC2046,SC2086 # one argument per address and per server
+          in_client "${DEDICATED}" hits "${KEYSTONE_URL}" "${PLACEMENT_URL}" ${PLACEMENT_PODS} -- $(servers_of "${DEDICATED}")
+          echo "OK: both Placement pods read the token from ${DEDICATED}"
+          SESSIONS_BEFORE="$(sessions)"
+          HORIZON_SESSION_BACKEND=Cache horizon_login_round_trip
+          wait_until "the session of the login is in ${SHARED}" 30 more_sessions_than "${SESSIONS_BEFORE}"
+
+          # ── 4. The way back ───────────────────────────────────────────────
+          kubectl patch controlplane "${CP_NAME}" -n "${CP_NS}" --type merge -p '{"spec":{
+            "infrastructure":{"cache":{"tls":{"mode":"disabled"}}},
+            "services":{"placement":{"dedicatedBackingServices":{"cache":{"tls":{"mode":"disabled"}}}}}}}'
+          wait_phase Disabled 900
+          wait_cp_condition CacheTLSReady 180
+          wait_cp_condition Ready 300
+          for instance in "${SHARED}" "${DEDICATED}"; do
+            ../probe-cache-tls.sh "${CP_NS}" "${instance}" accepted
+            wait_until "no server Secret and no trust Secret of ${instance} is left" 180 \
+              none_left secrets "${instance}-tls" "${instance}-cache-trust"
+          done
+          assert_client "up to Disabled"
+          assert_eq "${SHARED} is the one of the start" "${SHARED_UID}" "$(uid_of "${SHARED}")"
+          assert_eq "${DEDICATED} is the one of the start" "${DEDICATED_UID}" "$(uid_of "${DEDICATED}")"
+          for instance in "${SHARED}" "${DEDICATED}"; do
+            assert_eq "${instance} passed the phases in their order" \
+              "Disabled BridgeRollout WaitingForServices EnforcementRollout WaitingForReturn Enforced ClearTextRollout Disabled" \
+              "$(passed_phases "${instance}")"
+          done
+          echo "OK: the caches moved to TLS and back, and Placement answered every request."
+    catch:
+    - script:
+        # Pinned, because chainsaw applies the test's exec budget to every
+        # script operation, and an unpinned dump against a wedged apiserver
+        # would inherit 60m.
+        timeout: 5m
+        shell: bash
+        content: |
+          echo "=== ControlPlane ==="
+          kubectl get controlplane cp -n "${NAMESPACE}" -o yaml 2>&1 || true
+          echo "=== Service children ==="
+          kubectl get keystone,placement,horizon -n "${NAMESPACE}" -o yaml 2>&1 || true
+          echo "=== Memcacheds ==="
+          kubectl get memcacheds.memcached.c5c3.io -n "${NAMESPACE}" -o yaml 2>&1 || true
+          for pod in $(kubectl get pods -n "${NAMESPACE}" -l app.kubernetes.io/name=memcached -o name 2>/dev/null); do
+            echo "--- ${pod} ---"
+            kubectl logs -n "${NAMESPACE}" "${pod}" --all-containers --tail=30 2>&1 || true
+          done
+          echo "=== Client ==="
+          kubectl logs cache-client -n "${NAMESPACE}" --tail=30 2>&1 || true
+          echo "=== Pods ==="
+          kubectl get pods,pvc -n "${NAMESPACE}" -o wide 2>&1 || true
+          for pod in $(kubectl get pods -n "${NAMESPACE}" \
+            -l 'app.kubernetes.io/instance in (cp-keystone,cp-placement,cp-horizon)' -o name 2>/dev/null); do
+            echo "--- ${pod} ---"
+            kubectl logs -n "${NAMESPACE}" "${pod}" --all-containers --tail=60 2>&1 || true
+          done
+          echo "=== cert-manager objects ==="
+          kubectl get issuers,certificates,certificaterequests -n "${NAMESPACE}" -o wide 2>&1 || true
+          kubectl get secrets -n "${NAMESPACE}" 2>&1 || true
+          echo "=== Operators ==="
+          for operator in c5c3 keystone placement horizon; do
+            echo "--- ${operator}-operator ---"
+            kubectl logs -n "${operator}-system" -l "app.kubernetes.io/name=${operator}-operator" --tail=120 --all-containers 2>&1 || true
+          done
+          echo "--- memcached-operator ---"
+          kubectl logs -n memcached-system -l app.kubernetes.io/name=memcached-operator --tail=80 --all-containers 2>&1 || true
+          echo "=== K-ORC controller ==="
+          kubectl logs -n orc-system deploy/orc-controller-manager --pod-running-timeout=5s --tail=100 --all-containers 2>&1 || true
+          echo "=== Events ==="
+          kubectl get events -n "${NAMESPACE}" --sort-by='.lastTimestamp' 2>&1 | tail -40 || true
+    finally:
+    - script:
+        # Pinned for the same reason as catch. The wait below adds up to 240 s.
+        timeout: 5m
+        shell: bash
+        content: |
+          # The ControlPlane goes before chainsaw deletes the namespace: its
+          # finalizer takes the K-ORC children out of a Keystone that still
+          # serves. What does not go in time is left to chainsaw's cleanup.
+          kubectl delete pod cache-client -n "${NAMESPACE}" --ignore-not-found --wait=false 2>&1 || true
+          kubectl delete controlplane cp -n "${NAMESPACE}" --ignore-not-found --wait=false 2>&1 || true
+          deadline=$(( $(date +%s) + 240 ))
+          while kubectl get controlplane cp -n "${NAMESPACE}" >/dev/null 2>&1; do
+            if [ "$(date +%s)" -ge "${deadline}" ]; then
+              echo "WARN: controlplane/cp still present after 240s; leaving it to chainsaw cleanup"
+              break
+            fi
+            sleep 5
+          done
