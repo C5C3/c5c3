@@ -31,7 +31,11 @@
 #   - RabbitmqCluster/cp-rabbitmq serves TLS beside clear text and stops at the
 #     phase WaitingForOrderRelease. Once the suite sets messagingClearText to
 #     Refuse, the bus reaches Enforced and the order delivers port 5671. The
-#     order stays Ready.
+#     order stays Ready;
+#   - Memcached/cp-keystone-cache and Memcached/cp-horizon-cache stay in clear
+#     text under the same UIDs, and each gets a bridge with TLS beside it. Both
+#     stop at the phase BridgeRollout, because no operator here moves Keystone
+#     or Horizon to the bridge. tests/e2e/c5c3/cache-tls/ covers the way on.
 #
 # InfrastructureReady stands in for the aggregate Ready: no ControlPlane
 # reaches Ready=True without the sibling controllers this job does not run.
@@ -575,6 +579,76 @@ spec:
             echo "FAIL: rabbitmqcluster/cp-rabbitmq was re-created on the way to TLS"; exit 1
           fi
           echo "OK: rabbitmqcluster/cp-rabbitmq kept its UID ${BASE}"
+    catch: *diagnostics
+  # ── Step 9: the caches wait beside their bridges ───────────────────────
+  # The new operator starts a bridge with TLS for each of the two Memcacheds of
+  # the released operator, and moves neither of them before its service reports
+  # that it uses the bridge.
+  - name: assert-cache-tls
+    try:
+    - script:
+        shell: bash
+        # 300s for the bridges and the condition; the rest are single reads.
+        timeout: 7m
+        content: |
+          set -euo pipefail
+          CACHES="cp-keystone-cache cp-horizon-cache"
+          # What a Memcached answers to "version" in clear text, asked from
+          # inside its first pod. A pod with TLS hangs up without an answer.
+          clear_text_answer() { # <memcached>
+            kubectl exec -n "${NAMESPACE}" "$1-0" -c memcached -- timeout 10 bash -c \
+              'exec 3<>/dev/tcp/127.0.0.1/11211; printf "version\r\n" >&3; head -c 7 <&3' 2>/dev/null || true
+          }
+          report() {
+            kubectl get controlplane cp -n "${NAMESPACE}" -o jsonpath='{range .status.conditions[?(@.type=="CacheTLSReady")]}{.status} {.reason} {.message}{end}'
+          }
+          # The message names the service each Memcached waits for. A bridge that
+          # has not started is in the message too, so a match before that is
+          # possible, and the replicas of the bridges are part of the wait.
+          waits_at_bridges() {
+            local message cache ready
+            message="$(report)"
+            echo "CacheTLSReady: ${message}"
+            [[ "${message}" == "False BridgeRollout "*"Memcached ${NAMESPACE}/cp-keystone-cache: BridgeRollout, "*"keystone ${NAMESPACE}/cp-keystone "* ]] || return 1
+            [[ "${message}" == *"Memcached ${NAMESPACE}/cp-horizon-cache: BridgeRollout, "*"horizon ${NAMESPACE}/cp-horizon "* ]] || return 1
+            for cache in ${CACHES}; do
+              ready="$(kubectl get memcached "${cache}-bridge" -n "${NAMESPACE}" -o jsonpath='{.status.readyReplicas}')" || return 1
+              echo "memcached/${cache}-bridge has ${ready:-0} ready replicas"
+              [ "${ready:-0}" = 1 ] || return 1
+            done
+          }
+          deadline=$(( $(date +%s) + 300 ))
+          until OUT="$(waits_at_bridges 2>&1)"; do
+            if [ "$(date +%s)" -ge "${deadline}" ]; then
+              echo "FAIL: the caches do not wait at BridgeRollout with a bridge each. Last output:"
+              printf '%s\n' "${OUT}"
+              exit 1
+            fi
+            sleep 5
+          done
+          printf '%s\n' "${OUT}"
+
+          for cache in ${CACHES}; do
+            BASE="$(kubectl get configmap c5c3-op-upgrade-baseline -n "${NAMESPACE}" -o "jsonpath={.data.uid-memcached-${cache}}")"
+            CUR="$(kubectl get memcached "${cache}" -n "${NAMESPACE}" -o jsonpath='{.metadata.uid}')"
+            if [ -z "${BASE}" ] || [ "${CUR}" != "${BASE}" ]; then
+              echo "FAIL: memcached/${cache} was re-created (uid ${BASE:-<none>} -> ${CUR})"; exit 1
+            fi
+            echo "OK: memcached/${cache} kept its UID ${BASE}"
+            ENABLED="$(kubectl get memcached "${cache}" -n "${NAMESPACE}" -o jsonpath='{.spec.security.tls.enabled}')"
+            BRIDGE_ENABLED="$(kubectl get memcached "${cache}-bridge" -n "${NAMESPACE}" -o jsonpath='{.spec.security.tls.enabled}')"
+            if [ "${ENABLED:-false}" != false ] || [ "${BRIDGE_ENABLED}" != true ]; then
+              echo "FAIL: spec.security.tls.enabled is '${ENABLED}' on memcached/${cache} and '${BRIDGE_ENABLED}' on its bridge, want none and true"
+              exit 1
+            fi
+            ANSWER="$(clear_text_answer "${cache}")"
+            BRIDGE_ANSWER="$(clear_text_answer "${cache}-bridge")"
+            if [ "${ANSWER}" != VERSION ] || [ -n "${BRIDGE_ANSWER}" ]; then
+              echo "FAIL: memcached/${cache} answers '${ANSWER}' in clear text and its bridge '${BRIDGE_ANSWER}', want 'VERSION' and nothing"
+              exit 1
+            fi
+            echo "OK: memcached/${cache} serves clear text, and its bridge TLS alone"
+          done
     catch: *diagnostics
     finally:
     - script:
