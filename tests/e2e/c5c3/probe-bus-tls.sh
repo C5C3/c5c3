@@ -36,10 +36,7 @@ clear_text="$3"
 ca="$(kubectl get secret "${bus}-messaging-trust" -n "$ns" -o 'jsonpath={.data.ca\.crt}' | base64 -d)"
 address="$(kubectl get pod "${bus}-server-0" -n "$ns" -o 'jsonpath={.status.podIP}')"
 
-out="$(kubectl run "bus-tls-probe-$(date +%s%N)" -n "$ns" \
-  --image=ghcr.io/c5c3/keystone:2026.1 --image-pull-policy=IfNotPresent \
-  --env "BUS_CA=${ca}" --rm -i --quiet --restart=Never --command -- \
-  python3 - "${bus}.${ns}.svc" "$address" "$clear_text" <<'PY' 2>&1 || true
+IFS= read -r -d '' program <<'PY' || true
 import os
 import socket
 import ssl
@@ -89,9 +86,14 @@ for port in (5672, 15672):
     print("%d is %s" % (port, answer))
 print("BUS-TLS-OK")
 PY
-)"
+
+rc=0
+out="$("$(dirname "$0")/run-pod.sh" bus-tls-probe "$ns" --image=ghcr.io/c5c3/keystone:2026.1 \
+  --env "BUS_CA=${ca}" --command -- \
+  python3 -c "$program" "${bus}.${ns}.svc" "$address" "$clear_text" 2>&1)" || rc=$?
 echo "$out"
-if ! grep -qx "BUS-TLS-OK" <<<"$out"; then
+# The status counts as well: the log of a pod that never ended can hold the line.
+if [ "$rc" -ne 0 ] || ! grep -qx "BUS-TLS-OK" <<<"$out"; then
   echo "ERROR: ${ns}/${bus} does not answer as expected (clear text ${clear_text})"
   exit 1
 fi

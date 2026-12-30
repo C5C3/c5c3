@@ -42,10 +42,7 @@ fi
 
 ca="$(kubectl get secret "${cp}-internal-ca" -n "$ns" -o 'jsonpath={.data.ca\.crt}' | base64 -d)"
 
-out="$(kubectl run "api-tls-probe-$(date +%s%N)" -n "$ns" \
-  --image=ghcr.io/c5c3/keystone:2026.1 --image-pull-policy=IfNotPresent \
-  --env "API_CA=${ca}" --rm -i --quiet --restart=Never --command -- \
-  python3 - "$ns" "$cp" "$clear_text" "$@" <<'PY' 2>&1 || true
+IFS= read -r -d '' program <<'PY' || true
 import os
 import socket
 import ssl
@@ -100,9 +97,14 @@ for listener in sys.argv[4:]:
 if not failed:
     print("API-TLS-OK")
 PY
-)"
+
+rc=0
+out="$("$(dirname "$0")/run-pod.sh" api-tls-probe "$ns" --image=ghcr.io/c5c3/keystone:2026.1 \
+  --env "API_CA=${ca}" --command -- \
+  python3 -c "$program" "$ns" "$cp" "$clear_text" "$@" 2>&1)" || rc=$?
 echo "$out"
-if ! grep -qx "API-TLS-OK" <<<"$out"; then
+# The status counts as well: the log of a pod that never ended can hold the line.
+if [ "$rc" -ne 0 ] || ! grep -qx "API-TLS-OK" <<<"$out"; then
   echo "ERROR: ${ns}/${cp} does not answer as expected (clear text ${clear_text})"
   exit 1
 fi

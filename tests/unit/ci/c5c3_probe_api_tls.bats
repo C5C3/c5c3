@@ -13,11 +13,14 @@
 #   - a certificate of another CA, for another name, or with a wildcard that
 #     covers a second name fails, and so does a listener without TLS;
 #   - one listener that fails does not hide the state of the others;
+#   - a pod that does not end fails, also when its log holds the line of a pass,
+#     and the SSO suite gives the probe the time to say so;
 #   - a wrong argument exits 2 and calls nothing.
 #
 # kubectl is a fake. Its `kubectl run` starts the program for the pod with the
-# python3 of the host, and a server on loopback answers in place of the
-# services. The tests skip without python3 or openssl.
+# python3 of the host and keeps the output and the status for the calls that
+# read the pod. A server on loopback answers in place of the services. The
+# tests skip without python3 or openssl.
 #
 # Usage: bin/bats tests/unit/ci/c5c3_probe_api_tls.bats
 
@@ -25,6 +28,7 @@ load '../../lib/bats/common'
 load '../../lib/bats/stubs'
 
 SCRIPT="$PROJECT_ROOT/tests/e2e/c5c3/probe-api-tls.sh"
+SSO_SUITE="$PROJECT_ROOT/tests/e2e-controlplane-sso/chainsaw-test.yaml"
 SERVICE_NAME=cp-keystone.openstack.svc
 
 setup_file() {
@@ -43,14 +47,22 @@ setup() {
   stub_on kubectl 'get secret cp-internal-ca -n openstack -o jsonpath={.data.ca\\.crt}' \
     --out "$(base64 <"$BATS_FILE_TMPDIR/ca.crt")"
   # The program sees the --env of the pod and no other variable of the host.
-  stub_on kubectl 'run api-tls-probe-* -n openstack * --command -- python3 - *' --exec '
+  stub_on kubectl 'run api-tls-probe-* -n openstack * --command -- python3 -c *' --exec '
 while [ "$1" != -- ]; do
   [ "$1" != --env ] || pod_env="$2"
   shift
 done
 shift 2
-exec env -i PATH="$PATH" "$pod_env" SERVER_CERTIFICATE="$SERVER_CERTIFICATE" \
-  SERVER_CLEAR_TEXT="$SERVER_CLEAR_TEXT" python3 "$BATS_FILE_TMPDIR/server.py" "$@"'
+pod_phase=Succeeded
+env -i PATH="$PATH" "$pod_env" SERVER_CERTIFICATE="$SERVER_CERTIFICATE" \
+  SERVER_CLEAR_TEXT="$SERVER_CLEAR_TEXT" python3 "$BATS_FILE_TMPDIR/server.py" "$@" \
+  >"$STUB_DIR/state/log" 2>&1
+pod_status=$?
+[ "$pod_status" = 0 ] || pod_phase=Failed
+echo "$pod_phase $pod_status" >"$STUB_DIR/state/status"'
+  stub_on kubectl 'get pod api-tls-probe-* -n openstack *' --exec 'cat "$STUB_DIR/state/status"'
+  stub_on kubectl 'logs api-tls-probe-* -n openstack' --exec 'cat "$STUB_DIR/state/log"'
+  stub_on kubectl 'delete pod api-tls-probe-* -n openstack *'
 
   # What the listeners serve unless a test says otherwise.
   export SERVER_CERTIFICATE="$BATS_FILE_TMPDIR/api.pem"
@@ -92,7 +104,7 @@ issue() {
 # text apart by the first byte as the services do, and SERVER_CLEAR_TEXT says
 # what clear text gets: close, a status, or a status for one port alone as
 # <port>=<status>. "off" serves clear text without TLS. The program then runs
-# the script on stdin.
+# the one that follows -c.
 write_server() {
   cat >"$1" <<'PY'
 import os
@@ -101,6 +113,7 @@ import ssl
 import sys
 import threading
 
+program = sys.argv[2]
 tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 tls.load_cert_chain(os.environ["SERVER_CERTIFICATE"])
 clear_text = os.environ["SERVER_CLEAR_TEXT"]
@@ -150,8 +163,8 @@ server.listen()
 threading.Thread(target=serve, args=(server,), daemon=True).start()
 
 socket.create_connection = connect_to_service
-sys.argv = sys.argv[1:]
-exec(compile(sys.stdin.read(), "probe", "exec"), {"__name__": "__main__"})
+sys.argv = sys.argv[1:2] + sys.argv[3:]
+exec(compile(program, "probe", "exec"), {"__name__": "__main__"})
 PY
 }
 
@@ -231,6 +244,31 @@ assert_probe_fails() {
 @test "a listener without TLS fails" {
   SERVER_CLEAR_TEXT=off
   assert_probe_fails accepted "[SSL"
+}
+
+@test "a pod that does not end fails although its log holds the line of a pass" {
+  stub_on kubectl 'get pod api-tls-probe-* -n openstack *' --out 'Pending '
+  stub_on sleep '*'
+  stub_clock 100
+  run_probe refused
+  assert_eq "the script exits 1" 1 "$status"
+  assert_line "API-TLS-OK"
+  assert_contains "the output names the phase of the pod" "$output" \
+    "did not end within 300 seconds (phase Pending)"
+  assert_contains "the script names the ControlPlane" "$output" \
+    "ERROR: openstack/cp does not answer as expected (clear text refused)"
+}
+
+@test "the SSO suite waits longer for the probe than run-pod.sh for its pod" {
+  require_mikefarah_yq
+  local timeout limit
+  limit="$(sed -n 's/^limit=//p' "$PROJECT_ROOT/tests/e2e/c5c3/run-pod.sh")"
+  assert_not_empty "run-pod.sh names its limit" "$limit"
+  timeout="$(yq -N '.. | select(tag == "!!map" and has("content")) |
+    select(.content | test("probe-api-tls.sh")) | .timeout' "$SSO_SUITE")"
+  assert_starts_with "the timeout is given in minutes" "${timeout##*[0-9]}" m
+  # One minute on top of the limit for the calls around the wait.
+  assert_gte "the timeout in seconds" "$((${timeout%m} * 60))" "$((limit + 60))"
 }
 
 @test "a wrong argument exits 2 and calls nothing" {
