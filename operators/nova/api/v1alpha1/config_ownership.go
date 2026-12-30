@@ -13,8 +13,9 @@ import "github.com/c5c3/cobaltcore/internal/common/config"
 // Two rules govern what belongs in it:
 //
 //   - The registry is static. A conditionally rendered key, such as the
-//     [keystone_authtoken] region_name / memcached_servers pair, which
-//     keystoneauth.Section emits only for a CR that configures them, the
+//     [keystone_authtoken] region_name / memcached_servers / use_oslo_cache
+//     keys, which keystoneauth.Section emits only for a CR that configures them,
+//     the two [cache] TLS keys, which are rendered only for a cache with TLS, the
 //     [DEFAULT] default_log_levels / log_config_append pair, which the renderer
 //     emits only for a CR that sets spec.logging.perLoggerLevels or selects the
 //     json format, or the [cinder] and [barbican] keys the renderer emits only
@@ -28,11 +29,11 @@ import "github.com/c5c3/cobaltcore/internal/common/config"
 //     connection strings, the credential material, and the switches that select
 //     a security control: rendering one copies a credential into the config
 //     Secret every pod mounts, points a process at a database the operator did
-//     not provision, takes the broker connection off TLS, turns off the check of
-//     a server certificate, or moves the console proxy off the address its
-//     Service routes to. All of it is done the moment
-//     the pods load the file, while ExtraConfigHealthy is informational and
-//     excluded from the Ready aggregation.
+//     not provision, takes the connection to the broker or to the cache off TLS,
+//     turns off the check of a server certificate, or moves the console proxy
+//     off the address its Service routes to. All of it is done the moment the
+//     pods load the file, while ExtraConfigHealthy is informational and excluded
+//     from the Ready aggregation.
 //
 // [api] auth_strategy is deliberately absent: nova 32.0.0 and 33.0.0 register no
 // such option in either embedded catalog, so the operator neither renders it nor
@@ -110,6 +111,7 @@ var OwnedConfigKeys = []config.OwnedKey{
 	// inert at runtime. It is Rejected for the same reason transport_url is.
 	{Section: "keystone_authtoken", Key: "password", Rejected: true, OwnedBy: "spec.serviceUser.secretRef", Impact: "the middleware password is env-injected via OS_KEYSTONE_AUTHTOKEN__PASSWORD; a file override is ignored at runtime and copies credential material into the rendered config Secret"},
 	{Section: "keystone_authtoken", Key: "insecure", Rejected: true, OwnedBy: "spec.trustBundleSecretRef", Impact: "true turns off the verification of the Keystone certificate, so any server on the way to it can answer in its place"},
+	{Section: "keystone_authtoken", Key: "use_oslo_cache", Rejected: true, OwnedBy: "spec.cache.tls", Impact: "the middleware reaches a Memcached with TLS only through the [cache] section, so false drops the token cache every process shares"},
 
 	// [service_user] — rendered by keystoneauth.ServiceUserSection. It is what
 	// lets nova present its own token alongside the user's when it calls
@@ -241,6 +243,11 @@ var OwnedConfigKeys = []config.OwnedKey{
 	{Section: "cache", Key: "backend", OwnedBy: "spec.cache.backend"},
 	{Section: "cache", Key: "memcache_servers", OwnedBy: "spec.cache", Impact: "the address is the memcached the operator provisioned; another one is a cache nothing else in the deployment writes"},
 	{Section: "cache", Key: "socket_timeout", OwnedBy: "operator-computed", Impact: "every uWSGI thread waits out the timeout once per cache region while Memcached does not answer, so a longer one stalls more requests during a Memcached outage"},
+	// The two TLS keys are Rejected, because an override turns off the encryption
+	// or the verification of the cache. The renderer drops them from a CR that was
+	// stored with them.
+	{Section: "cache", Key: "tls_enabled", Rejected: true, OwnedBy: "spec.cache.tls", Impact: "it follows the TLS of the Memcached, so an override either drops the encryption or fails every call to the cache"},
+	{Section: "cache", Key: "tls_cafile", Rejected: true, OwnedBy: "spec.cache.tls", Impact: "the operator mounts the CA bundle at this path; another path trusts a certificate authority the cache block does not name"},
 
 	// [scheduler] / [conductor]
 	{Section: "scheduler", Key: "discover_hosts_in_cells_interval", OwnedBy: "operator-computed", Impact: "the interval is what maps a newly registered compute node into a cell; without it a new hypervisor stays invisible to scheduling"},

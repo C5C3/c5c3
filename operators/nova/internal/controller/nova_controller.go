@@ -67,6 +67,7 @@ var subConditionTypes = []string{
 	"ComputeConfigReady",
 	"DatabaseReady",
 	conditionTypeDatabaseTLSReady,
+	cache.ConditionTypeCacheTLSReady,
 	"ConductorReady",
 	"SchedulerReady",
 	"MetadataReady",
@@ -571,6 +572,12 @@ func (r *NovaReconciler) pipelineSteps(children client.Client, nova *novav1alpha
 			res, state.bus, err = r.reconcileTransportURLSecret(ctx, children, nova)
 			state.messagingPoll = ctrl.Result{RequeueAfter: state.bus.recheck}
 			return res, err
+		}},
+		// reconcileCacheTLS resolves how Nova connects to Memcached
+		// into status.cacheTLS. Config and every later step render from that status; a
+		// cache that is not ready for the connection stops the pipeline here.
+		{Name: "CacheTLS", Fn: func(ctx context.Context) (ctrl.Result, error) {
+			return r.reconcileCacheTLS(ctx, children, nova)
 		}},
 		// reconcileConfig renders nova.conf and the four role overlays into an
 		// immutable ConfigMap. It self-marks SecretsReady=False on failure via

@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	"github.com/c5c3/cobaltcore/internal/common/watch"
@@ -31,12 +32,12 @@ import (
 const NovaSecretNameIndexKey = "spec.secretRefs.name"
 
 // novaSecretNameExtractor is the controller-runtime IndexerFunc registered under
-// NovaSecretNameIndexKey. It returns the deduplicated, non-empty union of Secret
-// names a Nova CR references: the two database credentials, the CA bundle and the
-// client certificate the status names for each schema, the service-user password,
-// the metadata shared secret, the brownfield transport URL, the broker CA bundle,
-// the trust bundle, the DSN Secret of error tracking, the remote transport URL,
-// and the endpoint CA bundle of the remote contract while its reference is set.
+// NovaSecretNameIndexKey. It returns the deduplicated, non-empty union of Secret names a
+// Nova CR references: the two database credentials, the CA bundle and the client
+// certificate the status names for each schema, the service-user password, the metadata
+// shared secret, the brownfield transport URL, the broker CA bundle, the CA bundle of the
+// cache, the trust bundle, the DSN Secret of error tracking, the remote transport URL, and
+// the endpoint CA bundle of the remote contract while its reference is set.
 //
 // spec.messaging.secretRef is nil in managed mode, where the transport URL is
 // derived from a RabbitmqCluster instead of read from a Secret, and
@@ -81,6 +82,7 @@ func novaSecretNameExtractor(obj client.Object) []string {
 			referenced = append(referenced, rc.EndpointCABundleSecretRef.Name)
 		}
 	}
+	referenced = append(referenced, cache.CASecretNames(&nova.Spec.Cache, nova.Status.CacheTLS)...)
 
 	names := make([]string, 0, len(referenced))
 	for _, name := range referenced {

@@ -10,6 +10,7 @@ import (
 
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
+	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/instrumentation"
 	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	"github.com/c5c3/cobaltcore/operators/nova/internal/metrics"
@@ -46,6 +47,7 @@ var subReconcilerConditionTypes = map[string]string{
 	"DatabaseTLS":         conditionTypeDatabaseTLSReady,
 	"DBConnectionSecrets": "SecretsReady",
 	"TransportURLSecret":  "SecretsReady",
+	"CacheTLS":            cache.ConditionTypeCacheTLSReady,
 	"Config":              "SecretsReady",
 	"ComputeConfig":       conditionTypeComputeConfigReady,
 	"Database":            "DatabaseReady",

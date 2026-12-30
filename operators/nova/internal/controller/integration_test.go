@@ -311,6 +311,9 @@ func integrationNovaCR(name, ns string, targetRef *commonv1.TargetClusterRefSpec
 			Cache: commonv1.CacheSpec{
 				ClusterRef: &corev1.LocalObjectReference{Name: "memcached"},
 				Backend:    commonv1.DefaultCacheBackend,
+				// The tests run without the Memcached unless they create one, and
+				// without this the CacheTLS step waits for it.
+				TLS: &commonv1.CacheTLSSpec{Mode: commonv1.CacheTLSModeDisabled},
 			},
 			Messaging: commonv1.MessagingSpec{
 				ClusterRef: &corev1.LocalObjectReference{Name: integrationRabbitmqName},
@@ -1476,7 +1479,6 @@ func TestIntegration_ListenerTLS_WalksToHTTPSAndBack(t *testing.T) {
 	nova.Spec.ConsoleProxy.Gateway = gateway("console.example.com")
 	NewGomegaWithT(t).Expect(c.Create(ctx, nova)).To(Succeed(), "create the Nova CR")
 
-	reported := false
 	commontestutil.ListenerTLSWalk{
 		Client: c, CR: nova,
 		Listeners: []commontestutil.WalkedListener{
@@ -1484,15 +1486,7 @@ func TestIntegration_ListenerTLS_WalksToHTTPSAndBack(t *testing.T) {
 			{Name: "nova-metadata", Container: novaMetadataContainerName, Bind: ":8775", Route: "nova-metadata"},
 			{Name: "nova-novncproxy", Container: "novncproxy", Route: "nova-console"},
 		},
-		Drive: func(ctx context.Context, g Gomega) {
-			dbSync := &batchv1.Job{}
-			err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: "nova-" + dbSyncJobSuffix}, dbSync)
-			g.Expect(client.IgnoreNotFound(err)).NotTo(HaveOccurred())
-			if err == nil && !reported {
-				writeCellsReport(t, ctx, c, dbSync)
-				reported = true
-			}
-		},
+		Drive: cellsReporter(t, c, ns),
 		AtTLS: func(ctx context.Context, g Gomega) {
 			proxy, config := &appsv1.Deployment{}, &corev1.ConfigMap{}
 			g.Expect(c.Get(ctx, client.ObjectKey{Namespace: ns, Name: "nova-novncproxy"}, proxy)).To(Succeed())
@@ -1500,4 +1494,42 @@ func TestIntegration_ListenerTLS_WalksToHTTPSAndBack(t *testing.T) {
 			g.Expect(config.Data[novncproxyConfDataKey]).To(ContainSubstring("ssl_only = true\n"))
 		},
 	}.Run(t, ctx)
+}
+
+// TestIntegration_CacheTLS_FollowsTheMemcached gives the Memcached of a running
+// Nova TLS. The pods keep their clear-text connection until the CR says that it
+// wants TLS and the Memcached serves it.
+func TestIntegration_CacheTLS_FollowsTheMemcached(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+
+	c, ctx, _ := setupEnvTestWithController(t)
+	ns := createTestNamespace(t, ctx, c)
+	createNovaPrerequisites(t, ctx, c, ns)
+	g.Expect(c.Create(ctx, commontestutil.CacheTLSServer(ns, "memcached", false))).To(Succeed(), "create the Memcached")
+	nova := integrationNovaCR("nova", ns, nil)
+	for _, db := range []*commonv1.DatabaseSpec{&nova.Spec.APIDatabase, &nova.Spec.Database} {
+		db.ClusterRef, db.Host = nil, "db.example.com"
+	}
+	g.Expect(c.Create(ctx, nova)).To(Succeed(), "create the Nova CR")
+
+	commontestutil.ExpectCacheTLSFollowsMemcached(t, ctx, commontestutil.CacheTLSFollow{
+		Client: c, CR: nova, Memcached: "memcached", Deployment: "nova",
+		Drive: cellsReporter(t, c, ns),
+	})
+}
+
+// cellsReporter returns a function that writes the cells report once, as soon as the
+// db-sync Job of the Nova "nova" exists. The Job writes it at the end of its run.
+func cellsReporter(t *testing.T, c client.Client, ns string) func(context.Context, Gomega) {
+	reported := false
+	return func(ctx context.Context, g Gomega) {
+		dbSync := &batchv1.Job{}
+		err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: "nova-" + dbSyncJobSuffix}, dbSync)
+		g.Expect(client.IgnoreNotFound(err)).NotTo(HaveOccurred())
+		if err == nil && !reported {
+			writeCellsReport(t, ctx, c, dbSync)
+			reported = true
+		}
+	}
 }

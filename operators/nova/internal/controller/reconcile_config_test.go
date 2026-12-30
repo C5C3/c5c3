@@ -102,6 +102,9 @@ func novaMaximal() *novav1alpha1.Nova {
 		Cinder:    novav1alpha1.NovaOptionalEndpointSpec{Enabled: true, Override: "http://cinder.svc:8776"},
 		Barbican:  novav1alpha1.NovaOptionalEndpointSpec{Enabled: true, Override: "http://barbican.svc:9311"},
 	}
+	nova.Status.CacheTLS = &commonv1.CacheTLSStatus{
+		Enabled: true, CABundleSecretName: "memcached-ca", CABundleSecretKey: "ca.crt",
+	}
 	return nova
 }
 

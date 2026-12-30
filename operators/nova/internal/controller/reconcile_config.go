@@ -254,10 +254,10 @@ func (r *NovaReconciler) reconcileConfig(ctx context.Context, children client.Cl
 		return ctrl.Result{}, configArtifacts{}, err
 	}
 
-	// extraConfig overrides the operator defaults (the true escape hatch); the
-	// ownership guard above reports what it took over.
+	// extraConfig overrides the operator defaults (the true escape hatch), except for
+	// the TLS of the cache; the ownership guard above reports what it took over.
 	defaults := operatorDefaults(nova, cache.ResolveServers(&nova.Spec.Cache, managed), console)
-	merged := config.MergeDefaults(nova.Spec.ExtraConfig, defaults)
+	merged := config.MergeDefaults(cache.WithoutTLSKeys(nova.Spec.ExtraConfig, nova.Status.CacheTLS), defaults)
 	// The TLS of the message bus is not the user's to override. A CR stored before the
 	// webhook refused ssl_enforce_hostname_verification still carries it.
 	messaging.OwnRabbitTLSKeys(merged, defaults["oslo_messaging_rabbit"])
@@ -388,6 +388,7 @@ func operatorDefaults(
 	// the compute fragment render from params without it.
 	tokenParams := params
 	tokenParams.MemcachedServers = cacheServers
+	tokenParams.UseOsloCache = nova.Status.CacheTLS.IsEnabled()
 
 	defaults := map[string]map[string]string{
 		"DEFAULT": {
@@ -440,15 +441,9 @@ func operatorDefaults(
 		// the service records instead of the newest one this release speaks.
 		"upgrade_levels": {"compute": "auto"},
 		// The oslo.cache block nova keeps its resolved cell mappings in. It is the
-		// same memcached the token middleware above caches validated tokens in.
-		"cache": {
-			"enabled":          "true",
-			"backend":          spec.Cache.Backend,
-			"memcache_servers": cacheServers,
-			// Bounds each cache call; see cache.SocketTimeout for why 1.0 s
-			// is too long at four uWSGI threads.
-			"socket_timeout": cache.SocketTimeout,
-		},
+		// same memcached the token middleware above caches validated tokens in, and
+		// with TLS the section the middleware reads.
+		"cache": cache.OsloSection(&spec.Cache, cacheServers, nova.Status.CacheTLS),
 		// The periodic pass that maps a newly registered compute node into the
 		// cell. Without it a hypervisor that joined the bus stays invisible to
 		// scheduling until someone runs discover_hosts by hand.

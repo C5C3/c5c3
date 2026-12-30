@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
@@ -648,8 +649,9 @@ func novaDBTLSVolumesAndMounts(nova *novav1alpha1.Nova) ([]corev1.Volume, []core
 
 // novaTLSVolumesAndMounts returns the TLS projections every pod that mounts the
 // rendered config carries, in this order: the per-schema database TLS files of
-// novaDBTLSVolumesAndMounts and, while status.messagingTLS is enabled, the broker CA
-// bundle [oslo_messaging_rabbit] ssl_ca_file names. The workloads, the
+// novaDBTLSVolumesAndMounts, while status.messagingTLS is enabled the broker CA
+// bundle [oslo_messaging_rabbit] ssl_ca_file names, and while status.cacheTLS is
+// enabled the CA bundle [cache] tls_cafile names. The workloads, the
 // migration Jobs, the discover-hosts Job and the db-archive CronJob all take
 // them from here, so no pod reads a config that names a file it does not carry.
 func novaTLSVolumesAndMounts(nova *novav1alpha1.Nova) ([]corev1.Volume, []corev1.VolumeMount) {
@@ -659,7 +661,7 @@ func novaTLSVolumesAndMounts(nova *novav1alpha1.Nova) ([]corev1.Volume, []corev1
 		volumes = append(volumes, caVol)
 		mounts = append(mounts, caMount)
 	}
-	return volumes, mounts
+	return cache.AppendCAVolume(volumes, mounts, nova.Status.CacheTLS)
 }
 
 // novaJobPod resolves the pod settings of every Nova Job and CronJob:
@@ -672,7 +674,7 @@ func novaJobPod(nova *novav1alpha1.Nova) job.PodSettings {
 }
 
 // novaJobSetParams derives the shared migration-Job inputs from the Nova CR: the
-// config mount, the database TLS files of both schemas, the broker CA bundle, the nova-manage
+// config mount, the volumes of novaTLSVolumesAndMounts, the nova-manage
 // environment, the Job pod settings, and the db-sync script. The steady-state
 // sync flow (database.ReconcileSyncJobs) and the upgrade-phase builders
 // (upgradeFlowParams.BuildPhaseJob) both consume it, so a seeded Job carries the
