@@ -110,6 +110,31 @@ func MessagingTLS(fldPath *field.Path, m *commonv1.MessagingSpec) field.ErrorLis
 	return nil
 }
 
+// CacheTLS checks the references of a cache tls block. fldPath is the path of the
+// cache block. A brownfield cache (servers) needs a CA bundle unless tls.mode is
+// disabled, because nothing in the cluster says which CA signed the certificates of
+// the servers: the twin of the CEL rule on commonv1.CacheSpec. A reference that is
+// present needs a name on either kind of cache: the twin of the MinLength marker on
+// commonv1.SecretRefSpec.Name. An absent tls block passes, and so does an empty one
+// beside a clusterRef, where the service operator takes the bundle from the
+// Memcached.
+func CacheTLS(fldPath *field.Path, cache *commonv1.CacheSpec) field.ErrorList {
+	if cache == nil || cache.TLS == nil {
+		return nil
+	}
+	caPath := fldPath.Child("tls", "caBundleSecretRef")
+	ref := cache.TLS.CABundleRef()
+	switch {
+	case ref == nil && len(cache.Servers) > 0 && !cache.TLS.IsDisabled():
+		return field.ErrorList{field.Required(caPath,
+			"must be set with servers unless tls.mode is disabled")}
+	case ref != nil && ref.Name == "":
+		return field.ErrorList{field.Required(caPath.Child("name"),
+			"must be set when the reference is present")}
+	}
+	return nil
+}
+
 // CacheNoControlChars rejects a newline or carriage return in the CacheSpec
 // fields that reach the INI renderer verbatim. cache.ResolveServers joins
 // spec.cache.servers with commas (brownfield mode), or in managed mode joins

@@ -318,6 +318,45 @@ func TestDatabaseSpec_TLSField_OptionalPointer(t *testing.T) {
 	}
 }
 
+// TestCacheTLS_NilReceivers backs the nil-safe accessors: every reader of a tls block
+// or of a resolved status calls them on a pointer that may be nil.
+func TestCacheTLS_NilReceivers(t *testing.T) {
+	var (
+		noSpec   *CacheTLSSpec
+		noStatus *CacheTLSStatus
+	)
+	if noSpec.IsDisabled() {
+		t.Errorf("a nil *CacheTLSSpec must not report disabled")
+	}
+	if ref := noSpec.CABundleRef(); ref != nil {
+		t.Errorf("CABundleRef() of a nil *CacheTLSSpec = %+v, want nil", ref)
+	}
+	if noStatus.IsEnabled() {
+		t.Errorf("a nil *CacheTLSStatus must not be enabled")
+	}
+}
+
+// TestCacheTLS_Accessors backs the same accessors on a present block.
+func TestCacheTLS_Accessors(t *testing.T) {
+	for mode, want := range map[CacheTLSMode]bool{
+		"": false, CacheTLSModeDisabled: true, CacheTLSModeVerifyFull: false,
+	} {
+		if got := (&CacheTLSSpec{Mode: mode}).IsDisabled(); got != want {
+			t.Errorf("IsDisabled() for mode %q = %v, want %v", mode, got, want)
+		}
+	}
+	if ref := (&CacheTLSSpec{}).CABundleRef(); ref != nil {
+		t.Errorf("CABundleRef() without a reference = %+v, want nil", ref)
+	}
+	named := &CacheTLSSpec{CABundleSecretRef: &SecretRefSpec{Name: "memcached-ca"}}
+	if ref := named.CABundleRef(); ref != named.CABundleSecretRef {
+		t.Errorf("CABundleRef() must return the reference of the block, got %+v", ref)
+	}
+	if (&CacheTLSStatus{}).IsEnabled() || !(&CacheTLSStatus{Enabled: true}).IsEnabled() {
+		t.Errorf("IsEnabled() must follow the enabled field")
+	}
+}
+
 // TestMessagingTLSSpec_NilReceivers backs the nil-safe accessors: every reader of a
 // tls block or of a resolved status calls them on a pointer that may be nil.
 func TestMessagingTLSSpec_NilReceivers(t *testing.T) {

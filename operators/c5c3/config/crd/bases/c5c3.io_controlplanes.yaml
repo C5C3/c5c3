@@ -345,6 +345,46 @@ spec:
                           pattern: ^[^\n\r]*$
                           type: string
                         type: array
+                      tls:
+                        description: |-
+                          TLS configures TLS for the connections to Memcached. With ClusterRef a nil TLS
+                          means that the service operator derives it from the referenced Memcached, and
+                          clear text takes tls.mode: disabled. With Servers a nil TLS means clear text.
+                        properties:
+                          caBundleSecretRef:
+                            description: |-
+                              CABundleSecretRef references the K8s Secret holding the CA bundle that
+                              verifies the servers. An empty Key means ca.crt. With ClusterRef it replaces
+                              the CA beside the server certificate of the Memcached.
+                            properties:
+                              key:
+                                type: string
+                              name:
+                                description: |-
+                                  Name is the referenced Secret's name. It must be a non-empty DNS-1123
+                                  subdomain (the Kubernetes object-name grammar). Tightening the shared type
+                                  fixes every consumer at once — a service operator adminPasswordSecretRef /
+                                  database.secretRef / messaging / TLS cert refs and the c5c3
+                                  passwordSecretRef — so an empty name no longer slips through "required".
+                                minLength: 1
+                                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                type: string
+                            required:
+                            - name
+                            type: object
+                          mode:
+                            description: |-
+                              Mode selects the TLS verification of the connections:
+                                - disabled:    the connections are in clear text. The CA bundle reference is
+                                               ignored.
+                                - verify-full: encrypt, and verify that the server certificate chains to the
+                                               CA bundle and carries the host name the client connects to.
+                              An empty mode means verify-full.
+                            enum:
+                            - disabled
+                            - verify-full
+                            type: string
+                        type: object
                     required:
                     - backend
                     type: object
@@ -355,6 +395,11 @@ spec:
                     - message: clusterRef.name must not contain a newline or carriage
                         return
                       rule: '!has(self.clusterRef) || !self.clusterRef.name.matches(''[\n\r]'')'
+                    - message: tls.caBundleSecretRef is required with servers unless
+                        tls.mode is disabled
+                      rule: '!has(self.servers) || size(self.servers) == 0 || !has(self.tls)
+                        || has(self.tls.caBundleSecretRef) || (has(self.tls.mode)
+                        && self.tls.mode == ''disabled'')'
                   database:
                     description: |-
                       Database defines the MariaDB connection parameters shared by the control
@@ -1319,6 +1364,46 @@ spec:
                                   pattern: ^[^\n\r]*$
                                   type: string
                                 type: array
+                              tls:
+                                description: |-
+                                  TLS configures TLS for the connections to Memcached. With ClusterRef a nil TLS
+                                  means that the service operator derives it from the referenced Memcached, and
+                                  clear text takes tls.mode: disabled. With Servers a nil TLS means clear text.
+                                properties:
+                                  caBundleSecretRef:
+                                    description: |-
+                                      CABundleSecretRef references the K8s Secret holding the CA bundle that
+                                      verifies the servers. An empty Key means ca.crt. With ClusterRef it replaces
+                                      the CA beside the server certificate of the Memcached.
+                                    properties:
+                                      key:
+                                        type: string
+                                      name:
+                                        description: |-
+                                          Name is the referenced Secret's name. It must be a non-empty DNS-1123
+                                          subdomain (the Kubernetes object-name grammar). Tightening the shared type
+                                          fixes every consumer at once — a service operator adminPasswordSecretRef /
+                                          database.secretRef / messaging / TLS cert refs and the c5c3
+                                          passwordSecretRef — so an empty name no longer slips through "required".
+                                        minLength: 1
+                                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                        type: string
+                                    required:
+                                    - name
+                                    type: object
+                                  mode:
+                                    description: |-
+                                      Mode selects the TLS verification of the connections:
+                                        - disabled:    the connections are in clear text. The CA bundle reference is
+                                                       ignored.
+                                        - verify-full: encrypt, and verify that the server certificate chains to the
+                                                       CA bundle and carries the host name the client connects to.
+                                      An empty mode means verify-full.
+                                    enum:
+                                    - disabled
+                                    - verify-full
+                                    type: string
+                                type: object
                             required:
                             - backend
                             type: object
@@ -1330,6 +1415,11 @@ spec:
                             - message: clusterRef.name must not contain a newline
                                 or carriage return
                               rule: '!has(self.clusterRef) || !self.clusterRef.name.matches(''[\n\r]'')'
+                            - message: tls.caBundleSecretRef is required with servers
+                                unless tls.mode is disabled
+                              rule: '!has(self.servers) || size(self.servers) == 0
+                                || !has(self.tls) || has(self.tls.caBundleSecretRef)
+                                || (has(self.tls.mode) && self.tls.mode == ''disabled'')'
                           database:
                             description: |-
                               Database gives Barbican its own database cluster instead of the shared
@@ -2395,6 +2485,46 @@ spec:
                                   pattern: ^[^\n\r]*$
                                   type: string
                                 type: array
+                              tls:
+                                description: |-
+                                  TLS configures TLS for the connections to Memcached. With ClusterRef a nil TLS
+                                  means that the service operator derives it from the referenced Memcached, and
+                                  clear text takes tls.mode: disabled. With Servers a nil TLS means clear text.
+                                properties:
+                                  caBundleSecretRef:
+                                    description: |-
+                                      CABundleSecretRef references the K8s Secret holding the CA bundle that
+                                      verifies the servers. An empty Key means ca.crt. With ClusterRef it replaces
+                                      the CA beside the server certificate of the Memcached.
+                                    properties:
+                                      key:
+                                        type: string
+                                      name:
+                                        description: |-
+                                          Name is the referenced Secret's name. It must be a non-empty DNS-1123
+                                          subdomain (the Kubernetes object-name grammar). Tightening the shared type
+                                          fixes every consumer at once — a service operator adminPasswordSecretRef /
+                                          database.secretRef / messaging / TLS cert refs and the c5c3
+                                          passwordSecretRef — so an empty name no longer slips through "required".
+                                        minLength: 1
+                                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                        type: string
+                                    required:
+                                    - name
+                                    type: object
+                                  mode:
+                                    description: |-
+                                      Mode selects the TLS verification of the connections:
+                                        - disabled:    the connections are in clear text. The CA bundle reference is
+                                                       ignored.
+                                        - verify-full: encrypt, and verify that the server certificate chains to the
+                                                       CA bundle and carries the host name the client connects to.
+                                      An empty mode means verify-full.
+                                    enum:
+                                    - disabled
+                                    - verify-full
+                                    type: string
+                                type: object
                             required:
                             - backend
                             type: object
@@ -2406,6 +2536,11 @@ spec:
                             - message: clusterRef.name must not contain a newline
                                 or carriage return
                               rule: '!has(self.clusterRef) || !self.clusterRef.name.matches(''[\n\r]'')'
+                            - message: tls.caBundleSecretRef is required with servers
+                                unless tls.mode is disabled
+                              rule: '!has(self.servers) || size(self.servers) == 0
+                                || !has(self.tls) || has(self.tls.caBundleSecretRef)
+                                || (has(self.tls.mode) && self.tls.mode == ''disabled'')'
                           database:
                             description: |-
                               Database gives Cinder its own database cluster instead of the shared
@@ -3061,6 +3196,46 @@ spec:
                                   pattern: ^[^\n\r]*$
                                   type: string
                                 type: array
+                              tls:
+                                description: |-
+                                  TLS configures TLS for the connections to Memcached. With ClusterRef a nil TLS
+                                  means that the service operator derives it from the referenced Memcached, and
+                                  clear text takes tls.mode: disabled. With Servers a nil TLS means clear text.
+                                properties:
+                                  caBundleSecretRef:
+                                    description: |-
+                                      CABundleSecretRef references the K8s Secret holding the CA bundle that
+                                      verifies the servers. An empty Key means ca.crt. With ClusterRef it replaces
+                                      the CA beside the server certificate of the Memcached.
+                                    properties:
+                                      key:
+                                        type: string
+                                      name:
+                                        description: |-
+                                          Name is the referenced Secret's name. It must be a non-empty DNS-1123
+                                          subdomain (the Kubernetes object-name grammar). Tightening the shared type
+                                          fixes every consumer at once — a service operator adminPasswordSecretRef /
+                                          database.secretRef / messaging / TLS cert refs and the c5c3
+                                          passwordSecretRef — so an empty name no longer slips through "required".
+                                        minLength: 1
+                                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                        type: string
+                                    required:
+                                    - name
+                                    type: object
+                                  mode:
+                                    description: |-
+                                      Mode selects the TLS verification of the connections:
+                                        - disabled:    the connections are in clear text. The CA bundle reference is
+                                                       ignored.
+                                        - verify-full: encrypt, and verify that the server certificate chains to the
+                                                       CA bundle and carries the host name the client connects to.
+                                      An empty mode means verify-full.
+                                    enum:
+                                    - disabled
+                                    - verify-full
+                                    type: string
+                                type: object
                             required:
                             - backend
                             type: object
@@ -3072,6 +3247,11 @@ spec:
                             - message: clusterRef.name must not contain a newline
                                 or carriage return
                               rule: '!has(self.clusterRef) || !self.clusterRef.name.matches(''[\n\r]'')'
+                            - message: tls.caBundleSecretRef is required with servers
+                                unless tls.mode is disabled
+                              rule: '!has(self.servers) || size(self.servers) == 0
+                                || !has(self.tls) || has(self.tls.caBundleSecretRef)
+                                || (has(self.tls.mode) && self.tls.mode == ''disabled'')'
                           database:
                             description: |-
                               Database gives Glance its own database cluster instead of the shared
@@ -4012,6 +4192,46 @@ spec:
                                   pattern: ^[^\n\r]*$
                                   type: string
                                 type: array
+                              tls:
+                                description: |-
+                                  TLS configures TLS for the connections to Memcached. With ClusterRef a nil TLS
+                                  means that the service operator derives it from the referenced Memcached, and
+                                  clear text takes tls.mode: disabled. With Servers a nil TLS means clear text.
+                                properties:
+                                  caBundleSecretRef:
+                                    description: |-
+                                      CABundleSecretRef references the K8s Secret holding the CA bundle that
+                                      verifies the servers. An empty Key means ca.crt. With ClusterRef it replaces
+                                      the CA beside the server certificate of the Memcached.
+                                    properties:
+                                      key:
+                                        type: string
+                                      name:
+                                        description: |-
+                                          Name is the referenced Secret's name. It must be a non-empty DNS-1123
+                                          subdomain (the Kubernetes object-name grammar). Tightening the shared type
+                                          fixes every consumer at once — a service operator adminPasswordSecretRef /
+                                          database.secretRef / messaging / TLS cert refs and the c5c3
+                                          passwordSecretRef — so an empty name no longer slips through "required".
+                                        minLength: 1
+                                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                        type: string
+                                    required:
+                                    - name
+                                    type: object
+                                  mode:
+                                    description: |-
+                                      Mode selects the TLS verification of the connections:
+                                        - disabled:    the connections are in clear text. The CA bundle reference is
+                                                       ignored.
+                                        - verify-full: encrypt, and verify that the server certificate chains to the
+                                                       CA bundle and carries the host name the client connects to.
+                                      An empty mode means verify-full.
+                                    enum:
+                                    - disabled
+                                    - verify-full
+                                    type: string
+                                type: object
                             required:
                             - backend
                             type: object
@@ -4023,6 +4243,11 @@ spec:
                             - message: clusterRef.name must not contain a newline
                                 or carriage return
                               rule: '!has(self.clusterRef) || !self.clusterRef.name.matches(''[\n\r]'')'
+                            - message: tls.caBundleSecretRef is required with servers
+                                unless tls.mode is disabled
+                              rule: '!has(self.servers) || size(self.servers) == 0
+                                || !has(self.tls) || has(self.tls.caBundleSecretRef)
+                                || (has(self.tls.mode) && self.tls.mode == ''disabled'')'
                         type: object
                         x-kubernetes-validations:
                         - message: dedicatedBackingServices must declare at least
@@ -4878,6 +5103,46 @@ spec:
                                   pattern: ^[^\n\r]*$
                                   type: string
                                 type: array
+                              tls:
+                                description: |-
+                                  TLS configures TLS for the connections to Memcached. With ClusterRef a nil TLS
+                                  means that the service operator derives it from the referenced Memcached, and
+                                  clear text takes tls.mode: disabled. With Servers a nil TLS means clear text.
+                                properties:
+                                  caBundleSecretRef:
+                                    description: |-
+                                      CABundleSecretRef references the K8s Secret holding the CA bundle that
+                                      verifies the servers. An empty Key means ca.crt. With ClusterRef it replaces
+                                      the CA beside the server certificate of the Memcached.
+                                    properties:
+                                      key:
+                                        type: string
+                                      name:
+                                        description: |-
+                                          Name is the referenced Secret's name. It must be a non-empty DNS-1123
+                                          subdomain (the Kubernetes object-name grammar). Tightening the shared type
+                                          fixes every consumer at once — a service operator adminPasswordSecretRef /
+                                          database.secretRef / messaging / TLS cert refs and the c5c3
+                                          passwordSecretRef — so an empty name no longer slips through "required".
+                                        minLength: 1
+                                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                        type: string
+                                    required:
+                                    - name
+                                    type: object
+                                  mode:
+                                    description: |-
+                                      Mode selects the TLS verification of the connections:
+                                        - disabled:    the connections are in clear text. The CA bundle reference is
+                                                       ignored.
+                                        - verify-full: encrypt, and verify that the server certificate chains to the
+                                                       CA bundle and carries the host name the client connects to.
+                                      An empty mode means verify-full.
+                                    enum:
+                                    - disabled
+                                    - verify-full
+                                    type: string
+                                type: object
                             required:
                             - backend
                             type: object
@@ -4889,6 +5154,11 @@ spec:
                             - message: clusterRef.name must not contain a newline
                                 or carriage return
                               rule: '!has(self.clusterRef) || !self.clusterRef.name.matches(''[\n\r]'')'
+                            - message: tls.caBundleSecretRef is required with servers
+                                unless tls.mode is disabled
+                              rule: '!has(self.servers) || size(self.servers) == 0
+                                || !has(self.tls) || has(self.tls.caBundleSecretRef)
+                                || (has(self.tls.mode) && self.tls.mode == ''disabled'')'
                           database:
                             description: |-
                               Database gives Keystone its own database cluster instead of the shared
@@ -5844,6 +6114,46 @@ spec:
                                   pattern: ^[^\n\r]*$
                                   type: string
                                 type: array
+                              tls:
+                                description: |-
+                                  TLS configures TLS for the connections to Memcached. With ClusterRef a nil TLS
+                                  means that the service operator derives it from the referenced Memcached, and
+                                  clear text takes tls.mode: disabled. With Servers a nil TLS means clear text.
+                                properties:
+                                  caBundleSecretRef:
+                                    description: |-
+                                      CABundleSecretRef references the K8s Secret holding the CA bundle that
+                                      verifies the servers. An empty Key means ca.crt. With ClusterRef it replaces
+                                      the CA beside the server certificate of the Memcached.
+                                    properties:
+                                      key:
+                                        type: string
+                                      name:
+                                        description: |-
+                                          Name is the referenced Secret's name. It must be a non-empty DNS-1123
+                                          subdomain (the Kubernetes object-name grammar). Tightening the shared type
+                                          fixes every consumer at once — a service operator adminPasswordSecretRef /
+                                          database.secretRef / messaging / TLS cert refs and the c5c3
+                                          passwordSecretRef — so an empty name no longer slips through "required".
+                                        minLength: 1
+                                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                        type: string
+                                    required:
+                                    - name
+                                    type: object
+                                  mode:
+                                    description: |-
+                                      Mode selects the TLS verification of the connections:
+                                        - disabled:    the connections are in clear text. The CA bundle reference is
+                                                       ignored.
+                                        - verify-full: encrypt, and verify that the server certificate chains to the
+                                                       CA bundle and carries the host name the client connects to.
+                                      An empty mode means verify-full.
+                                    enum:
+                                    - disabled
+                                    - verify-full
+                                    type: string
+                                type: object
                             required:
                             - backend
                             type: object
@@ -5855,6 +6165,11 @@ spec:
                             - message: clusterRef.name must not contain a newline
                                 or carriage return
                               rule: '!has(self.clusterRef) || !self.clusterRef.name.matches(''[\n\r]'')'
+                            - message: tls.caBundleSecretRef is required with servers
+                                unless tls.mode is disabled
+                              rule: '!has(self.servers) || size(self.servers) == 0
+                                || !has(self.tls) || has(self.tls.caBundleSecretRef)
+                                || (has(self.tls.mode) && self.tls.mode == ''disabled'')'
                           database:
                             description: |-
                               Database gives Neutron its own database cluster instead of the shared
@@ -6677,6 +6992,46 @@ spec:
                                   pattern: ^[^\n\r]*$
                                   type: string
                                 type: array
+                              tls:
+                                description: |-
+                                  TLS configures TLS for the connections to Memcached. With ClusterRef a nil TLS
+                                  means that the service operator derives it from the referenced Memcached, and
+                                  clear text takes tls.mode: disabled. With Servers a nil TLS means clear text.
+                                properties:
+                                  caBundleSecretRef:
+                                    description: |-
+                                      CABundleSecretRef references the K8s Secret holding the CA bundle that
+                                      verifies the servers. An empty Key means ca.crt. With ClusterRef it replaces
+                                      the CA beside the server certificate of the Memcached.
+                                    properties:
+                                      key:
+                                        type: string
+                                      name:
+                                        description: |-
+                                          Name is the referenced Secret's name. It must be a non-empty DNS-1123
+                                          subdomain (the Kubernetes object-name grammar). Tightening the shared type
+                                          fixes every consumer at once — a service operator adminPasswordSecretRef /
+                                          database.secretRef / messaging / TLS cert refs and the c5c3
+                                          passwordSecretRef — so an empty name no longer slips through "required".
+                                        minLength: 1
+                                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                        type: string
+                                    required:
+                                    - name
+                                    type: object
+                                  mode:
+                                    description: |-
+                                      Mode selects the TLS verification of the connections:
+                                        - disabled:    the connections are in clear text. The CA bundle reference is
+                                                       ignored.
+                                        - verify-full: encrypt, and verify that the server certificate chains to the
+                                                       CA bundle and carries the host name the client connects to.
+                                      An empty mode means verify-full.
+                                    enum:
+                                    - disabled
+                                    - verify-full
+                                    type: string
+                                type: object
                             required:
                             - backend
                             type: object
@@ -6688,6 +7043,11 @@ spec:
                             - message: clusterRef.name must not contain a newline
                                 or carriage return
                               rule: '!has(self.clusterRef) || !self.clusterRef.name.matches(''[\n\r]'')'
+                            - message: tls.caBundleSecretRef is required with servers
+                                unless tls.mode is disabled
+                              rule: '!has(self.servers) || size(self.servers) == 0
+                                || !has(self.tls) || has(self.tls.caBundleSecretRef)
+                                || (has(self.tls.mode) && self.tls.mode == ''disabled'')'
                           database:
                             description: |-
                               Database gives Nova its own database cluster instead of the shared
@@ -7400,6 +7760,46 @@ spec:
                                   pattern: ^[^\n\r]*$
                                   type: string
                                 type: array
+                              tls:
+                                description: |-
+                                  TLS configures TLS for the connections to Memcached. With ClusterRef a nil TLS
+                                  means that the service operator derives it from the referenced Memcached, and
+                                  clear text takes tls.mode: disabled. With Servers a nil TLS means clear text.
+                                properties:
+                                  caBundleSecretRef:
+                                    description: |-
+                                      CABundleSecretRef references the K8s Secret holding the CA bundle that
+                                      verifies the servers. An empty Key means ca.crt. With ClusterRef it replaces
+                                      the CA beside the server certificate of the Memcached.
+                                    properties:
+                                      key:
+                                        type: string
+                                      name:
+                                        description: |-
+                                          Name is the referenced Secret's name. It must be a non-empty DNS-1123
+                                          subdomain (the Kubernetes object-name grammar). Tightening the shared type
+                                          fixes every consumer at once — a service operator adminPasswordSecretRef /
+                                          database.secretRef / messaging / TLS cert refs and the c5c3
+                                          passwordSecretRef — so an empty name no longer slips through "required".
+                                        minLength: 1
+                                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                        type: string
+                                    required:
+                                    - name
+                                    type: object
+                                  mode:
+                                    description: |-
+                                      Mode selects the TLS verification of the connections:
+                                        - disabled:    the connections are in clear text. The CA bundle reference is
+                                                       ignored.
+                                        - verify-full: encrypt, and verify that the server certificate chains to the
+                                                       CA bundle and carries the host name the client connects to.
+                                      An empty mode means verify-full.
+                                    enum:
+                                    - disabled
+                                    - verify-full
+                                    type: string
+                                type: object
                             required:
                             - backend
                             type: object
@@ -7411,6 +7811,11 @@ spec:
                             - message: clusterRef.name must not contain a newline
                                 or carriage return
                               rule: '!has(self.clusterRef) || !self.clusterRef.name.matches(''[\n\r]'')'
+                            - message: tls.caBundleSecretRef is required with servers
+                                unless tls.mode is disabled
+                              rule: '!has(self.servers) || size(self.servers) == 0
+                                || !has(self.tls) || has(self.tls.caBundleSecretRef)
+                                || (has(self.tls.mode) && self.tls.mode == ''disabled'')'
                           database:
                             description: |-
                               Database gives Placement its own database cluster instead of the shared
