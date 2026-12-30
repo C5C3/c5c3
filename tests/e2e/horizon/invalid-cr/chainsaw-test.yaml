@@ -391,3 +391,32 @@ spec:
             ($error != null): true
             (contains($error, 'spec.tls.clearText')): true
             (contains($error, 'Unsupported value')): true
+  # A spec.cache.tls.mode outside disabled and verify-full must be rejected (enum).
+  - try:
+    - apply:
+        file: 38-cache-tls-mode-invalid.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.cache.tls.mode')): true
+            (contains($error, 'Unsupported value')): true
+  # spec.cache.tls beside servers without a CA bundle must be rejected (CEL).
+  - try:
+    - apply:
+        file: 39-cache-tls-servers-without-cabundle.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.cache')): true
+            (contains($error, 'tls.caBundleSecretRef is required with servers unless tls.mode is disabled')): true
+  # spec.extraConfig.CACHES on a cache that may serve TLS must be rejected by the
+  # validating webhook (webhook-only).
+  - try:
+    - apply:
+        file: 40-extraconfig-rejected-caches.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.extraConfig[CACHES]')): true
+            (contains($error, 'CACHES is managed via spec.cache')): true
+            (contains($error, 'the override would drop the TLS settings of the connection')): true

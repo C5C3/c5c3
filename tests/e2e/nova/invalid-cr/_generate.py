@@ -1005,6 +1005,50 @@ FIXTURES: tuple[Fixture, ...] = (
             "    clearText: Maybe\n"
         ),
     ),
+    Fixture(
+        filename="53-cache-tls-mode-invalid.yaml",
+        comment=(
+            "spec.cache.tls.mode require. The enum on commonv1.CacheTLSMode admits disabled\n"
+            "and verify-full, the two transports the operator renders, and answers before\n"
+            "the validating webhook with \"Unsupported value\"."
+        ),
+        cache=(
+            "  cache:\n"
+            "    clusterRef:\n"
+            "      name: memcached\n"
+            "    tls:\n"
+            "      mode: require"
+        ),
+    ),
+    Fixture(
+        filename="54-cache-tls-servers-without-cabundle.yaml",
+        comment=(
+            "spec.cache.tls beside servers with neither a mode nor a CA bundle. Nothing in\n"
+            "the cluster says which CA signed the certificate of a brownfield cache, so the\n"
+            "CEL rule on commonv1.CacheSpec asks for the reference. The webhook's\n"
+            "field.Required twin runs after it."
+        ),
+        cache=(
+            "  cache:\n"
+            "    servers:\n"
+            "    - memcached-0:11211\n"
+            "    tls: {}"
+        ),
+    ),
+    Fixture(
+        filename="55-extraconfig-rejected-cache-tls.yaml",
+        comment=(
+            "spec.extraConfig setting [cache] tls_enabled is rejected by the validating\n"
+            "webhook: extraConfig has the last word in the merge, and the operator takes the\n"
+            "TLS of the cache from the Memcached, so an override would drop the encryption or\n"
+            "fail every call to a server that does not speak it."
+        ),
+        extra=(
+            "  extraConfig:\n"
+            "    cache:\n"
+            '      tls_enabled: "false"\n'
+        ),
+    ),
 )
 
 

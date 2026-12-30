@@ -2071,6 +2071,26 @@ spec:
             ($error != null): true
             (contains($error, 'spec.apiTLS.clearText')): true
             (contains($error, 'Unsupported value')): true
+  # A spec.infrastructure.cache.tls.mode outside the enum must be rejected (schema
+  # enum).
+  - try:
+    - apply:
+        file: 243-cache-tls-mode-invalid.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.infrastructure.cache.tls.mode')): true
+            (contains($error, 'Unsupported value')): true
+  # spec.infrastructure.cache.tls beside servers without a CA bundle must be
+  # rejected (schema CEL).
+  - try:
+    - apply:
+        file: 244-cache-tls-servers-without-cabundle.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.infrastructure.cache')): true
+            (contains($error, 'tls.caBundleSecretRef is required with servers unless tls.mode is disabled')): true
 ---
 apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test

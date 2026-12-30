@@ -917,6 +917,51 @@ FIXTURES: tuple[Fixture, ...] = (
             "    clearText: Maybe\n"
         ),
     ),
+    Fixture(
+        filename="51-cache-tls-mode-invalid.yaml",
+        comment=(
+            "spec.cache.tls.mode require. The enum on commonv1.CacheTLSMode admits disabled\n"
+            "and verify-full, the two transports the operator renders, and answers before\n"
+            "the validating webhook with \"Unsupported value\"."
+        ),
+        name="glance-invalid-cache-tls-mode",
+        cache=(
+            "    clusterRef:\n"
+            "      name: openstack-memcached\n"
+            "    tls:\n"
+            "      mode: require"
+        ),
+    ),
+    Fixture(
+        filename="52-cache-tls-servers-without-cabundle.yaml",
+        comment=(
+            "spec.cache.tls beside servers with neither a mode nor a CA bundle. Nothing in\n"
+            "the cluster says which CA signed the certificate of a brownfield cache, so the\n"
+            "CEL rule on commonv1.CacheSpec asks for the reference. The webhook's\n"
+            "field.Required twin runs after it."
+        ),
+        name="glance-invalid-cache-tls-no-ca",
+        cache=(
+            "    servers:\n"
+            "    - memcached-0:11211\n"
+            "    tls: {}"
+        ),
+    ),
+    Fixture(
+        filename="53-extraconfig-rejected-cache-tls.yaml",
+        comment=(
+            "spec.extraConfig setting [cache] tls_enabled is rejected by the validating\n"
+            "webhook: extraConfig has the last word in the merge, and the operator takes the\n"
+            "TLS of the cache from the Memcached, so an override would drop the encryption or\n"
+            "fail every call to a server that does not speak it."
+        ),
+        name="glance-invalid-extraconfig-cache-tls",
+        extra=(
+            "  extraConfig:\n"
+            "    cache:\n"
+            '      tls_enabled: "false"\n'
+        ),
+    ),
 )
 
 

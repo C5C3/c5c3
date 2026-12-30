@@ -4349,6 +4349,33 @@ FIXTURES: tuple[Fixture, ...] = (
         infrastructure=MANAGED_INFRA,
         api_tls="  apiTLS:\n    clearText: Never\n",
     ),
+    Fixture(
+        filename="243-cache-tls-mode-invalid.yaml",
+        comment=(
+            "infrastructure.cache.tls.mode must be verify-full or disabled, so the enum of the\n"
+            "schema rejects require: a client that checks no certificate is not offered."
+        ),
+        name="cp-cache-tls-mode-invalid",
+        keystone="      mode: Managed\n",
+        infrastructure=MANAGED_INFRA.replace(
+            "      - mc:11211\n",
+            "      - mc:11211\n      tls:\n        mode: require\n",
+        ),
+    ),
+    Fixture(
+        filename="244-cache-tls-servers-without-cabundle.yaml",
+        comment=(
+            "infrastructure.cache.tls beside servers must name the CA the server certificate\n"
+            "is verified against: the operator derives one only from a Memcached CR. The CEL\n"
+            "rule on commonv1.CacheSpec answers before the validating webhook."
+        ),
+        name="cp-cache-tls-without-ca",
+        keystone="      mode: Managed\n",
+        infrastructure=MANAGED_INFRA.replace(
+            "      - mc:11211\n",
+            "      - mc:11211\n      tls: {}\n",
+        ),
+    ),
     # --- transition wave K: the declare of a database move
     #     (Test: c5c3-invalid-cr-database-move) ---
     Fixture(

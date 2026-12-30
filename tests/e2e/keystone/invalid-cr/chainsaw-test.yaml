@@ -708,3 +708,31 @@ spec:
             ($error != null): true
             (contains($error, 'spec.bootstrap.internalEndpoint')): true
             (contains($error, 'should match')): true
+  # A spec.cache.tls.mode outside disabled and verify-full must be rejected (enum).
+  - try:
+    - apply:
+        file: 61-cache-tls-mode-invalid.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.cache.tls.mode')): true
+            (contains($error, 'Unsupported value')): true
+  # spec.cache.tls beside servers without a CA bundle must be rejected (CEL).
+  - try:
+    - apply:
+        file: 62-cache-tls-servers-without-cabundle.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.cache')): true
+            (contains($error, 'tls.caBundleSecretRef is required with servers unless tls.mode is disabled')): true
+  # spec.extraConfig setting [cache] tls_enabled must be rejected by the
+  # validating webhook: the operator takes it from the Memcached.
+  - try:
+    - apply:
+        file: 63-extraconfig-rejected-cache-tls.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'tls_enabled is managed via spec.cache.tls')): true
+            (contains($error, 'it follows the TLS of the Memcached')): true
