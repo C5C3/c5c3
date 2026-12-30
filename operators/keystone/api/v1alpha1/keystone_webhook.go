@@ -59,6 +59,9 @@ const (
 	// connection caps of e2e-autoscaling.
 	DefaultUWSGIThreads int32 = 4
 
+	// cacheSection is the keystone.conf section of the oslo.cache options.
+	cacheSection = "cache"
+
 	// DefaultTrustFlushSchedule is the cron expression materialized by the
 	// defaulting webhook when KeystoneSpec.TrustFlush is nil.
 	// It is the single source of truth used by the webhook (Default + validate
@@ -242,6 +245,8 @@ func (w *KeystoneWebhook) ValidateCreate(ctx context.Context, obj *Keystone) (ad
 		))
 	}
 	createErrs = append(createErrs, validateAdoptedDatabaseOnCreate(&obj.Spec)...)
+	_, cacheErrs := validateCacheTLSOverrides(obj, nil)
+	createErrs = append(createErrs, cacheErrs...)
 	return append(warnCleartextTrustedDashboards(obj), catalogWarnings...), w.validate(ctx, obj, createErrs)
 }
 
@@ -264,7 +269,8 @@ func (w *KeystoneWebhook) ValidateCreate(ctx context.Context, obj *Keystone) (ad
 // wedges the CR.
 //
 // spec.uwsgi.httpKeepAliveTimeout follows the same rule for its minimum of 2:
-// see validateHTTPKeepAliveTimeoutMinimum.
+// see validateHTTPKeepAliveTimeoutMinimum. So do the extraConfig keys that decide
+// on the TLS of the cache: see validateCacheTLSOverrides.
 func (w *KeystoneWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj *Keystone) (admission.Warnings, error) {
 	if skip, err := commonwebhook.IsDeletingWithUnchangedSpec(ctx, oldObj, newObj, w,
 		func(obj *Keystone) *KeystoneSpec { return &obj.Spec }); err != nil || skip {
@@ -288,9 +294,42 @@ func (w *KeystoneWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj *Ke
 	updateErrs = append(updateErrs, floorErrs...)
 	keepAliveErrs, keepAliveWarnings := validateHTTPKeepAliveTimeoutMinimum(oldObj.Spec.UWSGI, newObj.Spec.UWSGI)
 	updateErrs = append(updateErrs, keepAliveErrs...)
+	cacheWarnings, cacheErrs := validateCacheTLSOverrides(newObj, oldObj.Spec.ExtraConfig)
+	updateErrs = append(updateErrs, cacheErrs...)
 	warnings := append(warnCleartextTrustedDashboards(newObj), catalogWarnings...)
 	warnings = append(warnings, floorWarnings...)
+	warnings = append(warnings, cacheWarnings...)
 	return append(warnings, keepAliveWarnings...), w.validate(ctx, newObj, updateErrs)
+}
+
+// validateCacheTLSOverrides checks spec.extraConfig against the Rejected [cache]
+// keys of OwnedConfigKeys. A new or changed value is refused. A value that
+// carried, the extraConfig of the stored object, already holds is reported as a
+// warning, so the CR stays updatable, and the renderer drops it while the cache
+// serves TLS. carried is nil on create. [federation] trusted_dashboard, the other
+// Rejected key, depends on spec.federation and stays with
+// validateTrustedDashboards.
+func validateCacheTLSOverrides(
+	k *Keystone, carried map[string]map[string]string,
+) (admission.Warnings, field.ErrorList) {
+	specPath := field.NewPath("spec")
+	var owned []config.OwnedKey
+	var errs field.ErrorList
+	for _, e := range OwnedConfigKeys {
+		if e.Section != cacheSection || !e.Rejected {
+			continue
+		}
+		owned = append(owned, e)
+		value, ok := k.Spec.ExtraConfig[e.Section][e.Key]
+		if !ok || config.CarriedOver(carried, e.Section, e.Key, value) {
+			continue
+		}
+		errs = append(errs, field.Forbidden(
+			specPath.Child("extraConfig").Key(e.Section).Key(e.Key),
+			fmt.Sprintf("%s is managed via %s and must not be set in extraConfig (%s)", e.Key, e.OwnedBy, e.Impact),
+		))
+	}
+	return config.CarriedRejectedKeyWarnings(specPath, k.Spec.ExtraConfig, carried, owned), errs
 }
 
 // validateHTTPKeepAliveTimeoutMinimum is the defense-in-depth twin of the
@@ -519,6 +558,7 @@ func (w *KeystoneWebhook) validate(ctx context.Context, k *Keystone, extra field
 	// +kubebuilder:validation:XValidation CEL rules on the shared commonv1
 	// types, via the shared validators.
 	allErrs = append(allErrs, validation.CacheXOR(specPath.Child("cache"), &k.Spec.Cache)...)
+	allErrs = append(allErrs, validation.CacheTLS(specPath.Child("cache"), &k.Spec.Cache)...)
 	// spec.cache reaches the verbatim INI renderer: cache.ResolveServers derives
 	// [cache].memcache_servers and [memcache].servers from spec.cache.servers, or
 	// in managed mode from the referenced Memcached's status.serverList and
@@ -1028,9 +1068,10 @@ func validateTrustedDashboards(specPath *field.Path, k *Keystone) field.ErrorLis
 	// The rejection list is driven by the owned-config-key registry's Rejected
 	// flag: an extraConfig override of one of these keys is blocked at
 	// admission because extraConfig wins the merge and would silently drop the
-	// typed source.
+	// typed source. The Rejected [cache] keys do not depend on this list and are
+	// checked by validateCacheTLSOverrides.
 	for _, e := range OwnedConfigKeys {
-		if !e.Rejected {
+		if !e.Rejected || e.Section == cacheSection {
 			continue
 		}
 		if _, ok := k.Spec.ExtraConfig[e.Section][e.Key]; ok {

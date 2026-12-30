@@ -128,7 +128,7 @@ spec:
             (contains($error, 'at least one ingress source')): true
   # ── Numbering gap (review-1) ─────────────────────────────────
   # / `08-replicas-zero.yaml` is INTENTIONALLY ABSENT. The
-  # mutating webhook (operators/keystone/api/v1alpha1/keystone_webhook.go:80-82)
+  # mutating webhook (KeystoneWebhook.Default, through DeploymentSpec.Default)
   # coerces `spec.replicas: 0` to 3 BEFORE the
   # +kubebuilder:validation:Minimum=1 marker is evaluated, so the original
   # `replicas: 0` manifest would silently round-trip to a valid CR and

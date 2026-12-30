@@ -754,6 +754,18 @@ func TestValidate_CacheNeitherClusterRefNorServersRejected(t *testing.T) {
 	g.Expect(err.Error()).To(ContainSubstring("cache"))
 }
 
+func TestValidate_CacheServersWithVerifyFullAndNoCABundleRejected(t *testing.T) {
+	g := NewGomegaWithT(t)
+	w := &KeystoneWebhook{}
+	k := validKeystone()
+	k.Spec.Cache.ClusterRef = nil
+	k.Spec.Cache.Servers = []string{"mc:11211"}
+	k.Spec.Cache.TLS = &commonv1.CacheTLSSpec{Mode: commonv1.CacheTLSModeVerifyFull}
+
+	_, err := w.ValidateCreate(context.Background(), k)
+	g.Expect(err).To(MatchError(ContainSubstring("spec.cache.tls.caBundleSecretRef: Required value")))
+}
+
 // --- Database mutual-exclusivity tests ---
 
 func TestValidate_DatabaseWithHostOnly(t *testing.T) {
@@ -2205,6 +2217,29 @@ func TestValidate_ExtraConfigTrustedDashboardAloneIsAllowed(t *testing.T) {
 
 	_, err := w.ValidateCreate(context.Background(), k)
 	g.Expect(err).NotTo(HaveOccurred())
+}
+
+// TestValidate_RefusesOptionsThatDecideOnTheCacheTLS runs with and without the
+// typed trusted dashboards, because the rule for [federation] trusted_dashboard,
+// the other rejected key, applies beside them alone.
+func TestValidate_RefusesOptionsThatDecideOnTheCacheTLS(t *testing.T) {
+	for name, federation := range map[string]*FederationSpec{
+		"without trusted dashboards": nil,
+		"with trusted dashboards":    {TrustedDashboards: []string{"https://horizon.example.com/auth/websso/"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			testutil.ExpectRejectedOptions(t, &KeystoneWebhook{Client: newFakeClient().Build()}, "spec.extraConfig",
+				func(section, key, value string) *Keystone {
+					k := validKeystone()
+					k.Spec.Federation = federation
+					k.Spec.ExtraConfig = map[string]map[string]string{section: {key: value}}
+					return k
+				},
+				testutil.RejectedOption{Section: "cache", Key: "tls_enabled", Value: "false", Owner: "spec.cache.tls"},
+				testutil.RejectedOption{Section: "cache", Key: "tls_cafile", Value: "/tmp/ca.crt", Owner: "spec.cache.tls"},
+			)
+		})
+	}
 }
 
 func TestValidateCreate_RejectsDynamicCredentialsWithoutClusterRef(t *testing.T) {

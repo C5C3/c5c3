@@ -801,6 +801,16 @@ PY
     "MAPPED cache.enabled: false (Keystone's default), CobaltCore OpenStack renders true -> spec.services.keystone.extraConfig.cache.enabled = false"
 }
 
+@test "the TLS options of the cache are not carried" {
+  { kolla_conf; printf '%s\n' "[cache]" "tls_enabled = true" "tls_cafile = /etc/keystone/cache-ca.crt"; } | bundle "$TMP_DIR/b"
+  tool report --release 2026.1 "$TMP_DIR/b"
+  assert_eq "report exits 0" "0" "$RC"
+  assert_contains "the operator decides on TLS" "$OUT" \
+    "NOT-CARRIED cache.tls_enabled: true; the keystone-operator sets the TLS of the cache connection from spec.infrastructure.cache.tls"
+  assert_contains "the operator names the CA" "$OUT" \
+    "NOT-CARRIED cache.tls_cafile: /etc/keystone/cache-ca.crt; the keystone-operator sets the TLS of the cache connection from spec.infrastructure.cache.tls"
+}
+
 @test "the cache time of a resource is not carried, and that of a token is mapped" {
   { kolla_conf; printf '%s\n' "[catalog]" "cache_time = 300" "[token]" "cache_time = 300"; } | bundle "$TMP_DIR/b"
   tool report --release 2026.1 "$TMP_DIR/b"

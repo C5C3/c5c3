@@ -928,7 +928,7 @@ admission time.
 
 ## Step 8: Wait for Keystone to become Ready
 
-The operator reconciles the CR through sixteen sub-conditions before the
+The operator reconciles the CR through seventeen sub-conditions before the
 aggregate `Ready` condition is set. All are always reported; conditions tied to
 an optional spec field carry a "not required" / "disabled" reason when that
 field is unset:
@@ -940,6 +940,7 @@ field is unset:
 | `CredentialKeysReady` | Credential key Secret and rotation CronJob exist (`spec.credentialKeys` tunes schedule and max active keys) |
 | `DatabaseReady` | `db_sync` Job completed successfully |
 | `DatabaseTLSReady` | The TLS of the MariaDB is known and the client certificate issued |
+| `CacheTLSReady` | The TLS of the Memcached is known and its CA readable |
 | `PolicyValidReady` | `spec.policyOverrides` validated against `oslo.policy` |
 | `DeploymentReady` | Keystone API Deployment has available replicas |
 | `KeystoneAPIReady` | Keystone API is responding to `/v3` health probes |

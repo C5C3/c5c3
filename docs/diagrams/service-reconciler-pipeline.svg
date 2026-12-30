@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1808" height="2098" viewBox="0 0 1808 2098" font-family="'IBM Plex Sans', Arial, Helvetica, sans-serif" role="img" aria-label="Sub-reconciler pipeline of the Keystone operator">
+<svg xmlns="http://www.w3.org/2000/svg" width="1808" height="2190" viewBox="0 0 1808 2190" font-family="'IBM Plex Sans', Arial, Helvetica, sans-serif" role="img" aria-label="Sub-reconciler pipeline of the Keystone operator">
 <title>Sub-reconciler pipeline of the Keystone operator</title>
-<rect width="1808" height="2098" fill="#F6F5F1"/>
-<rect x="100" y="40" width="1290" height="1784" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
+<rect width="1808" height="2190" fill="#F6F5F1"/>
+<rect x="100" y="40" width="1290" height="1876" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
 <text x="119" y="79.36" font-size="26" font-weight="700" fill="#2B3440">Pipeline</text>
 <text x="119" y="111.2" font-size="20" font-weight="400" fill="#55606E">one entry after another; the first that returns a requeue or an error ends the pass</text>
 <rect x="240" y="150" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
@@ -27,63 +27,67 @@
 <text x="530" y="586.2" font-size="20" font-weight="400" fill="#55606E">hands on domainsSecretName and federation</text>
 <text x="530" y="612.2" font-size="20" font-weight="400" fill="#55606E">never requeues</text>
 <rect x="240" y="654" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="375" y="690.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Config</text>
-<text x="530" y="676.2" font-size="20" font-weight="400" fill="#55606E">reports through SecretsReady</text>
-<text x="530" y="702.2" font-size="20" font-weight="400" fill="#55606E">hands on configMapName</text>
-<rect x="120" y="746" width="840" height="201" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
-<text x="139" y="785.36" font-size="26" font-weight="700" fill="#2B3440">Parallel group 1</text>
-<text x="139" y="817.2" font-size="20" font-weight="400" fill="#55606E">every member starts; the shortest requeue is returned</text>
-<rect x="140" y="839" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="245" y="875.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">FernetKeys</text>
-<text x="140" y="922.2" font-size="20" font-weight="400" fill="#55606E">sets FernetKeysReady</text>
-<rect x="420" y="839" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="525" y="875.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">CredentialKeys</text>
-<text x="420" y="922.2" font-size="20" font-weight="400" fill="#55606E">sets CredentialKeysReady</text>
-<rect x="700" y="839" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="805" y="875.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">NetworkPolicy</text>
-<text x="700" y="922.2" font-size="20" font-weight="400" fill="#55606E">sets NetworkPolicyReady</text>
-<rect x="240" y="983" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="375" y="1019.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Database</text>
-<text x="530" y="1018.2" font-size="20" font-weight="400" fill="#55606E">sets DatabaseReady</text>
+<text x="375" y="690.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">CacheTLS</text>
+<text x="530" y="676.2" font-size="20" font-weight="400" fill="#55606E">sets CacheTLSReady</text>
+<text x="530" y="702.2" font-size="20" font-weight="400" fill="#55606E">writes status.cacheTLS</text>
+<rect x="240" y="746" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="375" y="782.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Config</text>
+<text x="530" y="768.2" font-size="20" font-weight="400" fill="#55606E">reports through SecretsReady</text>
+<text x="530" y="794.2" font-size="20" font-weight="400" fill="#55606E">hands on configMapName</text>
+<rect x="120" y="838" width="840" height="201" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
+<text x="139" y="877.36" font-size="26" font-weight="700" fill="#2B3440">Parallel group 1</text>
+<text x="139" y="909.2" font-size="20" font-weight="400" fill="#55606E">every member starts; the shortest requeue is returned</text>
+<rect x="140" y="931" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="245" y="967.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">FernetKeys</text>
+<text x="140" y="1014.2" font-size="20" font-weight="400" fill="#55606E">sets FernetKeysReady</text>
+<rect x="420" y="931" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="525" y="967.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">CredentialKeys</text>
+<text x="420" y="1014.2" font-size="20" font-weight="400" fill="#55606E">sets CredentialKeysReady</text>
+<rect x="700" y="931" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="805" y="967.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">NetworkPolicy</text>
+<text x="700" y="1014.2" font-size="20" font-weight="400" fill="#55606E">sets NetworkPolicyReady</text>
 <rect x="240" y="1075" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="375" y="1111.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">PolicyValidation</text>
-<text x="530" y="1110.2" font-size="20" font-weight="400" fill="#55606E">sets PolicyValidReady</text>
-<rect x="240" y="1178" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="375" y="1214.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Deployment</text>
-<text x="530" y="1187.2" font-size="20" font-weight="400" fill="#55606E">sets DeploymentReady</text>
-<text x="530" y="1213.2" font-size="20" font-weight="400" fill="#55606E">reads dbConnectionHash and the trust bundle</text>
-<text x="530" y="1239.2" font-size="20" font-weight="400" fill="#55606E">sets status.endpoint</text>
-<rect x="240" y="1281" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="375" y="1317.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">(prune)</text>
-<text x="530" y="1303.2" font-size="20" font-weight="400" fill="#55606E">no name and no condition of its own</text>
-<text x="530" y="1329.2" font-size="20" font-weight="400" fill="#55606E">drops old ConfigMaps and Secrets</text>
-<rect x="120" y="1373" width="840" height="335" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
-<text x="139" y="1412.36" font-size="26" font-weight="700" fill="#2B3440">Parallel group 2</text>
-<text x="139" y="1444.2" font-size="20" font-weight="400" fill="#55606E">every member starts; the shortest requeue is returned</text>
-<rect x="140" y="1466" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="245" y="1502.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">HTTPRoute</text>
-<text x="140" y="1549.2" font-size="20" font-weight="400" fill="#55606E">sets HTTPRouteReady</text>
-<rect x="420" y="1466" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="525" y="1502.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">HealthCheck</text>
-<text x="420" y="1549.2" font-size="20" font-weight="400" fill="#55606E">sets KeystoneAPIReady</text>
-<text x="420" y="1575.2" font-size="20" font-weight="400" fill="#55606E">waits for status.endpoint</text>
-<rect x="700" y="1466" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="805" y="1502.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">HPA</text>
-<text x="700" y="1549.2" font-size="20" font-weight="400" fill="#55606E">sets HPAReady</text>
-<rect x="140" y="1600" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="245" y="1636.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">VPA</text>
-<text x="140" y="1683.2" font-size="20" font-weight="400" fill="#55606E">sets VPAReady</text>
-<rect x="420" y="1600" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="525" y="1636.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Bootstrap</text>
-<text x="420" y="1683.2" font-size="20" font-weight="400" fill="#55606E">sets BootstrapReady</text>
-<rect x="700" y="1600" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="805" y="1636.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">TrustFlush</text>
-<text x="700" y="1683.2" font-size="20" font-weight="400" fill="#55606E">sets TrustFlushReady</text>
-<rect x="240" y="1744" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="375" y="1780.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">PasswordRotation</text>
-<text x="530" y="1779.2" font-size="20" font-weight="400" fill="#55606E">sets PasswordRotationReady</text>
-<text x="990" y="840.7" font-size="20" font-weight="400" fill="#55606E">configMapName and domainsSecretName</text>
-<text x="990" y="866.7" font-size="20" font-weight="400" fill="#55606E">reach every later entry that builds a pod.</text>
+<text x="375" y="1111.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Database</text>
+<text x="530" y="1110.2" font-size="20" font-weight="400" fill="#55606E">sets DatabaseReady</text>
+<rect x="240" y="1167" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="375" y="1203.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">PolicyValidation</text>
+<text x="530" y="1202.2" font-size="20" font-weight="400" fill="#55606E">sets PolicyValidReady</text>
+<rect x="240" y="1270" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="375" y="1306.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Deployment</text>
+<text x="530" y="1279.2" font-size="20" font-weight="400" fill="#55606E">sets DeploymentReady</text>
+<text x="530" y="1305.2" font-size="20" font-weight="400" fill="#55606E">reads dbConnectionHash and the trust bundle</text>
+<text x="530" y="1331.2" font-size="20" font-weight="400" fill="#55606E">sets status.endpoint</text>
+<rect x="240" y="1373" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="375" y="1409.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">(prune)</text>
+<text x="530" y="1395.2" font-size="20" font-weight="400" fill="#55606E">no name and no condition of its own</text>
+<text x="530" y="1421.2" font-size="20" font-weight="400" fill="#55606E">drops old ConfigMaps and Secrets</text>
+<rect x="120" y="1465" width="840" height="335" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
+<text x="139" y="1504.36" font-size="26" font-weight="700" fill="#2B3440">Parallel group 2</text>
+<text x="139" y="1536.2" font-size="20" font-weight="400" fill="#55606E">every member starts; the shortest requeue is returned</text>
+<rect x="140" y="1558" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="245" y="1594.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">HTTPRoute</text>
+<text x="140" y="1641.2" font-size="20" font-weight="400" fill="#55606E">sets HTTPRouteReady</text>
+<rect x="420" y="1558" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="525" y="1594.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">HealthCheck</text>
+<text x="420" y="1641.2" font-size="20" font-weight="400" fill="#55606E">sets KeystoneAPIReady</text>
+<text x="420" y="1667.2" font-size="20" font-weight="400" fill="#55606E">waits for status.endpoint</text>
+<rect x="700" y="1558" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="805" y="1594.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">HPA</text>
+<text x="700" y="1641.2" font-size="20" font-weight="400" fill="#55606E">sets HPAReady</text>
+<rect x="140" y="1692" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="245" y="1728.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">VPA</text>
+<text x="140" y="1775.2" font-size="20" font-weight="400" fill="#55606E">sets VPAReady</text>
+<rect x="420" y="1692" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="525" y="1728.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Bootstrap</text>
+<text x="420" y="1775.2" font-size="20" font-weight="400" fill="#55606E">sets BootstrapReady</text>
+<rect x="700" y="1692" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="805" y="1728.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">TrustFlush</text>
+<text x="700" y="1775.2" font-size="20" font-weight="400" fill="#55606E">sets TrustFlushReady</text>
+<rect x="240" y="1836" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="375" y="1872.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">PasswordRotation</text>
+<text x="530" y="1871.2" font-size="20" font-weight="400" fill="#55606E">sets PasswordRotationReady</text>
+<text x="990" y="932.7" font-size="20" font-weight="400" fill="#55606E">configMapName and domainsSecretName</text>
+<text x="990" y="958.7" font-size="20" font-weight="400" fill="#55606E">reach every later entry that builds a pod.</text>
 <circle cx="50" cy="178" r="10" fill="#17202B"/>
 <polyline points="60,178 229.5,178" fill="none" stroke="#3A4452" stroke-width="3"/>
 <polygon points="240,178 225,170.8 225,185.2" fill="#3A4452"/>
@@ -99,28 +103,30 @@
 <polygon points="375,654 382.2,639 367.8,639" fill="#3A4452"/>
 <polyline points="375,710 375,735.5" fill="none" stroke="#3A4452" stroke-width="3"/>
 <polygon points="375,746 382.2,731 367.8,731" fill="#3A4452"/>
-<polyline points="375,947 375,972.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="375,983 382.2,968 367.8,968" fill="#3A4452"/>
+<polyline points="375,802 375,827.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,838 382.2,823 367.8,823" fill="#3A4452"/>
 <polyline points="375,1039 375,1064.5" fill="none" stroke="#3A4452" stroke-width="3"/>
 <polygon points="375,1075 382.2,1060 367.8,1060" fill="#3A4452"/>
-<polyline points="375,1131 375,1167.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="375,1178 382.2,1163 367.8,1163" fill="#3A4452"/>
-<polyline points="375,1234 375,1270.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="375,1281 382.2,1266 367.8,1266" fill="#3A4452"/>
-<polyline points="375,1337 375,1362.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polyline points="375,1131 375,1156.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,1167 382.2,1152 367.8,1152" fill="#3A4452"/>
+<polyline points="375,1223 375,1259.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,1270 382.2,1255 367.8,1255" fill="#3A4452"/>
+<polyline points="375,1326 375,1362.5" fill="none" stroke="#3A4452" stroke-width="3"/>
 <polygon points="375,1373 382.2,1358 367.8,1358" fill="#3A4452"/>
-<polyline points="375,1708 375,1733.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="375,1744 382.2,1729 367.8,1729" fill="#3A4452"/>
-<rect x="1330" y="1864" width="220" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="1440" y="1900.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">status write</text>
-<text x="1330" y="1949.2" font-size="20" font-weight="400" fill="#55606E">aggregates Ready from the sub-conditions</text>
-<text x="1330" y="1975.2" font-size="20" font-weight="400" fill="#55606E">writes the status only when it changed</text>
-<polyline points="375,1800 375,1892 1319.5,1892" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="1330,1892 1315,1884.8 1315,1899.2" fill="#3A4452"/>
-<text x="820" y="1875.2" font-size="20" font-weight="400" fill="#2B3440">every entry returned zero</text>
-<polyline points="1390,178 1440,178 1440,1853.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="1440,1864 1447.2,1849 1432.8,1849" fill="#3A4452"/>
+<polyline points="375,1429 375,1454.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,1465 382.2,1450 367.8,1450" fill="#3A4452"/>
+<polyline points="375,1800 375,1825.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,1836 382.2,1821 367.8,1821" fill="#3A4452"/>
+<rect x="1330" y="1956" width="220" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="1440" y="1992.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">status write</text>
+<text x="1330" y="2041.2" font-size="20" font-weight="400" fill="#55606E">aggregates Ready from the sub-conditions</text>
+<text x="1330" y="2067.2" font-size="20" font-weight="400" fill="#55606E">writes the status only when it changed</text>
+<polyline points="375,1892 375,1984 1319.5,1984" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="1330,1984 1315,1976.8 1315,1991.2" fill="#3A4452"/>
+<text x="820" y="1967.2" font-size="20" font-weight="400" fill="#2B3440">every entry returned zero</text>
+<polyline points="1390,178 1440,178 1440,1945.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="1440,1956 1447.2,1941 1432.8,1941" fill="#3A4452"/>
 <text x="1456" y="237.2" font-size="20" font-weight="400" fill="#2B3440">first requeue or error</text>
-<text x="40" y="2025.2" font-size="20" font-weight="400" fill="#55606E">A step label is the sub_reconciler value of the operator's metrics. (prune) has none.</text>
-<text x="40" y="2051.2" font-size="20" font-weight="400" fill="#55606E">The other service operators run the same pattern with their own steps and one parallel group at the end.</text>
+<text x="40" y="2117.2" font-size="20" font-weight="400" fill="#55606E">A step label is the sub_reconciler value of the operator's metrics. (prune) has none.</text>
+<text x="40" y="2143.2" font-size="20" font-weight="400" fill="#55606E">The other service operators run the same pattern with their own steps and one parallel group at the end.</text>
 </svg>

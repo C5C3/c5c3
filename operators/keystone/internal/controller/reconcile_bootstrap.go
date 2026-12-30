@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
@@ -454,6 +455,8 @@ func keystoneManagePodTemplate(keystone *keystonev1alpha1.Keystone, p keystoneMa
 		volumes = append(volumes, vol)
 		volumeMounts = append(volumeMounts, mount)
 	}
+	// keystone-manage bootstrap builds the cache regions, which read the CA bundle.
+	volumes, volumeMounts = cache.AppendCAVolume(volumes, volumeMounts, keystone.Status.CacheTLS)
 	// Project the per-domain identity-backend config so keystone-manage
 	// bootstrap sees the same domain-specific driver files the API pods load.
 	if p.domainsSecretName != "" {

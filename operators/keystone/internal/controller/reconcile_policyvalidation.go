@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/job"
@@ -193,6 +194,7 @@ func buildPolicyValidationJob(keystone *keystonev1alpha1.Keystone, configMapName
 		p.ExtraVolumes = []corev1.Volume{domVol}
 		p.ExtraVolumeMounts = []corev1.VolumeMount{domMount}
 	}
+	p.ExtraVolumes, p.ExtraVolumeMounts = cache.AppendCAVolume(p.ExtraVolumes, p.ExtraVolumeMounts, keystone.Status.CacheTLS)
 	j := job.BuildMigrationJob(p)
 	j.Spec.Template.Spec.Containers[0].TerminationMessagePolicy = corev1.TerminationMessageFallbackToLogsOnError
 	return j

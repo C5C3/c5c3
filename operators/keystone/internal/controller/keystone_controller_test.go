@@ -489,6 +489,7 @@ func TestAggregateReady_AllTrue(t *testing.T) {
 		{Type: "CredentialKeysReady", Status: metav1.ConditionTrue},
 		{Type: "DatabaseReady", Status: metav1.ConditionTrue},
 		{Type: conditionTypeDatabaseTLSReady, Status: metav1.ConditionTrue},
+		{Type: "CacheTLSReady", Status: metav1.ConditionTrue},
 		{Type: conditionTypePolicyValidReady, Status: metav1.ConditionTrue},
 		{Type: "DeploymentReady", Status: metav1.ConditionTrue},
 		{Type: "KeystoneAPIReady", Status: metav1.ConditionTrue},
@@ -712,13 +713,15 @@ func TestReconcile_ConfigFailureDoesNotLeaveReadyTrue(t *testing.T) {
 
 // TestReconcile_MemcachedReadErrorMarksSecretsReadyFalse verifies that a
 // failed read of the managed cache's Memcached takes the config-failure path:
-// SecretsReady=False with reason ConfigError and Ready=False, no ConfigMap.
+// SecretsReady=False with reason ConfigError and Ready=False, no ConfigMap. The
+// cache is in clear text, so the CacheTLS step ahead reads no Memcached.
 func TestReconcile_MemcachedReadErrorMarksSecretsReadyFalse(t *testing.T) {
 	g := NewGomegaWithT(t)
 	ks := testKeystone()
 	ks.Spec.Cache = commonv1.CacheSpec{
 		Backend:    "dogpile.cache.pymemcache",
 		ClusterRef: &corev1.LocalObjectReference{Name: "mc"},
+		TLS:        &commonv1.CacheTLSSpec{Mode: commonv1.CacheTLSModeDisabled},
 	}
 	for _, ct := range subConditionTypes {
 		meta.SetStatusCondition(&ks.Status.Conditions, metav1.Condition{

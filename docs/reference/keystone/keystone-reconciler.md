@@ -79,7 +79,7 @@ The controller watches the primary Keystone CR and all owned resources:
 | `Secret` | `Watches()` | Maps Secret events, the trust bundle included, to referencing Keystone CRs via the `KeystoneSecretNameIndexKey` field indexer, with an owner-ref fallback for rotation staging Secrets |
 | `MariaDB` | `Watches()` | Propagates upstream DB cluster health into `DatabaseReady` |
 | `ConfigMap` (policy) | `Watches()` | Maps an event on the ConfigMap `spec.policyOverrides.configMapRef` names to the Keystone CRs in that namespace that name it, through the `spec.policyOverrides.configMapRef.name` field index. The user owns that ConfigMap, so `Owns()` never sees it: an edit re-renders `policy.yaml`, and a missing ConfigMap that appears again ends the `ConfigError` wait at watch latency instead of after the error backoff. The ConfigMap is read on the cluster the workloads run on, so the watch is engaged on the management cluster and on every target cluster, and an event counts only when it comes from the cluster the Keystone projects onto |
-| `Memcached` | `Watches()` (optional) | Registered only when the cluster serves the `memcached.c5c3.io/v1beta1` Memcached kind, detected at startup via the manager's `RESTMapper`. `memcachedToKeystoneMapper` enqueues the Keystone CRs whose `spec.cache.clusterRef` names the Memcached; a changed `status.serverList` re-renders `keystone.conf`. No predicate, because the list lives in status |
+| `Memcached` | `Watches()` (optional) | Registered only when the cluster serves the `memcached.c5c3.io/v1beta1` Memcached kind, detected at startup via the manager's `RESTMapper`. `memcachedToKeystoneMapper` enqueues the Keystone CRs whose `spec.cache.clusterRef` names the Memcached; a changed `status.serverList` re-renders `keystone.conf`, and a change of `spec.security.tls` runs `CacheTLS` again. No predicate, because the list lives in status |
 | `ClusterSecretStore` | `Watches()` | Propagates OpenBao-backend health into `SecretsReady`; per-ref fan-out via `storeToKeystoneMapper` (bound to the shared `watch.StoreRefFanOut` for the cluster kind) enqueues only the Keystone CRs whose effective `spec.secretStoreRef` resolves to the changed cluster store. Not registered when the operator runs with `--namespace`: a `Role` cannot grant the cluster-scoped kind, and the Secrets step refuses a cluster store with `ClusterSecretStoreUnsupported` instead |
 | `SecretStore` | `Watches()` | The namespaced twin of the store watch, scoped to the store's own namespace, so a Keystone CR pinned to a per-tenant `SecretStore` still reacts immediately to its backend health (`storeToKeystoneMapper` for the namespaced kind) |
 | `KeystoneIdentityBackend` | `Watches()` | Maps backend events to the attached Keystone (`identityBackendToKeystoneMapper`), with no generation predicate: `DomainReady` status flips trigger projection and `DeletionTimestamp` flips trigger de-projection |
@@ -129,7 +129,7 @@ number of Secret events, not with the number of Keystone CRs.
 | Aspect | Value |
 | --- | --- |
 | Index key | `KeystoneSecretNameIndexKey = "spec.secretRefs.name"` (exported package-level constant in `operators/keystone/internal/controller/keystone_controller.go`) |
-| Indexed fields | `spec.database.secretRef.name`, `spec.bootstrap.adminPasswordSecretRef.name`, `spec.trustBundleSecretRef.name`, with `spec.errorTracking` its `dsnSecretRef.name`, and on an adopted Keystone `spec.adoption.fernetKeysSecretRef.name` and `spec.adoption.credentialKeysSecretRef.name`. The extractor emits their deduplicated union and skips empty strings, so unset optional fields do not pollute the index. A change of an import Secret enqueues the adopted Keystone, which copies the new keys while its key rotation is `Paused`. A change of the DSN Secret enqueues the Keystone, which rolls its API pods. |
+| Indexed fields | `spec.database.secretRef.name`, `spec.bootstrap.adminPasswordSecretRef.name`, `spec.trustBundleSecretRef.name`, `spec.cache.tls.caBundleSecretRef.name`, `status.cacheTLS.caBundleSecretName`, with `spec.errorTracking` its `dsnSecretRef.name`, and on an adopted Keystone `spec.adoption.fernetKeysSecretRef.name` and `spec.adoption.credentialKeysSecretRef.name`. The extractor emits their deduplicated union and skips empty strings, so unset optional fields do not pollute the index. A change of an import Secret enqueues the adopted Keystone, which copies the new keys while its key rotation is `Paused`. A change of the DSN Secret enqueues the Keystone, which rolls its API pods. |
 | Registration site | `SetupWithManager` → `registerSecretNameIndex(ctx, mgr.GetFieldIndexer())`, invoked **before** the `Watches(Secret, …)` chain. Any error from `IndexField` is wrapped with the index key and propagated, so manager startup aborts loudly if registration fails. |
 | Lookup site | `secretToKeystoneMapper(mgr.GetClient())` — performs a namespace-scoped `client.List` with `client.MatchingFields{KeystoneSecretNameIndexKey: secret.Name}`. On List error, the error is logged and swallowed (the `handler.MapFunc` contract forbids returning errors) so the owner-ref fallback still runs. |
 | Owner-ref fallback | For each `ownerReference` on the Secret where `Kind == "Keystone"` and the parsed group of `APIVersion` equals `keystonev1alpha1.GroupVersion.Group` (`keystone.openstack.c5c3.io`, any version), the mapper enqueues `{Namespace: secret.Namespace, Name: ownerRef.Name}`. A cached `Get` against the informer cache drops owner-refs whose target Keystone no longer exists (stale or spurious refs); any non-`NotFound` error falls through and enqueues anyway so a transient cache blip cannot swallow a legitimate event. Group-only matching means existing Secrets continue to resolve after a future API version bump. This preserves the enqueue path for rotation staging Secrets (`{name}-fernet-keys-rotation`, `{name}-credential-keys-rotation`; see [Key Rotation RBAC Split](#key-rotation-rbac-split)) which are owned by the Keystone CR but not referenced by name from the spec. |
@@ -322,7 +322,7 @@ A pass runs the pipeline one entry after another. The figure draws the order,
 the two groups whose members all run, and the one exit every pass takes to the
 status write.
 
-![The sub-reconciler pipeline of the Keystone operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, ListenerTLS, DatabaseTLS, DBConnectionSecret, IdentityBackends, Config, a parallel group of FernetKeys, CredentialKeys and NetworkPolicy, then Database, PolicyValidation, Deployment, an unnamed prune step, a second parallel group of HTTPRoute, HealthCheck, HPA, VPA, Bootstrap and TrustFlush, and PasswordRotation. Every member of a group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret and Config report through SecretsReady, and the prune step has none of its own. Secrets hands the trust bundle and DBConnectionSecret the hash of the database connection to Deployment, IdentityBackends hands on the name of the domains Secret and the federation projection, Config hands on the name of the ConfigMap, and Deployment sets status.endpoint, which HealthCheck waits for. DatabaseTLS writes status.databaseTLS, which DBConnectionSecret and every step that builds a pod read. ListenerTLS writes status.tls and hands on what the API serves, which IdentityBackends, Deployment, HealthCheck and Bootstrap read. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions without ListenerTLSReady and writes the status only when it changed.](../../diagrams/service-reconciler-pipeline.svg)
+![The sub-reconciler pipeline of the Keystone operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, ListenerTLS, DatabaseTLS, DBConnectionSecret, IdentityBackends, CacheTLS, Config, a parallel group of FernetKeys, CredentialKeys and NetworkPolicy, then Database, PolicyValidation, Deployment, an unnamed prune step, a second parallel group of HTTPRoute, HealthCheck, HPA, VPA, Bootstrap and TrustFlush, and PasswordRotation. Every member of a group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret and Config report through SecretsReady, and the prune step has none of its own. Secrets hands the trust bundle and DBConnectionSecret the hash of the database connection to Deployment, IdentityBackends hands on the name of the domains Secret and the federation projection, Config hands on the name of the ConfigMap, and Deployment sets status.endpoint, which HealthCheck waits for. DatabaseTLS writes status.databaseTLS, which DBConnectionSecret and every step that builds a pod read. CacheTLS writes status.cacheTLS, which Config and every step that builds a pod read. ListenerTLS writes status.tls and hands on what the API serves, which IdentityBackends, Deployment, HealthCheck and Bootstrap read. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions without ListenerTLSReady and writes the status only when it changed.](../../diagrams/service-reconciler-pipeline.svg)
 
 The pass around the pipeline runs on `lifecycle.Service`
 (`internal/common/lifecycle`), the shared driver of the service controllers;
@@ -398,6 +398,7 @@ member, and the group returns the shortest requeue of its members.
 | `DatabaseTLS` | `reconcileDatabaseTLS` | in order | `DatabaseTLSReady` | `status.databaseTLS`, which `DBConnectionSecret` and every pod builder read | 15s while the MariaDB, its CA bundle or the client Certificate is missing, or the MariaDB serves no TLS |
 | `DBConnectionSecret` | `reconcileDBConnectionSecret` | in order | `SecretsReady` | `dbConnectionHash`, the SHA-256 of the DSN, to `Deployment` | 15s while the database credentials are not synced |
 | `IdentityBackends` | `reconcileIdentityBackends` | in order | `IdentityBackendsReady` | `domainsSecretName` and `federation` to `Config` and to every later entry that builds a pod | never |
+| `CacheTLS` | `reconcileCacheTLS` | in order | `CacheTLSReady` | `status.cacheTLS`, which `Config` and every pod builder read | 15s while the Memcached or its CA is missing, or the Memcached serves no TLS |
 | `Config` | `reconcileConfig` | in order | `SecretsReady`, only on failure (`ConfigError`) | `configMapName` to every later entry that builds a pod | never |
 | `FernetKeys` | `reconcileFernetKeys` | parallel group 1 | `FernetKeysReady` | nothing | 15s after the first key generation and after an applied rotation |
 | `CredentialKeys` | `reconcileCredentialKeys` | parallel group 1 | `CredentialKeysReady` | nothing | 15s after the first key generation and after an applied rotation |
@@ -582,7 +583,8 @@ output (other than conditions merged after the group completes).
 | `reconcileDatabaseTLS` | CR spec, MariaDB, MaxScale, CA bundle Secret | `DatabaseTLSReady` (*writes status.databaseTLS*) | Secrets | no |
 | `reconcileDBConnectionSecret` | database credentials Secret | `SecretsReady` (*returns dbConnectionHash*) | Secrets, DatabaseTLS | no |
 | `reconcileIdentityBackends` | backend CRs + bind/client Secrets + provider metadata | `IdentityBackendsReady` | DBConnectionSecret (position only — it must run before Config, whose `[identity]` options it drives) | no (never requeues: waiting states are watch-driven) |
-| `reconcileConfig` | CR spec, DB secret | `SecretsReady` (False on failure; *returns configMapName*) | Secrets | no (produces configMapName) |
+| `reconcileCacheTLS` | CR spec, Memcached, CA bundle Secret | `CacheTLSReady` (*writes status.cacheTLS*) | none (position only: it must run before Config) | no |
+| `reconcileConfig` | CR spec, DB secret, status.cacheTLS | `SecretsReady` (False on failure; *returns configMapName*) | Secrets, CacheTLS | no (produces configMapName) |
 | `reconcileFernetKeys` | configMapName | `FernetKeysReady` | Config | **yes (group 1)** |
 | `reconcileCredentialKeys` | configMapName | `CredentialKeysReady` | Config | **yes (group 1)** |
 | `reconcileNetworkPolicy` | CR spec, federation projection | `NetworkPolicyReady` | IdentityBackends | **yes (group 1)** |
@@ -1499,6 +1501,7 @@ after a full reconcile loop, every condition in the status carries the correct
 | `DatabaseReady` | `reconcileDatabase` | MariaDB CRs ready and db_sync complete |
 | `ListenerTLSReady` | `reconcileListenerTLS` | The API serves what `spec.tls` asks for. It does not count into `Ready`. [ListenerTLSReady](./keystone-crd.md#listenertlsready) lists the reasons |
 | `DatabaseTLSReady` | `reconcileDatabaseTLS` | The TLS of the database connection is resolved into `status.databaseTLS`. [DatabaseTLSSpec](./keystone-crd.md#database-tls-resolution) lists the rules and the reasons |
+| `CacheTLSReady` | `reconcileCacheTLS` | The TLS of the cache connection is resolved into `status.cacheTLS`. [Resolution](./keystone-crd.md#cache-tls-resolution) lists the rules and the reasons |
 | `FernetKeysReady` | `reconcileFernetKeys` | Fernet Secret, script ConfigMap, CronJob, and PushSecret ensured |
 | `CredentialKeysReady` | `reconcileCredentialKeys` | Credential keys Secret, script ConfigMap, CronJob, and PushSecret ensured |
 | `NetworkPolicyReady` | `reconcileNetworkPolicy` | NetworkPolicy configured or not required |
@@ -1832,6 +1835,7 @@ again rather than generated.
 | Volume `credential-keys` | Secret `{name}-credential-keys` (read-only, required by config, `defaultMode: 0400`) |
 | Volume `config` | ConfigMap `{configMapName}` |
 | Volume `db-tls` | Projected `ca.crt` from the CA Secret in `status.databaseTLS`, with `tls.crt` and `tls.key` from the client certificate Secret when it names one (`defaultMode: 0400`); mounted read-only at `/etc/keystone/db-tls/` when database TLS is enabled, because the container receives the connection string that names these files |
+| Volume `cache-ca` | `ca.crt` from the CA Secret in `status.cacheTLS` (`defaultMode: 0444`); mounted read-only at `/etc/c5c3/cache-ca/` when cache TLS is enabled, because the mounted configuration names the file |
 | Volume `domains` | Content-hashed domain configuration Secret, mounted at `/etc/keystone/domains` when identity backends are projected |
 | Volume `scripts` | ConfigMap `{name}-fernet-rotate-script-{hash}` (`defaultMode: 0555`) |
 | Volume `rotation-state` | emptyDir at `/rotation-state` in the rotate container; holds the rotated key set and the digest of the production keys it came from across container restarts |
@@ -2057,6 +2061,7 @@ and generated when it does not.
 | Volume `fernet-keys` | Secret `{name}-fernet-keys` (read-only, required by config, `defaultMode: 0400`) |
 | Volume `config` | ConfigMap `{configMapName}` |
 | Volume `db-tls` | Projected `ca.crt` from the CA Secret in `status.databaseTLS`, with `tls.crt` and `tls.key` from the client certificate Secret when it names one (`defaultMode: 0400`); mounted read-only at `/etc/keystone/db-tls/` when database TLS is enabled, because the container receives the connection string that names these files |
+| Volume `cache-ca` | `ca.crt` from the CA Secret in `status.cacheTLS` (`defaultMode: 0444`); mounted read-only at `/etc/c5c3/cache-ca/` when cache TLS is enabled, because the mounted configuration names the file |
 | Volume `domains` | Content-hashed domain configuration Secret, mounted at `/etc/keystone/domains` when identity backends are projected |
 | Volume `scripts` | ConfigMap `{name}-credential-rotate-script-{hash}` (`defaultMode: 0555`) |
 | Volume `rotation-state` | emptyDir at `/rotation-state` in the rotate container; holds the rotated key set and the digest of the production keys it came from across container restarts |
@@ -2240,6 +2245,8 @@ The following INI sections are generated from CRD spec fields:
 | `cache` | `backend` | `spec.cache.backend` |
 | `cache` | `memcache_servers` | Resolved from spec (see below) |
 | `cache` | `socket_timeout` | `0.25` (hardcoded). Every uWSGI thread has a cache client per region and waits out this timeout once per region while Memcached does not answer; at oslo.cache's default of 1 s and four threads a token request waited about 12 s |
+| `cache` | `tls_enabled` | `true`, only while `status.cacheTLS.enabled` is `true` |
+| `cache` | `tls_cafile` | `/etc/c5c3/cache-ca/ca.crt`, only while `status.cacheTLS.enabled` is `true` |
 | `memcache` | `servers` | Same as `cache.memcache_servers` |
 | `oslo_middleware` | `enable_proxy_headers_parsing` | `true` (hardcoded) |
 | `identity` | `default_domain_id` | `default` (hardcoded) |
@@ -2257,11 +2264,11 @@ The following INI sections are generated from CRD spec fields:
 | --- | --- | --- |
 | Brownfield | `spec.cache.servers` | Comma-joined list |
 | Managed | `status.serverList` of the Memcached `spec.cache.clusterRef.name` names | Checked, sorted, deduplicated and comma-joined, for example `{name}-0.{name}.{namespace}.svc:11211,{name}-1.{name}.{namespace}.svc:11211` |
-| Managed, no list | `spec.cache.clusterRef.name` | `{name}:11211` while the Memcached is missing, its kind is not served, or its list is empty |
+| Managed, no list | `spec.cache.clusterRef.name` | `{name}:11211` while the list is empty. A missing Memcached, or a kind the cluster does not serve, gives the same entry with `spec.cache.tls.mode: disabled` or a backend that opens no connection. Otherwise `CacheTLS` ends the pass before this step |
 
 `cache.ManagedServers` reads the Memcached on every pass, before the render
 cache check, because the list changes without a Keystone generation bump. The
-rendered list is part of the render cache key. A list entry that is not a
+rendered list is part of the render cache key, and so is `status.cacheTLS`. A list entry that is not a
 `<dns-name>:<port>` pair, or a read that fails for another reason than a
 missing object or kind, fails the step with `resolving cache servers` and
 `SecretsReady=False` (reason `ConfigError`); no ConfigMap is written.
@@ -2409,6 +2416,7 @@ invalid policy overrides are caught before reaching running pods. Two lifecycle 
 | Volume Name | Mount Path | Source | ReadOnly |
 | --- | --- | --- | --- |
 | `config` | `/etc/keystone/keystone.conf.d/` | ConfigMap `{configMapName}` | Yes |
+| `cache-ca` | `/etc/c5c3/cache-ca/` | `ca.crt` from the CA Secret in `status.cacheTLS` (`defaultMode: 0444`), when cache TLS is enabled | Yes |
 
 **Error Extraction (`getValidationErrorMessage`):**
 
@@ -2564,6 +2572,7 @@ its readiness probe, which traverses Apache and uWSGI, carries an explicit
 | `fernet-keys` | `/etc/keystone/fernet-keys/` | Secret `keystone-fernet-keys` (`defaultMode: 0400`) | Yes |
 | `credential-keys` | `/etc/keystone/credential-keys/` | Secret `keystone-credential-keys` (`defaultMode: 0400`) | Yes |
 | `db-tls` | `/etc/keystone/db-tls/` | Projected CA bundle Secret, with the client keypair Secret when `status.databaseTLS` names one (`defaultMode: 0400`), when database TLS is enabled | Yes |
+| `cache-ca` | `/etc/c5c3/cache-ca/` | `ca.crt` from the CA Secret in `status.cacheTLS` (`defaultMode: 0444`), when cache TLS is enabled | Yes |
 | `domains` | `/etc/keystone/domains` | Content-hashed domain configuration Secret (`defaultMode: 0400`), when identity backends are projected | Yes |
 
 When federation is active, the `federation-proxy` sidecar has separate mounts:
@@ -3461,6 +3470,7 @@ delegations from the Keystone database. Three lifecycle paths:
 | `fernet-keys` | `/etc/keystone/fernet-keys` | Secret `{name}-fernet-keys` | Yes |
 | `credential-keys` | `/etc/keystone/credential-keys` | Secret `{name}-credential-keys` | Yes |
 | `db-tls` | `/etc/keystone/db-tls/` | Projected CA bundle Secret, with the client keypair Secret when `status.databaseTLS` names one (`defaultMode: 0400`), when database TLS is enabled | Yes |
+| `cache-ca` | `/etc/c5c3/cache-ca/` | `ca.crt` from the CA Secret in `status.cacheTLS` (`defaultMode: 0444`), when cache TLS is enabled | Yes |
 | `domains` | `/etc/keystone/domains` | Content-hashed domain configuration Secret, when identity backends are projected | Yes |
 
 When a Secret the pod mounts, or a key it projects from one, is missing at the
@@ -3942,6 +3952,7 @@ keystone-pipeline-scoped (the guard tests require map values to be members of
 | `reconcileDatabaseTLS` | MariaDB, CA bundle or client Certificate missing, or MariaDB without TLS | 15s | Missing CA name on a `host` database, failed API read, or failed Certificate write → exponential backoff |
 | `reconcileDBConnectionSecret` | Database credentials not synced | 15s | API error → exponential backoff |
 | `reconcileIdentityBackends` | None: waiting states never requeue | — | List, render or create failure → exponential backoff |
+| `reconcileCacheTLS` | Memcached or its CA missing, Memcached without TLS or with a demand for client certificates, or a backend without TLS | 15s | Failed API read → exponential backoff |
 | `reconcileDatabase` | MariaDB CRs not ready | 30s | `ErrJobFailed` from db_sync |
 | `reconcileDatabase` | db_sync running | 30s | API error → exponential backoff |
 | `reconcileFernetKeys` | Initial key generation / rotation applied | 15s | API error → exponential backoff |
@@ -4032,6 +4043,8 @@ For a Keystone CR named `{name}` the operator manages:
 
 Every workload reads the database URL from the env var `OS_DATABASE__CONNECTION`,
 which comes from `{name}-db-connection`, unless the table says otherwise.
+While `status.cacheTLS.enabled` is `true`, every workload that mounts the config
+ConfigMap also mounts the CA of the cache at `/etc/c5c3/cache-ca/`.
 With `spec.errorTracking` set, every container that runs `spec.image` also reads
 `SENTRY_DSN` from the Secret that `spec.errorTracking.dsnSecretRef` names. The
 `federation-proxy` sidecar does not.
@@ -4361,6 +4374,7 @@ responsible for driving:
 | `Database` | `DatabaseReady` |
 | `DatabaseTLS` | `DatabaseTLSReady` |
 | `ListenerTLS` | `ListenerTLSReady` |
+| `CacheTLS` | `CacheTLSReady` |
 | `PolicyValidation` | `PolicyValidReady` |
 | `Deployment` | `DeploymentReady` |
 | `HTTPRoute` | `HTTPRouteReady` |
