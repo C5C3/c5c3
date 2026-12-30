@@ -13,25 +13,23 @@
 #
 # Chainsaw hands a script's content to bash as one argument, and Linux caps
 # one argument at 128 KiB (MAX_ARG_STRLEN). With these functions inline the
-# main script ends a few hundred bytes under that cap. Sourced, they run in
-# the step's own shell: they read AUTH_URL, FIX_NS and IMG from it, call its
-# osc_fence_extract, run under its set -euo pipefail, and the exit 1 of
+# main script ends about 4 KB under that cap. Sourced, they run in the step's
+# own shell: they read AUTH_URL, FIX_NS and IMG from it, find ../run-pod.sh
+# from its directory, run under its set -euo pipefail, and the exit 1 of
 # assert_served ends the step.
 
 # osc_endpoint_capture runs `openstack $@` with the token <token> and sends
 # every request to ${AUTH_URL}. A client that logs in takes the address from
 # the service catalog instead, which names the fixture at every Keystone on
 # its database. This client never logs in, so it knows no user and no project:
-# <args> name both by id where a command needs them. Same fence as the
-# *_capture helpers of the main script.
+# <args> name both by id where a command needs them. Like the *_capture helpers
+# of the main script, it drops the client's stderr inside the pod.
 osc_endpoint_capture() { # <token> <args...>
   local token="$1"; shift
-  kubectl run "osce-$(date +%s%N)" -n "${FIX_NS}" --rm -i --restart=Never \
-    --image="${IMG}" --image-pull-policy=IfNotPresent \
+  ../run-pod.sh osce "${FIX_NS}" --image="${IMG}" \
     --env OS_IDENTITY_API_VERSION=3 --env OS_AUTH_TYPE=admin_token \
     --env OS_ENDPOINT="${AUTH_URL}" --env "OS_TOKEN=${token}" \
-    --command -- /bin/sh -c 'echo "@@OSC@@"; openstack "$@" 2>/dev/null; echo "@@OSC_RC=$?@@"' osc "$@" \
-    2>/dev/null | osc_fence_extract
+    --command -- /bin/sh -c 'openstack "$@" 2>/dev/null' osc "$@"
 }
 
 # assert_served ends the step unless the API pods of the Keystone <name> in
