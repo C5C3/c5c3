@@ -28,6 +28,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
@@ -91,18 +92,28 @@ func AdoptionCheckJobSelector() labels.Selector {
 // the Job counts as failed.
 const attachCheckBackoffLimit = int32(2)
 
+// attachCacheCAFileEnv names the file with the CA certificates of the cache servers.
+const attachCacheCAFileEnv = "CACHE_CA_FILE"
+
 // attachCacheCheckScript is the program of the cache attach-check Job. It opens
 // a TCP connection to every CACHE_SERVERS entry within 5 seconds, sends the
 // memcached text-protocol command "version" and expects a reply starting with
-// VERSION. Any entry that fails is printed to stderr and fails the Job.
-const attachCacheCheckScript = `import os, socket, sys
+// VERSION. With CACHE_CA_FILE it speaks TLS and verifies the certificate chain and
+// the host name of every entry, as the services do. Any entry that fails is printed
+// to stderr and fails the Job.
+const attachCacheCheckScript = `import os, socket, ssl, sys
+ca = os.environ.get("CACHE_CA_FILE")
+context = ssl.create_default_context(cafile=ca) if ca else None
 failed = []
 for server in os.environ["CACHE_SERVERS"].split(","):
     server = server.strip()
     host, _, port = server.rpartition(":")
+    host = host.strip("[]")
     try:
-        with socket.create_connection((host.strip("[]"), int(port)), timeout=5) as conn:
-            conn.settimeout(5)
+        conn = socket.create_connection((host, int(port)), timeout=5)
+        if context:
+            conn = context.wrap_socket(conn, server_hostname=host)
+        with conn:
             conn.sendall(b"version\r\n")
             reply = conn.recv(64)
     except (OSError, ValueError) as exc:
@@ -421,15 +432,15 @@ func adoptionStatus(cp *c5c3v1alpha1.ControlPlane) *c5c3v1alpha1.KeystoneAdoptio
 //  1. The Fernet import Secret exists with at least one key, and the
 //     credential import Secret exists when one is named
 //     (AttachInputsMissing otherwise).
-//  2. The Secrets the tls block of the database names exist
+//  2. The Secrets the tls blocks of the database and the cache name exist
 //     (WaitingForCABundle otherwise), and the derived connection Secret
 //     <cp>-keystone-attach-db-connection is written from the database Secret
 //     (WaitingForDBCredentials while it is missing or lacks a key).
 //  3. <cp>-keystone-attach-db-check runs keystone-manage db_sync --check and
 //     <cp>-keystone-attach-cache-check asks every cache server for its
 //     version, both in the Keystone image of spec.openStackRelease and keyed
-//     on attachCheckInputs, so a change of the database spec, the Secrets it
-//     names, the cache servers or the image runs them again.
+//     on attachCheckInputs, so a change of the database spec, the Secrets it and
+//     the cache name, the cache servers or the image runs them again.
 //  4. Both complete: True/AttachValidated at the current generation, the gate
 //     the validating webhook reads before it admits the switch to Managed.
 //
@@ -500,6 +511,15 @@ func (r *ControlPlaneReconciler) reconcileAttachCheck(ctx context.Context, cp *c
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	cacheTLS := declaredCacheTLS(&cp.Spec.Infrastructure.Cache)
+	if missing == "" && cacheTLS.IsEnabled() {
+		var version string
+		version, missing, err = cacheCASecretVersion(ctx, site, "spec.infrastructure.cache.tls", cacheTLS)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		tlsVersions = append(tlsVersions, version)
+	}
 	if missing != "" {
 		setAdoptionCondition(cp, metav1.ConditionFalse, adoptionReasonWaitingForCABundle, missing)
 		return ctrl.Result{RequeueAfter: adoptionPollInterval}, nil
@@ -533,7 +553,7 @@ func (r *ControlPlaneReconciler) reconcileAttachCheck(ctx context.Context, cp *c
 
 	checks := []*batchv1.Job{
 		attachDBCheckJob(cp, image, dbTLS),
-		attachCacheCheckJob(cp, image),
+		attachCacheCheckJob(cp, image, cacheTLS),
 	}
 	var running []string
 	for _, j := range checks {
@@ -680,27 +700,63 @@ func databaseTLSSecretVersions(ctx context.Context, site adoptionSite, path stri
 		if want.name == "" {
 			continue
 		}
-		secret := &corev1.Secret{}
-		switch err := site.client.Get(ctx, client.ObjectKey{Namespace: site.namespace, Name: want.name}, secret); {
-		case apierrors.IsNotFound(err):
-			return nil, fmt.Sprintf("Secret %s/%s%s (%s) does not exist", site.namespace, want.name, site.onCluster(), path), nil
-		case err != nil:
-			return nil, "", fmt.Errorf("reading database TLS Secret %s/%s: %w", site.namespace, want.name, err)
+		version, missing, err := tlsSecretVersion(ctx, site, path, want.name, want.keys...)
+		if err != nil || missing != "" {
+			return nil, missing, err
 		}
-		for _, key := range want.keys {
-			if len(secret.Data[key]) == 0 {
-				return nil, fmt.Sprintf("Secret %s/%s%s (%s) lacks the key %q",
-					site.namespace, want.name, site.onCluster(), path, key), nil
-			}
-		}
-		versions = append(versions, secret.ResourceVersion)
+		versions = append(versions, version)
 	}
 	return versions, "", nil
 }
 
+// tlsSecretVersion reads the Secret name at site, which the tls block at path names, and
+// returns its resourceVersion. missing says that it or one of keys is not there, so a Job
+// could not mount it.
+func tlsSecretVersion(ctx context.Context, site adoptionSite, path, name string, keys ...string,
+) (version, missing string, err error) {
+	secret := &corev1.Secret{}
+	switch err := site.client.Get(ctx, client.ObjectKey{Namespace: site.namespace, Name: name}, secret); {
+	case apierrors.IsNotFound(err):
+		return "", fmt.Sprintf("Secret %s/%s%s (%s) does not exist", site.namespace, name, site.onCluster(), path), nil
+	case err != nil:
+		return "", "", fmt.Errorf("reading TLS Secret %s/%s (%s): %w", site.namespace, name, path, err)
+	}
+	for _, key := range keys {
+		if len(secret.Data[key]) == 0 {
+			return "", fmt.Sprintf("Secret %s/%s%s (%s) lacks the key %q",
+				site.namespace, name, site.onCluster(), path, key), nil
+		}
+	}
+	return secret.ResourceVersion, "", nil
+}
+
+// declaredCacheTLS returns how the clients of the existing servers of block connect, and
+// nil for clear text. A block with servers takes TLS from itself alone.
+func declaredCacheTLS(block *commonv1.CacheSpec) *commonv1.CacheTLSStatus {
+	if block.TLS == nil || block.TLS.IsDisabled() {
+		return nil
+	}
+	ref := ptr.Deref(block.TLS.CABundleRef(), commonv1.SecretRefSpec{})
+	return &commonv1.CacheTLSStatus{
+		Enabled: true, CABundleSecretName: ref.Name, CABundleSecretKey: cmp.Or(ref.Key, c5c3v1alpha1.DefaultCABundleSecretKey),
+	}
+}
+
+// cacheCASecretVersion reads the Secret with the CA bundle of an enabled tls, the block at
+// path, at site. version changes with the Secret and with the key the block reads. missing
+// is as in tlsSecretVersion.
+func cacheCASecretVersion(ctx context.Context, site adoptionSite, path string, tls *commonv1.CacheTLSStatus,
+) (version, missing string, err error) {
+	if tls.CABundleSecretName == "" {
+		return "", path + ".caBundleSecretRef names no Secret with the CA of the cache", nil
+	}
+	version, missing, err = tlsSecretVersion(ctx, site, path, tls.CABundleSecretName, tls.CABundleSecretKey)
+	return tls.CABundleSecretKey + "@" + version, missing, err
+}
+
 // attachCheckInputs returns the re-run key of both attach-check Jobs: a
-// SHA-256 digest over the database spec, the resourceVersions of the Secrets it
-// names, the cache servers and the image. A changed host, a rotated database
+// SHA-256 digest over the database spec, the resourceVersions of the Secrets it and
+// the cache name, the cache servers and the image. A changed host, a rotated database
 // password, another CA or a moved cache server therefore runs both checks again.
 func attachCheckInputs(db *commonv1.DatabaseSpec, secretVersions, cacheServers []string, image commonv1.ImageSpec) string {
 	dbJSON, _ := json.Marshal(db) // a struct of plain fields; Marshal cannot fail
@@ -837,12 +893,20 @@ func mountDatabaseTLS(pod *corev1.PodSpec, volumeName, path string, tls *commonv
 }
 
 // attachCacheCheckJob builds <cp>-keystone-attach-cache-check, which runs
-// attachCacheCheckScript against spec.infrastructure.cache.servers.
-func attachCacheCheckJob(cp *c5c3v1alpha1.ControlPlane, image commonv1.ImageSpec) *batchv1.Job {
-	return adoptionCheckJob(cp, attachCacheCheckJobName(cp), image.Reference(), image.EffectivePullPolicy(),
+// attachCacheCheckScript against spec.infrastructure.cache.servers. With an enabled tls
+// the pod mounts the CA bundle where the pods of the services have it.
+func attachCacheCheckJob(cp *c5c3v1alpha1.ControlPlane, image commonv1.ImageSpec, tls *commonv1.CacheTLSStatus) *batchv1.Job {
+	j := adoptionCheckJob(cp, attachCacheCheckJobName(cp), image.Reference(), image.EffectivePullPolicy(),
 		attachCheckBackoffLimit,
 		[]string{"python3", "-c", attachCacheCheckScript},
 		[]corev1.EnvVar{{Name: "CACHE_SERVERS", Value: strings.Join(cp.Spec.Infrastructure.Cache.Servers, ",")}})
+	if tls.IsEnabled() {
+		pod := &j.Spec.Template.Spec
+		ctr := &pod.Containers[0]
+		ctr.Env = append(ctr.Env, corev1.EnvVar{Name: attachCacheCAFileEnv, Value: cache.CAFilePath})
+		pod.Volumes, ctr.VolumeMounts = cache.AppendCAVolume(pod.Volumes, ctr.VolumeMounts, tls)
+	}
+	return j
 }
 
 // stopCheckJob builds <cp>-keystone-stop-check, which runs stopCheckScript
@@ -861,7 +925,7 @@ func stopCheckJob(cp *c5c3v1alpha1.ControlPlane, image commonv1.ImageSpec) *batc
 // services.keystone places the Keystone in: one container in image, pulled with
 // pullPolicy, under the restricted security context, no service account token,
 // and an emptyDir at /tmp as the only writable path and the only volume. A Job
-// that connects to a database adds the TLS files to it. The
+// that connects with TLS adds the files for it. The
 // attach and stop checks run in the Keystone image, the Jobs of a database move
 // in the image of the target MariaDB. It carries adoptionCheckLabel, the label
 // the operator's Job cache selects on, and no TTL; the reconciler deletes it.

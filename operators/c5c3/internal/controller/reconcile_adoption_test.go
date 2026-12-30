@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
+	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
@@ -709,6 +710,112 @@ func TestReconcileAdoption_WaitsForTheDatabaseTLSSecrets(t *testing.T) {
 	}
 }
 
+// adoptionCacheTLSControlPlane is adoptionExternalControlPlane with existing cache servers
+// that serve TLS under a certificate of the CA in Secret kolla-cache-ca, which it returns
+// too.
+func adoptionCacheTLSControlPlane() (*c5c3v1alpha1.ControlPlane, *corev1.Secret) {
+	cp := adoptionExternalControlPlane()
+	cp.Spec.Infrastructure.Cache.TLS = &commonv1.CacheTLSSpec{
+		Mode: commonv1.CacheTLSModeVerifyFull, CABundleSecretRef: &commonv1.SecretRefSpec{Name: "kolla-cache-ca"},
+	}
+	return cp, adoptionSecret(cp, "kolla-cache-ca", map[string]string{"ca.crt": "ca"})
+}
+
+// TestReconcileAdoption_AttachCheckOfACacheWithTLS pins the cache check against servers
+// with TLS: its pod mounts the CA alone, a change of the Secret runs it again, and one in
+// clear text stays as it is.
+func TestReconcileAdoption_AttachCheckOfACacheWithTLS(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp, ca := adoptionCacheTLSControlPlane()
+	r, c := validatedAttach(t, cp, ca)
+
+	pod := getAdoptionJob(t, c, cp, attachCacheCheckJobName(cp)).Spec.Template.Spec
+	volume, mount := cache.CAVolumeAndMount(&commonv1.CacheTLSStatus{CABundleSecretName: "kolla-cache-ca", CABundleSecretKey: "ca.crt"})
+	g.Expect(pod.Volumes).To(ContainElement(volume))
+	g.Expect(pod.Containers[0].VolumeMounts).To(ContainElement(mount))
+	g.Expect(pod.Containers[0].Env).To(ContainElement(corev1.EnvVar{Name: "CACHE_CA_FILE", Value: "/etc/c5c3/cache-ca/ca.crt"}))
+	g.Expect(getAdoptionJob(t, c, cp, attachDBCheckJobName(cp)).Spec.Template.Spec.Volumes).To(HaveLen(1))
+
+	// Another CA in the Secret, and then another key of it.
+	checked := cp.Status.Adoption.AttachCheckedInputs
+	for _, change := range []func(){
+		func() {
+			g.Expect(c.Get(t.Context(), client.ObjectKeyFromObject(ca), ca)).To(Succeed())
+			ca.Data = map[string][]byte{"ca.crt": []byte("another"), "all.pem": []byte("both")}
+			g.Expect(c.Update(t.Context(), ca)).To(Succeed())
+		},
+		func() { cp.Spec.Infrastructure.Cache.TLS.CABundleSecretRef.Key = "all.pem" },
+	} {
+		change()
+		// The first pass deletes the finished Jobs, the second one creates them.
+		reconcileAdoptionOnce(t, r, cp)
+		reconcileAdoptionOnce(t, r, cp)
+		g.Expect(adoptionCondition(t, cp).Reason).To(Equal(adoptionReasonAttachCheckInProgress))
+		for _, name := range []string{attachDBCheckJobName(cp), attachCacheCheckJobName(cp)} {
+			markAdoptionJob(t, c, cp, name, batchv1.JobComplete, time.Now())
+		}
+		reconcileAdoptionOnce(t, r, cp)
+		g.Expect(adoptionCondition(t, cp).Reason).To(Equal(c5c3v1alpha1.AdoptionReasonAttachValidated))
+		g.Expect(cp.Status.Adoption.AttachCheckedInputs).NotTo(Equal(checked))
+		checked = cp.Status.Adoption.AttachCheckedInputs
+	}
+
+	image := withControlPlanePullPolicy(cp, keystoneImage(cp))
+	plain := adoptionExternalControlPlane()
+	job := attachCacheCheckJob(plain, image, declaredCacheTLS(&plain.Spec.Infrastructure.Cache))
+	plain.Spec.Infrastructure.Cache.TLS = &commonv1.CacheTLSSpec{Mode: commonv1.CacheTLSModeDisabled}
+	g.Expect(attachCacheCheckJob(plain, image, declaredCacheTLS(&plain.Spec.Infrastructure.Cache))).To(Equal(job))
+	g.Expect(job.Spec.Template.Spec.Volumes).To(HaveLen(1))
+	g.Expect(job.Spec.Template.Spec.Containers[0].Env).To(HaveLen(1))
+}
+
+// TestReconcileAdoption_WaitsForTheCacheCA pins that no Job starts whose pod could not
+// mount the CA of the cache.
+func TestReconcileAdoption_WaitsForTheCacheCA(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		mutate func(cp *c5c3v1alpha1.ControlPlane, ca *corev1.Secret) []client.Object
+		want   string
+	}{
+		{
+			name:   "no Secret",
+			mutate: func(*c5c3v1alpha1.ControlPlane, *corev1.Secret) []client.Object { return nil },
+			want:   "Secret default/kolla-cache-ca (spec.infrastructure.cache.tls) does not exist",
+		},
+		{
+			name: "a Secret without the named key",
+			mutate: func(cp *c5c3v1alpha1.ControlPlane, ca *corev1.Secret) []client.Object {
+				cp.Spec.Infrastructure.Cache.TLS.CABundleSecretRef.Key = "all.pem"
+				return []client.Object{ca}
+			},
+			want: `Secret default/kolla-cache-ca (spec.infrastructure.cache.tls) lacks the key "all.pem"`,
+		},
+		{
+			name: "no CA named, on an object that bypassed admission",
+			mutate: func(cp *c5c3v1alpha1.ControlPlane, _ *corev1.Secret) []client.Object {
+				cp.Spec.Infrastructure.Cache.TLS = &commonv1.CacheTLSSpec{}
+				return nil
+			},
+			want: "spec.infrastructure.cache.tls.caBundleSecretRef names no Secret with the CA of the cache",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp, ca := adoptionCacheTLSControlPlane()
+			extra := tt.mutate(cp, ca)
+			r, c := newAdoptionTestReconciler(t, append(adoptionInputSecrets(cp), extra...)...)
+
+			g.Expect(reconcileAdoptionOnce(t, r, cp)).To(Equal(adoptionPollInterval))
+
+			cond := adoptionCondition(t, cp)
+			g.Expect([]string{string(cond.Status), cond.Reason, cond.Message}).
+				To(Equal([]string{"False", adoptionReasonWaitingForCABundle, tt.want}))
+			g.Expect(adoptionJobExists(t, c, cp, attachDBCheckJobName(cp))).To(BeFalse())
+			g.Expect(adoptionJobExists(t, c, cp, attachCacheCheckJobName(cp))).To(BeFalse())
+		})
+	}
+}
+
 // TestAttachCheckInputs pins the digest: equal inputs give equal keys, and
 // each part changes it.
 func TestAttachCheckInputs(t *testing.T) {
@@ -917,7 +1024,7 @@ func TestAdoptionCheckJob_Shape(t *testing.T) {
 	image := withControlPlanePullPolicy(cp, keystoneImage(cp))
 
 	dbJob := attachDBCheckJob(cp, image, database.DeclaredTLS(&cp.Spec.Infrastructure.Database))
-	cacheJob := attachCacheCheckJob(cp, image)
+	cacheJob := attachCacheCheckJob(cp, image, nil)
 	for _, j := range []*batchv1.Job{dbJob, cacheJob} {
 		g.Expect(j.Namespace).To(Equal(cp.Namespace))
 		g.Expect(AdoptionCheckJobSelector().Matches(labels.Set(j.Labels))).To(BeTrue(),

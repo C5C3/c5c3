@@ -2285,7 +2285,9 @@ In External mode:
    names both Secrets and neither password.
 2. With an enabled `spec.infrastructure.database.tls`, the Secrets it names must
    exist and hold `ca.crt`, and `tls.crt` and `tls.key` for a client certificate
-   (`WaitingForCABundle`). `database.ReconcileConnectionSecret` then derives the connection Secret of
+   (`WaitingForCABundle`). With an enabled `spec.infrastructure.cache.tls` the same
+   holds for the CA bundle of the cache servers.
+   `database.ReconcileConnectionSecret` then derives the connection Secret of
    instance `{name}-keystone-attach` from `spec.infrastructure.database`, an
    instance name the Keystone child never uses. A missing database Secret
    reports `WaitingForDBCredentials`. At a placement a Secret of the derived name
@@ -2298,9 +2300,11 @@ In External mode:
    a server whose certificate the CA does not verify fails the Job with
    `CERTIFICATE_VERIFY_FAILED` in its log.
    `{name}-keystone-attach-cache-check` asks every cache server for its
-   memcached version. Both have `backoffLimit` 2 and share one rerun key, a
+   memcached version. With an enabled `tls` block it mounts the CA bundle at
+   `/etc/c5c3/cache-ca/` and verifies the certificate chain and the host name of
+   every server. Both have `backoffLimit` 2 and share one rerun key, a
    SHA-256 digest over the database spec, the `resourceVersion` of each Secret
-   it names, the cache servers and the image, so a changed host, a rotated
+   it and the cache name, the cache servers and the image, so a changed host, a rotated
    database password, another CA or a moved cache server runs both again.
 4. Both complete: `status.adoption.attachCheckedInputs` records the digest and
    the condition turns `True/AttachValidated` at `cp.Generation`. The
@@ -2357,7 +2361,7 @@ reads the Keystone child and mirrors its `spec.adoption.keyRotation` into
 | `False` | `NamespaceNotFound`, `NamespaceNotOwned`, `NamespaceTerminating`, `NamespaceError` | The messages of [reconcileNamespaces](#reconcilenamespaces) for the Keystone namespace of a placed adoption | 15s |
 | `False` | `AttachInputsMissing` | Names the import Secret that does not exist or holds no key, or both copies of the admin password Secret of a placed adoption | 10s |
 | `False` | `WaitingForDBCredentials` | The database Secret of `spec.infrastructure.database.secretRef` does not exist | 10s |
-| `False` | `WaitingForCABundle` | "Secret {ns}/{name} (spec.infrastructure.database.tls) does not exist", or "lacks the key {key}" | 10s |
+| `False` | `WaitingForCABundle` | "Secret {ns}/{name} (spec.infrastructure.database.tls) does not exist", or "lacks the key {key}". The same for `spec.infrastructure.cache.tls` | 10s |
 | `False` | `AttachCheckInProgress` | "Attach check Job(s) {names} running", or "Recorded namespace {ns} of the adopted Keystone; the attach check starts there on the next pass" | 10s |
 | `False` | `AttachCheckFailed` | "Job {name} failed; inspect it with kubectl logs -n {ns} job/{name}", followed by "on target cluster {cluster}" when the Job runs there; or the foreign Secret at a placement | the rest of 5m, then the Job is deleted and the check runs again |
 | `True` | `AttachValidated` | "The database {host} and the cache servers {servers} of the existing Keystone are reachable, and the database is at the schema head of {release}; switch services.keystone.mode to Managed to take it over" | — |
@@ -5773,7 +5777,8 @@ projected. On deletion it:
    adoption, since nothing else ever comes back for it. A placed one is
    deleted on both clusters, since `reconcileNamespaces` created it on both. An **`External`** namespace survives,
    so its residue (the check Jobs, the move Jobs, the derived connection Secret and
-   the takeover PushSecret of an adoption, backing services, credential material,
+   the takeover PushSecret of an adoption, backing services with the bridge and the
+   trust Secret of each Memcached, credential material,
    the error tracking DSN copy beside each service, tenant-store trio last) is
    swept by name, each object ownership-checked so a same-named object belonging to
    somebody else in that shared namespace is left alone. On a placed namespace both run against
@@ -6040,6 +6045,8 @@ it.
 | --- | --- | --- | --- |
 | `MariaDB` | `{spec.infrastructure.database.clusterRef.name}` | ControlPlane CR | managed mode only |
 | `Memcached` (unstructured) | `{spec.infrastructure.cache.clusterRef.name}` | ControlPlane CR | managed mode only |
+| `Memcached` (unstructured) | `{memcached}-bridge` | ControlPlane CR | during a [move to TLS](#reconcilecachetls) |
+| `Secret` | `{memcached}-cache-trust` | ControlPlane CR | unless the Memcached serves clear text |
 | `ExternalSecret` (DB credential) | `{name}-keystone-db-credentials` | ControlPlane CR | managed mode only; ESO owns the materialised Secret of the same name |
 | `ExternalSecret` (admin password) | `{name}-keystone-admin-credentials` | ControlPlane CR | managed mode only; ESO owns the materialised Secret of the same name |
 | `Keystone` | `{name}-keystone` | ControlPlane CR | managed mode only |
@@ -6465,7 +6472,7 @@ a suspended ControlPlane starts no pass, and an annotation change does.
 | `reconcile_adminpassword_test.go` | Managed ExternalSecret projection (name/store/data/owner-ref), brownfield no-op `Ready=True`, not-ready requeue + condition contract, distinct per-CP remote key/secret name |
 | `reconcile_keystone_test.go` | Keystone projection, infra gate, image/rotation/policy/error-tracking projection, condition contract, `ObservedGeneration` |
 | `reconcile_error_tracking_test.go` | The DSN delivery: no read without a setting, the user's Secret for a co-located service, the copy in a service namespace and on a target, a changed DSN, the wait for a missing Secret or key, the read and write errors, a foreign Secret of the copy's name, and the reap. The copy, the waits and the failures run for the target of every service, `TestErrorTrackingTargets` pins which services have one, and `testServiceErrorTracking` holds the cases `TestReconcile<Service>_ErrorTracking` runs against each service reconciler |
-| `reconcile_adoption_test.go` | `reconcileAdoption`: `NotAdopting` and the artifact cleanup, the attach inputs, both attach-check Jobs and their rerun key, the failed-Job retry, `AttachValidated`, the Managed-mode waits, the stop check, the admin password takeover and its recovery from a lost status |
+| `reconcile_adoption_test.go` | `reconcileAdoption`: `NotAdopting` and the artifact cleanup, the attach inputs, the TLS Secrets of the database and the cache, both attach-check Jobs and their rerun key, the failed-Job retry, `AttachValidated`, the Managed-mode waits, the stop check, the admin password takeover and its recovery from a lost status |
 | `reconcile_adoption_placement_test.go` | The [adoption site](#where-the-adoption-runs) in a service namespace and on a target cluster: the recorded placement before the first object, the namespace under both lifecycles, the attach inputs and the two copies of the admin password, a foreign Secret or Job, the marks of every object, an unresolved cluster, the stop check and the takeover there, a lost record, and the release of a placement that left the spec |
 | `reconcile_database_move_test.go` | `reconcileDatabaseMove`: `NotMoving` before any call, the recorded target, missing and unreadable source Secrets, the target wait, the missing TLS Secrets, the seed that waits for the CA of the source, a changed TLS Secret, the node list, the failed checks and their retry, `ReadyForCutover` and the channel check per bucket, both cutovers, the `CutoverFailed` latch after a failed freeze, catch-up or copy, the unfreeze at `Hold` and the seed again after a catch-up that ended, a running catch-up ended at `Hold`, a failed catch-up kept until the unfreeze saw it, a failed freeze or copy deleted at `Hold` while the latch unfreezes, an unfreeze or a seed the cache has not seen yet, a failed unfreeze and its retry, an undone freeze at `Proceed`, `Completed`, a stale `Ready`, a lost status, the revert during a seed, of a frozen source, with a failed `channel-remove` and a stale read after it, the Job shape and deadlines, the root password Secret of the target, and the cleanup of the move Jobs |
 | `reconcile_database_move_placement_test.go` | The move of a placed adoption: the source Secrets and the target MariaDB in the Keystone namespace, every Job there, an unresolved cluster, and the `CutoverFailed` latch while it does not resolve |

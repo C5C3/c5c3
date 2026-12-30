@@ -5,13 +5,19 @@
 package controller
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
+	"math/big"
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
 	"strconv"
 	"syscall"
 	"testing"
+	"time"
 
 	. "github.com/onsi/gomega"
 	batchv1 "k8s.io/api/batch/v1"
@@ -57,6 +63,12 @@ func scriptServer(t *testing.T, reply []byte) string {
 		t.Fatalf("listening: %v", err)
 	}
 	t.Cleanup(func() { _ = ln.Close() })
+	serveScript(ln, reply)
+	return ln.Addr().String()
+}
+
+// serveScript answers the connections of ln as scriptServer describes.
+func serveScript(ln net.Listener, reply []byte) {
 	go func() {
 		for {
 			conn, err := ln.Accept()
@@ -77,6 +89,24 @@ func scriptServer(t *testing.T, reply []byte) string {
 			}()
 		}
 	}()
+}
+
+// tlsScriptServer is scriptServer behind TLS, with a certificate of ca for address alone.
+func tlsScriptServer(t *testing.T, ca testCA, address string, reply []byte) string {
+	t.Helper()
+	g := NewWithT(t)
+	leaf := createTestCertificate(t, &x509.Certificate{
+		SerialNumber: big.NewInt(4), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IPAddresses: []net.IP{net.ParseIP(address)},
+	}, &ca)
+	pair, err := tls.X509KeyPair(leaf.certPEM, leaf.keyPEM)
+	g.Expect(err).NotTo(HaveOccurred())
+	var lc net.ListenConfig
+	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	g.Expect(err).NotTo(HaveOccurred())
+	t.Cleanup(func() { _ = ln.Close() })
+	serveScript(tls.NewListener(ln, &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair}}), reply)
 	return ln.Addr().String()
 }
 
@@ -148,13 +178,77 @@ func TestAttachCacheCheckScript(t *testing.T) {
 			servers := tt.servers(t)
 			cp.Spec.Infrastructure.Cache.Servers = servers
 
-			code, out := runCheckJob(t, attachCacheCheckJob(cp, commonv1.ImageSpec{Repository: "keystone", Tag: "2026.1"}))
+			code, out := runCheckJob(t, attachCacheCheckJob(cp, commonv1.ImageSpec{Repository: "keystone", Tag: "2026.1"}, nil))
 			g.Expect(code).To(Equal(tt.wantExit), "output:\n%s", out)
 			if tt.wantExit == 0 {
 				g.Expect(out).To(ContainSubstring(servers[0] + ": VERSION 1.6.21"))
 				return
 			}
 			g.Expect(out).To(ContainSubstring(servers[len(servers)-1]+": "), "a failed check names the server that failed")
+		})
+	}
+}
+
+// TestAttachCacheCheckScript_TLS runs the program with the CA of the cache servers: it
+// verifies the certificate chain and the host name of each one, and does not fall back to
+// clear text.
+func TestAttachCacheCheckScript_TLS(t *testing.T) {
+	version := []byte("VERSION 1.6.21\r\n")
+	ca := newTestCAExpiring(t, "kolla", time.Now().AddDate(1, 0, 0))
+	other := newTestCAExpiring(t, "another", time.Now().AddDate(1, 0, 0))
+	for _, tt := range []struct {
+		name    string
+		servers func(t *testing.T) []string
+		want    string
+	}{
+		{
+			name: "every server has a certificate of the CA",
+			servers: func(t *testing.T) []string {
+				return []string{tlsScriptServer(t, ca, "127.0.0.1", version), tlsScriptServer(t, ca, "127.0.0.1", version)}
+			},
+		},
+		{
+			name: "the second server has a certificate of another CA",
+			servers: func(t *testing.T) []string {
+				return []string{tlsScriptServer(t, ca, "127.0.0.1", version), tlsScriptServer(t, other, "127.0.0.1", version)}
+			},
+			want: "certificate verify failed",
+		},
+		{
+			name:    "a certificate for another host",
+			servers: func(t *testing.T) []string { return []string{tlsScriptServer(t, ca, "192.0.2.1", version)} },
+			want:    "IP address mismatch",
+		},
+		{
+			name:    "a server in clear text",
+			servers: func(t *testing.T) []string { return []string{scriptServer(t, []byte("ERROR\r\n"))} },
+			want:    "SSL",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewGomegaWithT(t)
+			cp := adoptionExternalControlPlane()
+			servers := tt.servers(t)
+			cp.Spec.Infrastructure.Cache.Servers = servers
+			j := attachCacheCheckJob(cp, commonv1.ImageSpec{Repository: "keystone", Tag: "2026.1"},
+				&commonv1.CacheTLSStatus{Enabled: true, CABundleSecretName: "kolla-ca", CABundleSecretKey: "ca.crt"})
+			file := filepath.Join(t.TempDir(), "ca.crt")
+			g.Expect(os.WriteFile(file, ca.certPEM, 0o600)).To(Succeed())
+			env := j.Spec.Template.Spec.Containers[0].Env
+			g.Expect(env[1].Name).To(Equal("CACHE_CA_FILE"))
+			env[1].Value = file
+
+			code, out := runCheckJob(t, j)
+			if tt.want == "" {
+				g.Expect(code).To(BeZero(), "output:\n%s", out)
+				for _, server := range servers {
+					g.Expect(out).To(ContainSubstring(server + ": VERSION 1.6.21"))
+				}
+				return
+			}
+			g.Expect(code).To(Equal(1), "output:\n%s", out)
+			g.Expect(out).To(MatchRegexp(regexp.QuoteMeta(servers[len(servers)-1]+": ") + ".*" + tt.want))
 		})
 	}
 }
