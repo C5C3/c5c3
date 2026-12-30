@@ -509,6 +509,11 @@ spec:
           # capture_inventory snapshots the external catalog + identity into per-
           # resource, id-stripped, C-sorted files under <prefix>.<resource>, so a
           # later diff proves the operator added/removed exactly the rows it should.
+          # The client takes the address of a list from the service catalog, which
+          # names the fixture at every Keystone on its database. The pod therefore
+          # lists with a token of ${AUTH_URL} and with that address as the endpoint.
+          # The client hands project and domain names to every auth type, and
+          # admin_token rejects them, so the pod unsets those three after the login.
           capture_inventory() { # <prefix>
             local prefix="$1" raw out r
             raw="$(kubectl run "inv-$(date +%s%N)" -n "${FIX_NS}" --rm -i --restart=Never \
@@ -519,6 +524,9 @@ spec:
               --env "OS_PASSWORD=${BOOTSTRAP_ADMIN_PW}" \
               --command -- /bin/sh -c '
                 set -e
+                OS_TOKEN="$(openstack token issue -f value -c id 2>/dev/null)"
+                unset OS_USER_DOMAIN_NAME OS_PROJECT_NAME OS_PROJECT_DOMAIN_NAME
+                export OS_TOKEN OS_AUTH_TYPE=admin_token OS_ENDPOINT="${OS_AUTH_URL}"
                 for r in service endpoint user project domain role region; do
                   echo "@@@${r}@@@"
                   openstack ${r} list -f value 2>/dev/null
@@ -623,13 +631,19 @@ spec:
             json="$(kubectl get secret "$1" -n "${AD_NS}" -o json 2>/dev/null)" || { echo "absent:$1"; return 0; }
             printf '%s' "${json}" | jq -cS '.data // {}'
           }
-          # seed_user_ec2_capture lists, at ${AUTH_URL}, the access keys of the
+          # seed_user_ec2_capture lists, at the fixture, the access keys of the
           # EC2 credentials of the seeded brownfield-user. Listing decrypts them.
           seed_user_ec2_capture() {
             osc_user_capture brownfield-user brownfield "${SEED_USER_PW}" \
               --os-project-name brownfield-app --os-project-domain-name brownfield \
               ec2 credentials list -f value -c Access
           }
+
+          # osc_endpoint_capture and assert_served, which show that the Keystone
+          # under test served a request. They live in served-requests.sh beside
+          # this file: inline, they take this script to the edge of the 128 KiB
+          # Linux allows one argument.
+          . ./served-requests.sh
 
           # ── Block 2: bring up the Kolla-shaped, operator-free fixture ────────
           kubectl apply -f 00-fixture-keystone.yaml
@@ -1465,12 +1479,14 @@ spec:
 
           # 10f: the adopted Keystone wrote nothing into the fixture's data, and
           # it encrypts credentials with the fixture's null key.
+          since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           AUTH_URL="${ADOPTED_URL}" capture_inventory "${WORK}/AD1"
           for r in service endpoint user project domain role region; do
             if ! diff "${WORK}/AD0.${r}" "${WORK}/AD1.${r}" >/dev/null; then
               echo "ERROR: the ${r} inventory read through the adopted Keystone differs from the baseline:"
               diff "${WORK}/AD0.${r}" "${WORK}/AD1.${r}" || true; exit 1
             fi
+            assert_served "${ADOPTED}" "${AD_NS}" "${since}" "GET /v3/${r}s" 200
           done
           echo "OK: the inventory read through the adopted Keystone equals the baseline"
           out="$(fixture_sql "${ENDPOINT_ROWS_SQL}")" || exit 1
@@ -1485,9 +1501,15 @@ spec:
           null_key_hash="c5bdc272b97a0d521ef878dc26fb73e4075544dc"
           out="$(fixture_sql "SELECT DISTINCT key_hash FROM keystone.credential WHERE type='ec2'")" || exit 1
           assert_eq "the key hash of the seeded EC2 credentials" "${null_key_hash}" "${out}"
-          access="$(AUTH_URL="${ADOPTED_URL}" osc_admin_capture ec2 credentials create -f value -c access || true)"
+          login="$(AUTH_URL="${ADOPTED_URL}" osc_admin_capture token issue -f value -c id -c project_id -c user_id || true)"
+          read -r token project user <<<"$(xargs <<<"${login}")" || true
+          [ -n "${user}" ] || { echo "ERROR: the adopted Keystone issued no admin token"; exit 1; }
+          since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          access="$(AUTH_URL="${ADOPTED_URL}" osc_endpoint_capture "${token}" \
+            ec2 credentials create --user "${user}" --project "${project}" -f value -c access || true)"
           access="$(printf '%s' "${access}" | tr -d '[:space:]')"
           [ -n "${access}" ] || { echo "ERROR: the adopted Keystone created no EC2 credential"; exit 1; }
+          assert_served "${ADOPTED}" "${AD_NS}" "${since}" "POST /v3/users/${user}/credentials/OS-EC2" 201
           # Keystone stores an EC2 credential under the SHA-256 of its access key.
           out="$(fixture_sql "SELECT key_hash FROM keystone.credential WHERE id = SHA2('${access}', 256)")" || exit 1
           assert_eq "the key hash of the EC2 credential the adopted Keystone created" "${null_key_hash}" "${out}"
@@ -1573,11 +1595,19 @@ spec:
           # adopted Keystone still reads the seeded null-key credentials.
           SEED_USER_PW="$(kubectl get secret keystone-fixture-seed -n "${FIX_NS}" \
             -o jsonpath='{.data.user-password}' | base64 -d)"
+          login="$(AUTH_URL="${ADOPTED_URL}" osc_user_capture brownfield-user brownfield "${SEED_USER_PW}" \
+            --os-project-name brownfield-app --os-project-domain-name brownfield \
+            token issue -f value -c id -c user_id || true)"
+          read -r token user <<<"$(xargs <<<"${login}")" || true
+          [ -n "${user}" ] || { echo "ERROR: the adopted Keystone issued no token for brownfield-user"; exit 1; }
           want="$(seed_user_ec2_capture || true)"
           [ -n "${want}" ] || { echo "ERROR: the fixture lists no EC2 credential of brownfield-user"; exit 1; }
-          got="$(AUTH_URL="${ADOPTED_URL}" seed_user_ec2_capture || true)"
+          since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          got="$(AUTH_URL="${ADOPTED_URL}" osc_endpoint_capture "${token}" \
+            ec2 credentials list --user "${user}" -f value -c Access || true)"
           assert_eq "the EC2 credentials of brownfield-user the adopted Keystone lists after the release" \
             "$(printf '%s\n' "${want}" | LC_ALL=C sort | xargs)" "$(printf '%s\n' "${got}" | LC_ALL=C sort | xargs)"
+          assert_served "${ADOPTED}" "${AD_NS}" "${since}" "GET /v3/users/${user}/credentials/OS-EC2" 200
           out="$(fixture_sql "SELECT DISTINCT key_hash FROM keystone.credential WHERE type='ec2'")" || exit 1
           assert_eq "the key hash of the seeded EC2 credentials after the release" "${null_key_hash}" "${out}"
           if kubectl get job "${ADOPTED}-bootstrap" -n "${AD_NS}" >/dev/null 2>&1; then
@@ -1882,12 +1912,14 @@ spec:
           [ -n "${token}" ] || { echo "ERROR: the managed Keystone issued no token"; exit 1; }
           assert_eq "a token of the managed Keystone authenticates at the fixture" "yes" \
             "$(AUTH_URL="${BACKEND_URL}" token_works "${token}")"
+          since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           AUTH_URL="${TK_URL}" capture_inventory "${WORK}/TK1"
           for r in service endpoint user project domain role region; do
             if ! diff "${WORK}/TK0.${r}" "${WORK}/TK1.${r}" >/dev/null; then
               echo "ERROR: the ${r} inventory read through the managed Keystone differs from the baseline:"
               diff "${WORK}/TK0.${r}" "${WORK}/TK1.${r}" || true; exit 1
             fi
+            assert_served "${TK_CHILD}" "${TK_KS_NS}" "${since}" "GET /v3/${r}s" 200
           done
           echo "OK: the inventory read through the managed Keystone equals the baseline"
 
