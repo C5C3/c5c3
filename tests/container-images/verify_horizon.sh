@@ -766,6 +766,201 @@ test_error_tracking() {
   assert_error_tracking horizon --uwsgi-preload
 }
 
+# --- Test 14: all sessions of a process share one TLS context ---
+test_sessions_share_one_tls_context() {
+  echo "Test: all https:// sessions of a process share one TLS context"
+  # Proves the image build applied
+  # patches/horizon/<release>/0005-share-one-tls-context-between-all-sessions-of-a-process.patch
+  # (#2150). Upstream Horizon builds a session per request, and each session
+  # loads the CA certificates into a TLS context of its own. The probe serves
+  # https:// with a certificate for localhost, made by the openssl of the host,
+  # and keeps three sessions per client. Two plain keystoneauth sessions first
+  # show that the count and the record of context changes can fail. After that
+  # no client may add a context, and no connection, also from four threads at
+  # once, may change the shared one. The sessions are kept, so the count does
+  # not depend on the garbage collector.
+  # The last request goes to 127.0.0.1, which the certificate does not name.
+  # Stderr is echoed on failure so the reason is named.
+  local dir probe err="" exit_code=0
+  dir=$(mktemp -d)
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
+    -subj /CN=localhost -addext subjectAltName=DNS:localhost \
+    -keyout "$dir/tls.key" -out "$dir/tls.crt" 2>/dev/null
+  probe=$(
+    cat <<'EOF'
+import datetime
+import gc
+import http.server
+import json
+import signal
+import ssl
+import sys
+import threading
+import types
+from concurrent import futures
+
+import django
+
+signal.signal(signal.SIGALRM, lambda *args: sys.exit("no result after 120 s"))
+signal.alarm(120)
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    # openstacksdk reads a version document before it returns its Nova proxy.
+    def do_GET(self):
+        body = json.dumps({"versions": [{
+            "id": "v2.1", "status": "CURRENT", "version": "2.96",
+            "min_version": "2.1",
+            "links": [{"rel": "self", "href": URL}]}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+server.daemon_threads = True
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.load_cert_chain("/etc/openstack-dashboard/tls.pem")
+server.socket = context.wrap_socket(server.socket, server_side=True)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+URL = "https://localhost:%d/" % server.server_port
+
+django.setup()
+
+from django.test import RequestFactory
+from keystoneauth1 import exceptions
+from keystoneauth1 import session
+from openstack_auth import user as auth_user
+from openstack_auth import utils as auth_utils
+from openstack_dashboard.api import _nova
+from openstack_dashboard.api import glance
+from openstack_dashboard.api import keystone
+from openstack_dashboard.api import neutron
+from openstack_dashboard.api import placement
+
+CATALOG = [
+    {"type": kind, "name": kind, "endpoints": [
+        {"region": "RegionOne", "interface": interface, "url": URL}
+        for interface in ("public", "internal")]}
+    for kind in ("identity", "network", "compute", "image", "placement")]
+
+
+def request():
+    req = RequestFactory().get("/")
+    req.session = {}
+    token = types.SimpleNamespace(
+        id="verify", project={"id": "1", "domain_id": "default"},
+        expires=datetime.datetime.now(datetime.timezone.utc)
+        + datetime.timedelta(hours=1))
+    req.user = auth_user.User(
+        id="1", token=token, user="admin", tenant_id="1",
+        service_catalog=CATALOG, roles=[{"id": "1", "name": "admin"}],
+        services_region="RegionOne", enabled=True, endpoint=URL)
+    return req
+
+
+# A fresh request per call keeps the memoized functions from answering from a
+# cache.
+SESSIONS = {
+    "openstack_auth": lambda: auth_utils.get_session(),
+    "Keystone": lambda: keystone.keystoneclient(request()).session,
+    "Placement": lambda: placement.make_adapter(request()).session,
+    "Neutron": lambda: neutron.networkclient(request()).session,
+    "Nova": lambda: _nova.novaclient(request(), "2.1").client.session,
+    "Glance": lambda: glance.glanceclient(request()).http_client.session,
+}
+# horizon 27.x has a second Nova session, through openstacksdk.
+if hasattr(_nova, "computeclient"):
+    SESSIONS["Nova (SDK)"] = lambda: _nova.computeclient(request()).session
+
+
+def contexts():
+    return sum(isinstance(o, ssl.SSLContext) for o in gc.get_objects())
+
+
+def send(client, url=URL):
+    # The Glance session is a requests session, the others are keystoneauth's.
+    kwargs = {}
+    if isinstance(client, session.Session):
+        kwargs["authenticated"] = False
+    if client.get(url, **kwargs).status_code != 200:
+        sys.exit("the listener did not answer HTTP 200")
+    return client
+
+
+# urllib3 makes these two calls for every connection. On the shared context they
+# would change what another thread is reading.
+changes = []
+
+
+def record(name):
+    original = getattr(ssl.SSLContext, name)
+
+    def wrapper(self, *args, **kwargs):
+        changes.append(name)
+        return original(self, *args, **kwargs)
+    setattr(ssl.SSLContext, name, wrapper)
+
+
+WRITES = ["load_verify_locations", "set_alpn_protocols"]
+for name in WRITES:
+    record(name)
+
+before = contexts()
+kept = [send(session.Session()) for _ in range(2)]
+if contexts() - before != 2:
+    sys.exit("two plain sessions hold %d TLS contexts, expected 2"
+             % (contexts() - before))
+if sorted(set(changes)) != WRITES:
+    sys.exit("two plain sessions recorded %r, expected %r"
+             % (sorted(set(changes)), WRITES))
+
+kept.append(send(auth_utils.get_session()))
+before = contexts()
+changes.clear()
+for name, build in SESSIONS.items():
+    kept += [send(build()) for _ in range(3)]
+    if contexts() != before:
+        sys.exit("three %s sessions hold %d TLS contexts of their own"
+                 % (name, contexts() - before))
+
+with futures.ThreadPoolExecutor(4) as pool:
+    kept += pool.map(lambda _: send(auth_utils.get_session()), range(20))
+if contexts() != before:
+    sys.exit("the sessions of four threads hold %d TLS contexts of their own"
+             % (contexts() - before))
+if changes:
+    sys.exit("connections changed the shared TLS context: %r"
+             % sorted(set(changes)))
+
+try:
+    send(auth_utils.get_session(), URL.replace("localhost", "127.0.0.1"))
+except exceptions.SSLError:
+    pass
+else:
+    sys.exit("a certificate for another host name was accepted")
+EOF
+  )
+  err=$(docker run --rm --tmpfs /etc/openstack-dashboard:uid=42424,gid=42424 \
+    -e DJANGO_SETTINGS_MODULE=openstack_dashboard.settings \
+    -e REQUESTS_CA_BUNDLE=/etc/openstack-dashboard/tls.pem \
+    -e TLS_PEM="$(cat "$dir/tls.crt" "$dir/tls.key")" -e TLS_PROBE="$probe" "$IMAGE" sh -c \
+    'printf "SECRET_KEY = \"verify\"\n" > /etc/openstack-dashboard/local_settings.py &&
+     printf "%s\n" "$TLS_PEM" > /etc/openstack-dashboard/tls.pem &&
+     exec /var/lib/openstack/bin/python -W ignore -c "$TLS_PROBE"' \
+    2>&1 > /dev/null) || exit_code=$?
+  rm -rf "$dir"
+  [ "$exit_code" -eq 0 ] || echo "    $err"
+
+  assert_eq "all https:// sessions share one TLS context" "0" "$exit_code"
+}
+
 # --- Run all tests ---
 echo "=== horizon container verification tests ==="
 echo "Image: $IMAGE"
@@ -795,6 +990,8 @@ echo ""
 test_login_page_makes_no_memcached_call
 echo ""
 test_error_tracking
+echo ""
+test_sessions_share_one_tls_context
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 
