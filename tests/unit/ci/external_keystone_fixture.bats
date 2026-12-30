@@ -42,8 +42,9 @@
 #   - the suite's client pods run through run-pod.sh alone (#2145). The
 #     *_capture helpers print the client's stdout without its stderr.
 #     assert_rejected passes for a credential that Keystone rejects and for no
-#     other failure, and capture_inventory writes one sorted file per resource
-#     or ends the suite.
+#     other failure, capture_inventory writes one sorted file per resource or
+#     ends the suite, and Block 9 tells a list that could not be read from an
+#     empty one.
 #
 # The checks read the files with mikefarah yq; nothing here runs a cluster. The
 # functions come out of the suite's script and run on the host. The client
@@ -588,4 +589,26 @@ binlog_format=ROW" "$(grep -xE 'log_bin=mysql-bin|binlog_format=ROW' <<<"$cnf")"
   run in_suite capture_inventory capture_inventory "$prefix"
   assert_eq "an empty log: the status" 1 "$status"
   assert_eq "an empty log: the message" "ERROR: inventory capture $prefix did not complete" "$output"
+}
+
+@test "Block 9 ends the suite when the application credentials cannot be listed" {
+  require_mikefarah_yq
+  local script check
+  script="$(suite_script "$SUITE/chainsaw-test.yaml" 1 try)"
+  check="$(sed -n '/^assert_empty() {/,/^}/p; /^left_appcreds=/,/^assert_empty /p' <<<"$script")"
+  assert_contains "the check lists the application credentials" "$check" 'application credential list'
+
+  # run_check <body> runs the check with a stand-in for the client's pod.
+  run_check() {
+    run bash -c "set -euo pipefail; NEW_ADMIN_PW=pw; osc_user_capture() { $1; }; $check"
+  }
+  run_check 'return 125'
+  soft assert_eq "a pod without a verdict: the status" 1 "$status"
+  soft assert_eq "a pod without a verdict: the message" \
+    'ERROR: could not list the application credentials of brownfield-admin' "$output"
+  run_check ':'
+  soft assert_eq "an empty list: the status" 0 "$status"
+  run_check 'echo "0123 left-over"'
+  soft assert_eq "a credential that is left: the status" 1 "$status"
+  soft assert_contains "a credential that is left: the message" "$output" '0123 left-over'
 }
