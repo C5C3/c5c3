@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/errortracking"
@@ -217,7 +218,7 @@ func buildHorizonDeployment(horizon *horizonv1alpha1.Horizon, configMapName, sec
 		Name:           subResourceName(horizon),
 		Labels:         labels,
 		SelectorLabels: selector,
-		PodAnnotations: trust.PodAnnotations(podAnnotations),
+		PodAnnotations: cache.CAHashAnnotations(trust.PodAnnotations(podAnnotations), horizon.Status.CacheTLS),
 		Deployment:     &horizon.Spec.Deployment,
 		Autoscaling:    horizon.Spec.Autoscaling,
 		DefaultMemory:  commonv1.MemoryForProcesses(commonv1.DefaultMemoryPerProcess(), processes, threads),
@@ -306,6 +307,8 @@ func buildHorizonDeployment(horizon *horizonv1alpha1.Horizon, configMapName, sec
 			},
 		}},
 	})
+	pod := &deploy.Spec.Template.Spec
+	pod.Volumes, pod.Containers[0].VolumeMounts = cache.AppendCAVolume(pod.Volumes, pod.Containers[0].VolumeMounts, horizon.Status.CacheTLS)
 	trust.ApplyToPodSpec(&deploy.Spec.Template.Spec)
 	return deploy
 }

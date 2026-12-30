@@ -54,20 +54,21 @@ import (
 	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 )
 
-// HorizonSecretNameIndexKey is the field-indexer key under which Horizon CRs
-// are indexed by their referenced Secret names (spec.secretKeyRef.name,
-// spec.trustBundleSecretRef.name and spec.errorTracking.dsnSecretRef.name). Used
-// by SetupWithManager to register the indexer and by secretToHorizonMapper to
-// perform an O(1) reverse lookup instead of an unfiltered List of all Horizon CRs
-// in the namespace.
+// HorizonSecretNameIndexKey is the field-indexer key under which Horizon CRs are indexed by
+// their referenced Secret names (spec.secretKeyRef.name, spec.trustBundleSecretRef.name,
+// spec.errorTracking.dsnSecretRef.name, spec.cache.tls.caBundleSecretRef.name and
+// status.cacheTLS.caBundleSecretName). Used by SetupWithManager to register the indexer and
+// by secretToHorizonMapper to perform an O(1) reverse lookup instead of an unfiltered List
+// of all Horizon CRs in the namespace.
 // #nosec G101 -- field-indexer key (a JSONPath-like field selector), not a credential.
 const HorizonSecretNameIndexKey = "spec.secretRefs.name"
 
-// horizonSecretNameExtractor is the controller-runtime IndexerFunc registered
-// under HorizonSecretNameIndexKey. It returns the deduplicated, non-empty Secret
-// names referenced by a Horizon CR — spec.secretKeyRef.name,
-// spec.trustBundleSecretRef.name and spec.errorTracking.dsnSecretRef.name — so
-// the field indexer can resolve a Secret event to the referencing CR(s).
+// horizonSecretNameExtractor is the controller-runtime IndexerFunc registered under
+// HorizonSecretNameIndexKey. It returns the deduplicated, non-empty Secret names referenced
+// by a Horizon CR — spec.secretKeyRef.name, spec.trustBundleSecretRef.name,
+// spec.errorTracking.dsnSecretRef.name and the CA of the cache in spec.cache.tls and
+// status.cacheTLS — so the field indexer can resolve a Secret event to the referencing
+// CR(s).
 func horizonSecretNameExtractor(obj client.Object) []string {
 	h, ok := obj.(*horizonv1alpha1.Horizon)
 	if !ok {
@@ -82,6 +83,7 @@ func horizonSecretNameExtractor(obj client.Object) []string {
 	if h.Spec.ErrorTracking != nil {
 		referenced = append(referenced, h.Spec.ErrorTracking.DSNSecretRef.Name)
 	}
+	referenced = append(referenced, cache.CASecretNames(&h.Spec.Cache, h.Status.CacheTLS)...)
 
 	var names []string
 	for _, name := range referenced {
@@ -102,6 +104,7 @@ func registerSecretNameIndex(ctx context.Context, indexer client.FieldIndexer) e
 // The Ready condition is True only when all of these are True.
 var subConditionTypes = []string{
 	"SecretsReady",
+	cache.ConditionTypeCacheTLSReady,
 	conditionTypeConfigReady,
 	"DeploymentReady",
 	conditionTypeHTTPRouteReady,
@@ -379,6 +382,12 @@ func (r *HorizonReconciler) reconcileService(ctx context.Context, children clien
 		{Name: "ListenerTLS", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
 			listener, err = r.reconcileListenerTLS(ctx, children, horizon)
 			return listener.Stop, err
+		}},
+		// reconcileCacheTLS resolves how the dashboard connects to Memcached
+		// into status.cacheTLS. Config and every later step render from that status; a
+		// cache that is not ready for the connection stops the pipeline here.
+		{Name: "CacheTLS", Fn: func(ctx context.Context) (ctrl.Result, error) {
+			return r.reconcileCacheTLS(ctx, children, horizon)
 		}},
 		// reconcileConfig must run before Deployment, which mounts the
 		// rendered local_settings.py ConfigMap. It returns (string, error)

@@ -197,6 +197,15 @@ func TestValidateCreate_RejectionTable(t *testing.T) {
 			wantSub: "cache",
 		},
 		{
+			name: "cache servers with verify-full and no CA bundle rejected",
+			mutate: func(h *Horizon) {
+				h.Spec.Cache.ClusterRef = nil
+				h.Spec.Cache.Servers = []string{"memcached-0:11211"}
+				h.Spec.Cache.TLS = &commonv1.CacheTLSSpec{Mode: commonv1.CacheTLSModeVerifyFull}
+			},
+			wantSub: "spec.cache.tls.caBundleSecretRef: Required value",
+		},
+		{
 			name:    "empty keystoneEndpoint rejected",
 			mutate:  func(h *Horizon) { h.Spec.KeystoneEndpoint = "" },
 			wantSub: "keystoneEndpoint must be set",
@@ -1401,4 +1410,65 @@ func TestHorizonValidate_RefusesOptionsThatSkipVerification(t *testing.T) {
 		},
 		testutil.RejectedOption{Key: SettingSSLNoVerify, Value: "true", Owner: "spec.trustBundleSecretRef"},
 	)
+}
+
+// A CACHES in extraConfig replaces the caches the operator renders, their TLS
+// included. The rule applies to every block that may lead to a Memcached with TLS.
+func TestHorizonValidate_RefusesCachesUnlessTheCacheIsClearText(t *testing.T) {
+	clusterRef := func(tls *commonv1.CacheTLSSpec) commonv1.CacheSpec {
+		return commonv1.CacheSpec{
+			Backend: DefaultCacheBackend, ClusterRef: &corev1.LocalObjectReference{Name: "memcached"}, TLS: tls,
+		}
+	}
+	servers := func(tls *commonv1.CacheTLSSpec) commonv1.CacheSpec {
+		return commonv1.CacheSpec{Backend: DefaultCacheBackend, Servers: []string{"mc.example.com:11211"}, TLS: tls}
+	}
+	disabled := &commonv1.CacheTLSSpec{Mode: commonv1.CacheTLSModeDisabled}
+	verified := &commonv1.CacheTLSSpec{CABundleSecretRef: &commonv1.SecretRefSpec{Name: "my-ca"}}
+	withCaches := func(cache commonv1.CacheSpec, value string) *Horizon {
+		h := validHorizon()
+		h.Spec.Cache = cache
+		h.Spec.ExtraConfig = map[string]apiextensionsv1.JSON{SettingCaches: {Raw: []byte(value)}}
+		return h
+	}
+
+	for name, cache := range map[string]commonv1.CacheSpec{
+		"clusterRef without tls":        clusterRef(nil),
+		"clusterRef with an empty mode": clusterRef(&commonv1.CacheTLSSpec{}),
+		"clusterRef verify-full":        clusterRef(&commonv1.CacheTLSSpec{Mode: commonv1.CacheTLSModeVerifyFull}),
+		"servers with a bundle":         servers(verified),
+	} {
+		t.Run(name, func(t *testing.T) {
+			testutil.ExpectRejectedOptions(t, &HorizonWebhook{}, "spec.extraConfig",
+				func(_, _, value string) *Horizon { return withCaches(cache, strconv.Quote(value)) },
+				testutil.RejectedOption{Key: SettingCaches, Value: "a", Owner: "spec.cache"},
+			)
+		})
+	}
+
+	for name, cache := range map[string]commonv1.CacheSpec{
+		"clusterRef disabled": clusterRef(disabled),
+		"servers disabled":    servers(disabled),
+		"servers without tls": servers(nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			w := &HorizonWebhook{}
+			stored := withCaches(cache, `{"default": {}}`)
+
+			warnings, err := w.ValidateCreate(t.Context(), stored)
+			g.Expect(err).NotTo(gomega.HaveOccurred())
+			g.Expect(warnings).To(gomega.BeEmpty())
+			warnings, err = w.ValidateUpdate(t.Context(), stored, withCaches(cache, `{"other": {}}`))
+			g.Expect(err).NotTo(gomega.HaveOccurred())
+			g.Expect(warnings).To(gomega.BeEmpty())
+
+			// The CR keeps its override when the block stops to pin clear text, and
+			// the warning says that it no longer applies.
+			moved := withCaches(clusterRef(nil), `{"default": {}}`)
+			warnings, err = w.ValidateUpdate(t.Context(), stored, moved)
+			g.Expect(err).NotTo(gomega.HaveOccurred())
+			g.Expect(warnings).To(gomega.ConsistOf(gomega.ContainSubstring("it is not rendered while the cache serves TLS")))
+		})
+	}
 }

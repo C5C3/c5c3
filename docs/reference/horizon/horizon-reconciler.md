@@ -6,7 +6,7 @@ quadrant: operator
 # Horizon Reconciler Architecture
 
 The Horizon controller runs the shared table-driven pipeline
-(`internal/common/reconcile`) with nine sub-reconcilers and one unnamed prune step. The
+(`internal/common/reconcile`) with ten sub-reconcilers and one unnamed prune step. The
 sub-reconcilers emit metrics under the `horizon_operator` prefix:
 (`horizon_operator_reconcile_duration_seconds`,
 `horizon_operator_reconcile_errors_total`). The pipeline stops when a step
@@ -23,7 +23,7 @@ stages for every controller.
 
 ## Pipeline
 
-![The sub-reconciler pipeline of the Horizon operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: NetworkPolicy, Secrets, ListenerTLS, Config, Deployment, an unnamed prune step, then a parallel group of HTTPRoute, HealthCheck, HPA and VPA. Every member of the group starts; on success, the group returns the shortest requeue, while any member error returns an error. Each named sub-reconciler sets its condition; Config may also set informational ExtraConfigHealthy, and the prune step has no condition of its own. A prune failure flips ConfigReady. Secrets passes the secret-key hash and the trust bundle, and Config the ConfigMap name, to Deployment. Deployment requeues until every pod runs the current template and then sets status.endpoint. Config never requeues. ListenerTLS writes status.tls and hands on what the dashboard serves, which Deployment and HealthCheck read. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions without ListenerTLSReady and writes the status only when it changed.](../../diagrams/service-horizon-pipeline.svg)
+![The sub-reconciler pipeline of the Horizon operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: NetworkPolicy, Secrets, ListenerTLS, CacheTLS, Config, Deployment, an unnamed prune step, then a parallel group of HTTPRoute, HealthCheck, HPA and VPA. Every member of the group starts; on success, the group returns the shortest requeue, while any member error returns an error. Each named sub-reconciler sets its condition; Config may also set informational ExtraConfigHealthy, and the prune step has no condition of its own. A prune failure flips ConfigReady. Secrets passes the secret-key hash and the trust bundle, and Config the ConfigMap name, to Deployment. Deployment requeues until every pod runs the current template and then sets status.endpoint. Config never requeues. ListenerTLS writes status.tls and hands on what the dashboard serves, which Deployment and HealthCheck read. CacheTLS writes status.cacheTLS, which Config and Deployment read. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions without ListenerTLSReady and writes the status only when it changed.](../../diagrams/service-horizon-pipeline.svg)
 
 The figure draws the pattern the Keystone operator set: a lane of steps that
 ends the pass at the first requeue or error, and a group whose members all run.
@@ -35,6 +35,7 @@ describes that pattern in full.
 | NetworkPolicy | Creates/deletes the NetworkPolicy; refuses an empty ingress list (fail-closed) | `NetworkPolicyReady` |
 | Secrets | Gates on the secret store the Horizon selected via `spec.secretStoreRef` (a `ClusterSecretStore`, default `openbao-cluster-store`, or a namespaced `SecretStore` resolved in the Horizon's own namespace by `secrets.GateStoreReady`) and the ESO-synced `SECRET_KEY` Secret, then, with [`spec.errorTracking`](#error-tracking), on the DSN Secret; digests the key material for the rollout annotation; resolves the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names and hashes it for the rollout annotation | `SecretsReady` |
 | ListenerTLS | Compares [`spec.tls`](../keystone/keystone-crd.md#listenertlsspec) with the live Deployment, requests the certificate of the listener, picks the protocols the dashboard serves next and writes what every pod serves to `status.tls` | `ListenerTLSReady`, not in `Ready` |
+| CacheTLS | Resolves the TLS of the cache connection from the Memcached `spec.cache.clusterRef` names or from `spec.cache.tls` and writes the result to `status.cacheTLS`. [Resolution](../keystone/keystone-crd.md#cache-tls-resolution) lists the rules | `CacheTLSReady` |
 | Config | Renders `local_settings.py` (signed-cookie sessions, or with `spec.session.backend: Cache` the cache session engine, `SESSION_CACHE_ALIAS = "sessions"` and a second `CACHES` alias `sessions` with a name-scoped `KEY_PREFIX`; `CACHES` with an image-scoped `KEY_PREFIX` on `default` and, for `PyMemcacheCache`, 1 s pymemcache timeouts with `ignore_exc` in `OPTIONS`, and a per-process `template_fragments` alias (`LocMemCache`) for Django's template fragment cache, `OPENSTACK_KEYSTONE_URL`, `OPENSTACK_ENDPOINT_TYPE = "internalURL"`, `OPENSTACK_REQUEST_TIMEOUT = 30`, `LOGGING`, offline-compression settings, the `WEBSSO_*` / `OPENSTACK_KEYSTONE_MULTIDOMAIN_*` blocks, merged `extraConfig`) into an immutable content-addressed ConfigMap. A `spec.session` that breaks a rule of the validating webhook fails the render, and no ConfigMap is written | `ConfigReady` |
 | Deployment | Ensures the uWSGI Deployment (`--processes` and `--threads` from `spec.uwsgi`, two and four when unset, with the memory default sized from the same pair; login-page readiness/startup probes, `HORIZON_SECRET_KEY` env var, secret-key-hash pod annotation), the Service (port 8080), and the PDB. While any replica still runs an earlier pod template it reports `WaitingForDeployment` and requeues after 10 s, so an available Deployment whose new pods fail never reads as ready. Once every replica runs the current template it sets `status.endpoint` | `DeploymentReady` |
 | (prune) | Uninstrumented retention sweep of historical config ConfigMaps (retain 3 + current). It runs only behind a converged rollout, so no pod still mounts a ConfigMap it deletes; failures flip `ConfigReady` |  |
@@ -48,15 +49,16 @@ dashboard pods start under the policy the current spec requests.
 
 ## Conditions
 
-The aggregate `Ready` condition is `True` (reason `AllReady`) when all eight
+The aggregate `Ready` condition is `True` (reason `AllReady`) when all nine
 sub-conditions are `True` for the current generation and the pass succeeds. A
 missing, stale or unready condition gives `NotAllReady`, and a failed pass with
-all eight conditions current and true gives `ReconcileError`; see
+all nine conditions current and true gives `ReconcileError`; see
 [Ready aggregation](../operator-contracts.md#ready-aggregation).
 
 | Type | True reasons | False reasons |
 | --- | --- | --- |
 | `SecretsReady` | `SecretsAvailable` | `TargetClusterUnavailable`, `SecretStoreNotReady`, `ClusterSecretStoreUnsupported`, `WaitingForSecretKey`, `WaitingForErrorTrackingDSN`, `WaitingForTrustBundle` |
+| `CacheTLSReady` | `ServerVerified`, `NotRequired` | `WaitingForCache`, `CacheServesNoTLS`, `CacheRequiresClientCertificate`, `CacheCANotAvailable`, `CacheBackendWithoutTLS`, `CacheTLSError` |
 | `ConfigReady` | `ConfigRendered` | `ConfigError` |
 | `DeploymentReady` | `DeploymentReady` | `WaitingForDeployment` |
 | `HTTPRouteReady` | `HTTPRouteAccepted`, `HTTPRouteNotRequired` | `HTTPRouteNotAccepted`, `GatewayAPINotInstalled`, `CapabilityProbeFailed` |
@@ -105,6 +107,26 @@ spec.suspend`) when the CR becomes suspended, and `ReconciliationResumed`
 (`Reconciliation resumed: spec.suspend is cleared`) when `spec.suspend` is
 cleared on a suspended CR.
 
+## Cache TLS
+
+Horizon takes the TLS of its cache connection from the Memcached that
+`spec.cache.clusterRef` names, or from the bundle a `servers` block names. The CacheTLS
+step reads both on the cluster of the pods and writes the answer to `status.cacheTLS`.
+While the cache is not ready for the block, `CacheTLSReady` is `False`, the step
+requeues after 15 s and ends the pass, and the pods keep their configuration. The step
+never falls back to clear text;
+[`tls.mode: disabled`](../keystone/keystone-crd.md#cachetlsspec) asks for it.
+
+With TLS, `local_settings.py` ends with a block that builds one `ssl.SSLContext` from
+the CA and sets it as `OPTIONS["tls_context"]` on every `CACHES` alias whose backend is
+`PyMemcacheCache`. The aliases `default` and `sessions` take it, and the per-process
+`template_fragments` does not. A `CACHES` that `spec.extraConfig` still holds from
+before is ignored while TLS is on, because it would replace the settings of the
+operator. A clear-text connection adds no block.
+
+The CA is mounted at `/etc/c5c3/cache-ca/ca.crt` in the dashboard pods. Their template
+carries its hash, so a new CA rolls them.
+
 ## Trust bundle
 
 `spec.trustBundleSecretRef` names a Secret with a PEM bundle of CA certificates.
@@ -152,7 +174,7 @@ returns the error and applies no Deployment; the next pass stops at the gate.
 | Interval | Used by |
 | --- | --- |
 | 10s | Deployment readiness and rollout polling, HTTPRoute acceptance, health-check retry, a rollout ListenerTLS waits for |
-| 15s | ESO secret gate polling, the wait for the trust bundle, and the wait of ListenerTLS for a certificate |
+| 15s | ESO secret gate polling, the wait for the trust bundle, every wait of CacheTLS, and the wait of ListenerTLS for a certificate |
 | 30s | The wait of ListenerTLS for the Gateway to apply its policy |
 | 30s TTL | Health-probe cache (a passing login-page probe is reused within the TTL); a converged pass requeues when the entry expires, so the dashboard is probed again |
 
@@ -190,13 +212,14 @@ returns the error and applies no Deployment; the next pass stops at the gate.
 ## Watches
 
 Beyond the owned resources, the controller watches Secrets (indexed reverse
-lookup on `spec.secretKeyRef.name`, `spec.trustBundleSecretRef.name` and
-`spec.errorTracking.dsnSecretRef.name`, plus group-scoped owner references), the
+lookup on `spec.secretKeyRef.name`, `spec.trustBundleSecretRef.name`,
+`spec.errorTracking.dsnSecretRef.name`, `spec.cache.tls.caBundleSecretRef.name` and
+`status.cacheTLS.caBundleSecretName`, plus group-scoped owner references), the
 referenced Memcached resources when that CRD is installed, and both
 OpenBao-backed store kinds: the
 cluster-scoped `ClusterSecretStore` and the namespaced `SecretStore`. A change
 to a referenced Memcached resource's `status.serverList` triggers a config
-render. Store changes use `storeToHorizonMapper` (the shared
+render, and one to its `spec.security.tls` runs `CacheTLS` again. Store changes use `storeToHorizonMapper` (the shared
 `watch.StoreRefFanOut`), which enqueues only the Horizon CRs whose effective
 `spec.secretStoreRef` resolves to the changed store, so upstream
 credential and backend changes retrigger reconciliation without waiting for

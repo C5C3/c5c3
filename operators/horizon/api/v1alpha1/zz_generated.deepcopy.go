@@ -195,6 +195,11 @@ func (in *HorizonStatus) DeepCopyInto(out *HorizonStatus) {
 			(*in)[i].DeepCopyInto(&(*out)[i])
 		}
 	}
+	if in.CacheTLS != nil {
+		in, out := &in.CacheTLS, &out.CacheTLS
+		*out = new(types.CacheTLSStatus)
+		**out = **in
+	}
 	if in.TLS != nil {
 		in, out := &in.TLS, &out.TLS
 		*out = new(types.ListenerTLSStatus)

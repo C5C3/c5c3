@@ -8,6 +8,7 @@ package controller
 import (
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
+	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/instrumentation"
 	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 )
@@ -31,6 +32,7 @@ import (
 var subReconcilerConditionTypes = map[string]string{
 	"Secrets":       "SecretsReady",
 	"ListenerTLS":   listenertls.ConditionType,
+	"CacheTLS":      cache.ConditionTypeCacheTLSReady,
 	"Config":        conditionTypeConfigReady,
 	"Deployment":    "DeploymentReady",
 	"HTTPRoute":     conditionTypeHTTPRouteReady,

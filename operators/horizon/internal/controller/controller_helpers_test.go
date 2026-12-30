@@ -61,6 +61,9 @@ func testHorizon() *horizonv1alpha1.Horizon {
 			Cache: commonv1.CacheSpec{
 				ClusterRef: &corev1.LocalObjectReference{Name: "memcached"},
 				Backend:    horizonv1alpha1.DefaultCacheBackend,
+				// No test stands up a Memcached by default, and without this the
+				// CacheTLS step waits for one.
+				TLS: &commonv1.CacheTLSSpec{Mode: commonv1.CacheTLSModeDisabled},
 			},
 			KeystoneEndpoint: "http://keystone.default.svc.cluster.local:5000/v3",
 			SecretKeyRef:     commonv1.SecretRefSpec{Name: "horizon-secret-key", Key: "secret-key"},
