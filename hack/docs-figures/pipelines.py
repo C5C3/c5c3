@@ -37,6 +37,7 @@ FIGURES = {
             seq("DatabaseTLS", "sets DatabaseTLSReady", "writes status.databaseTLS"),
             seq("DBConnectionSecret", "reports through SecretsReady", "hands on dsnDigest"),
             seq("Backends", "sets BackendsReady", "hands on the backend projection", "never ends the pass"),
+            seq("CacheTLS", "sets CacheTLSReady", "writes status.cacheTLS", "keeps it while the projection is invalid"),
             seq("Config", "reports through SecretsReady", "reads the projection", "hands on configMapName"),
             seq("Database", "sets DatabaseReady", "reads configMapName"),
             seq("NetworkPolicy", "sets NetworkPolicyReady", "opens S3 ports before rollout"),

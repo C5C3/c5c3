@@ -190,8 +190,9 @@ func renderGlanceConfig(glance *glancev1alpha1.Glance, projection backendsProjec
 		return nil, fmt.Errorf("rendering glance-api-paste.ini: %w", err)
 	}
 
+	extraConfig := cache.WithoutTLSKeys(glance.Spec.ExtraConfig, glance.Status.CacheTLS)
 	data := map[string]string{
-		"glance-api.conf":      config.RenderServiceINI(defaults, pluginConfig, glance.Spec.ExtraConfig, policyPath),
+		"glance-api.conf":      config.RenderServiceINI(defaults, pluginConfig, extraConfig, policyPath),
 		"glance-api-paste.ini": pasteINI,
 	}
 	if policyYAML != "" {
@@ -265,6 +266,7 @@ func operatorDefaults(glance *glancev1alpha1.Glance, projection backendsProjecti
 			ProjectDomainName:  user.ProjectDomainName,
 			RegionName:         glance.Spec.Region,
 			MemcachedServers:   cacheServers,
+			UseOsloCache:       glance.Status.CacheTLS.IsEnabled(),
 		}),
 		"glance_store": {
 			"default_backend": projection.defaultBackend,
@@ -313,6 +315,12 @@ func operatorDefaults(glance *glancev1alpha1.Glance, projection backendsProjecti
 		},
 	}
 
+	// The token cache of keystonemiddleware is an oslo.cache region while the cache
+	// serves TLS, and reads its servers and its CA from this section. Nothing reads
+	// the section in clear text.
+	if tls := glance.Status.CacheTLS; tls.IsEnabled() {
+		defaults["cache"] = cache.OsloSection(&glance.Spec.Cache, cacheServers, tls)
+	}
 	// PerLoggerLevels render into oslo.log's default_log_levels CSV; empty omits
 	// the key so oslo.log keeps its compiled-in defaults.
 	if v := config.RenderSortedPairs(logging.PerLoggerLevels, "="); v != "" {

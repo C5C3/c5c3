@@ -14,9 +14,9 @@ import "github.com/c5c3/cobaltcore/internal/common/config"
 //
 //   - The registry is static. Conditionally rendered keys — [DEFAULT]
 //     default_log_levels / log_config_append, the three [DEFAULT] image_cache_*
-//     keys, the [keystone_authtoken] region_name / memcached_servers, and the
-//     [oslo_policy] policy_file — are
-//     registered unconditionally, because the registry documents "this key is
+//     keys, the [keystone_authtoken] region_name / memcached_servers /
+//     use_oslo_cache, the [cache] section, and the [oslo_policy] policy_file —
+//     are registered unconditionally, because the registry documents "this key is
 //     not the user's to set", not "this key is currently rendered". A key the
 //     operator owns whenever it renders it stays owned even in the CRs where
 //     that render is skipped.
@@ -27,7 +27,9 @@ import "github.com/c5c3/cobaltcore/internal/common/config"
 //     validating webhook blocks them at admission: [keystone_authtoken] password,
 //     because the service password would land in the namespace-readable
 //     ConfigMap; [keystone_authtoken] insecure, because it turns off the check
-//     of the Keystone certificate; the six [import_filtering_opts] keys, because a silently
+//     of the Keystone certificate; [keystone_authtoken] use_oslo_cache and
+//     [cache] tls_enabled and tls_cafile, because they take the token cache off
+//     its TLS connection; the six [import_filtering_opts] keys, because a silently
 //     loosened web-download filter is the very thing spec.importFiltering exists
 //     to make visible; the three [DEFAULT] image_cache_* keys, because each
 //     of them ends in an evicted pod or in database rows nothing reclaims; and
@@ -36,12 +38,14 @@ import "github.com/c5c3/cobaltcore/internal/common/config"
 
 // OwnedConfigKeys is the registry of glance-api.conf keys the operator owns.
 // Reported entries are honored-but-surfaced when overridden in spec.extraConfig;
-// the Rejected entries ([keystone_authtoken] password and insecure, the six
+// the Rejected entries ([keystone_authtoken] password, insecure and
+// use_oslo_cache, [cache] tls_enabled and tls_cafile, the six
 // [import_filtering_opts] keys, the three [DEFAULT] image_cache_* keys and the
 // four image-import plugin keys) are blocked at admission instead. The entries
 // mirror the defaults map built by operatorDefaults (the
-// [keystone_authtoken] keys come from keystoneauth.Section) plus the oslo_policy
-// policy_file injected by config.InjectOsloPolicyConfig.
+// [keystone_authtoken] keys come from keystoneauth.Section, the [cache] keys
+// from cache.OsloSection) plus the oslo_policy policy_file injected by
+// config.InjectOsloPolicyConfig.
 var OwnedConfigKeys = []config.OwnedKey{
 	// [DEFAULT]
 	{Section: "DEFAULT", Key: "enabled_backends", OwnedBy: "operator-computed", Impact: "must agree with the projected backends Secret"},
@@ -97,6 +101,18 @@ var OwnedConfigKeys = []config.OwnedKey{
 	// ConfigMap before the ExtraConfigHealthy condition could surface it.
 	{Section: "keystone_authtoken", Key: "password", Rejected: true, OwnedBy: "spec.serviceUser.secretRef", Impact: "the middleware password is env-injected via OS_KEYSTONE_AUTHTOKEN__PASSWORD; a file override is ignored at runtime and leaks credential material into a namespace-readable ConfigMap"},
 	{Section: "keystone_authtoken", Key: "insecure", Rejected: true, OwnedBy: "spec.trustBundleSecretRef", Impact: "true turns off the verification of the Keystone certificate, so any server on the way to it can answer in its place"},
+	{Section: "keystone_authtoken", Key: "use_oslo_cache", Rejected: true, OwnedBy: "spec.cache.tls", Impact: "the middleware reaches a Memcached with TLS only through the [cache] section, so false drops the token cache every process shares"},
+
+	// [cache] is rendered only while status.cacheTLS is enabled: the token cache
+	// of the middleware then takes its connection from here. The two TLS keys are
+	// Rejected, because an override turns off the encryption or the verification
+	// of the cache. The renderer drops them from a CR that was stored with them.
+	{Section: "cache", Key: "enabled", OwnedBy: "spec.cache", Impact: "with the cache off every request re-validates its token against Keystone"},
+	{Section: "cache", Key: "backend", OwnedBy: "spec.cache.backend"},
+	{Section: "cache", Key: "memcache_servers", OwnedBy: "spec.cache"},
+	{Section: "cache", Key: "socket_timeout", OwnedBy: "operator-computed", Impact: "every request thread waits out the timeout while Memcached does not answer, so a longer one stalls more requests during a Memcached outage"},
+	{Section: "cache", Key: "tls_enabled", Rejected: true, OwnedBy: "spec.cache.tls", Impact: "it follows the TLS of the Memcached, so an override either drops the encryption or fails every call to the cache"},
+	{Section: "cache", Key: "tls_cafile", Rejected: true, OwnedBy: "spec.cache.tls", Impact: "the operator mounts the CA bundle at this path; another path trusts a certificate authority the cache block does not name"},
 
 	// [glance_store]
 	{Section: "glance_store", Key: "default_backend", OwnedBy: "operator-computed"},
