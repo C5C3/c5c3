@@ -4553,6 +4553,19 @@ version would verify the certificate chain alone. `verify_cinder.sh`,
 an image whose oslo.messaging lacks the option, or whose 17.3 release is not 17.3.2.
 The 2026.2 pin verifies the host name by default and needs no override.
 
+**The `keystonemiddleware` pin:** the override files raise `keystonemiddleware` to
+12.1.1 for 2026.1, where the snapshot pins 12.0.0, and to 13.0.3 for 2026.2, where it
+pins 13.0.1. Both snapshot versions have two vulnerabilities in the access rules of
+application credentials,
+[OSSA-2026-050](https://security.openstack.org/ossa/OSSA-2026-050.html) (CVE-2026-115642)
+and [OSSA-2026-052](https://security.openstack.org/ossa/OSSA-2026-052.html)
+(CVE-2026-131922). A release needs its line until its own `upper-constraints.txt` pins a
+fixed version. `verify_keystone.sh` proves the fix with `test_access_rules_enforced`,
+which sends requests with and without a service token through Keystone's middleware. The
+other service images have no check of their own: without
+`[keystone_authtoken] service_type`, which the operators do not set, their middleware
+rejects every token with access rules instead of evaluating them.
+
 ### Script Usage
 
 **Location:** `scripts/apply-constraint-overrides.sh`

@@ -1376,6 +1376,118 @@ if leaks:
   assert_eq "no connection stays checked out after either listing" "0" "$exit_code"
 }
 
+# --- Test 22: a token with access rules reaches only what they allow ---
+test_access_rules_enforced() {
+  echo "Test: the access rules of an application credential hold in Keystone"
+  # Proves the image ships a keystonemiddleware without OSSA-2026-050
+  # (CVE-2026-115642) and OSSA-2026-052 (CVE-2026-131922). With the first one,
+  # any X-Service-Token header got a request past the access rules. With the
+  # second one, a rule path was run as a regular expression, and a crafted one
+  # kept a worker busy for longer than the 10 seconds a case has here. The
+  # validation and the rendering of the token are mocked as in Test 13, so
+  # neither a database nor a configuration file is needed. Keystone passes no
+  # service_token_roles to its middleware, so no service token is valid there,
+  # the caller's own one included. The alarm raises inside the middleware,
+  # which answers 500 then. Stderr is echoed on failure so each failed case is
+  # named with the status it got.
+  local exit_code=0 err=""
+  err=$(docker run --rm "$IMAGE" /var/lib/openstack/bin/python -c '
+import signal
+import sys
+import types
+from unittest import mock
+
+import webob
+
+import keystone.conf
+from keystone import exception
+from keystone.server.flask.request_processing.middleware import auth_context
+
+keystone.conf.configure()
+keystone.conf.CONF([], project="keystone", default_config_files=[],
+                   default_config_dirs=[])
+
+
+def validate_token(token_id, **kwargs):
+    if token_id != "restricted":
+        raise exception.TokenNotFound(token_id=token_id)
+    return types.SimpleNamespace(
+        id=token_id, methods=["application_credential"], domain_scoped=False,
+        oauth_scoped=False, trust_scoped=False, is_federated=False)
+
+
+def renderer(rule):
+    credential = {"id": "credential", "name": "credential"}
+    if rule is not None:
+        credential["access_rules"] = [
+            {"service": "identity", "method": "GET", "path": rule}]
+    return lambda token: {"token": {
+        "methods": token.methods,
+        "user": {"id": "user", "name": "user",
+                 "domain": {"id": "default", "name": "Default"}},
+        "catalog": [{"type": "identity", "name": "keystone",
+                     "id": "identity", "endpoints": []}],
+        "application_credential": credential,
+        "issued_at": "2026-01-01T00:00:00.000000Z",
+        "expires_at": "2999-01-01T00:00:00.000000Z"}}
+
+
+class Middleware(auth_context.AuthContextMiddleware):
+    token_provider_api = types.SimpleNamespace(validate_token=validate_token)
+
+
+def app(environ, start_response):
+    start_response("200 OK", [])
+    return [b""]
+
+
+def no_answer(signum, frame):
+    raise TimeoutError("no answer within 10 seconds")
+
+
+PROJECTS = "/v3/projects/*"
+# Name, path of the rule, path of the request, X-Service-Token, status.
+CASES = (
+    ("case 1, no access rules", None, "/v3/users", None, 200),
+    ("case 2, inside the rule", PROJECTS, "/v3/projects/p", None, 200),
+    ("case 3, outside the rule", PROJECTS, "/v3/users", None, 401),
+    ("case 4, empty service token", PROJECTS, "/v3/users", "", 401),
+    ("case 5, unknown service token", PROJECTS, "/v3/users", "unknown", 401),
+    ("case 6, own token as service token", PROJECTS, "/v3/users",
+     "restricted", 401),
+    ("case 7, regular expression", "/v3/.*", "/v3/users", None, 401),
+    ("case 8, twenty wildcards", "/v3/" + "**a" * 20 + "b",
+     "/v3/" + "a" * 60, None, 401),
+    ("case 9, two asterisks cross a slash", "/v3/**", "/v3/projects/p/tags",
+     None, 200),
+    ("case 10, a tag matches one segment", "/v3/projects/{project_id}",
+     "/v3/projects/p", None, 200),
+    ("case 11, one asterisk stops at a slash", PROJECTS,
+     "/v3/projects/p/tags", None, 401),
+)
+
+signal.signal(signal.SIGALRM, no_answer)
+failed = []
+for name, rule, path, service_token, want in CASES:
+    headers = {"X-Auth-Token": "restricted"}
+    if service_token is not None:
+        headers["X-Service-Token"] = service_token
+    request = webob.Request.blank(path, headers=headers)
+    with mock.patch.object(auth_context.render_token,
+                           "render_token_response_from_model", renderer(rule)):
+        signal.alarm(10)
+        got = request.get_response(Middleware(app)).status_int
+        signal.alarm(0)
+    if got != want:
+        failed.append("%s: got %s, want %s" % (name, got, want))
+if failed:
+    sys.exit("\n      ".join(failed))' \
+    2>&1 > /dev/null) || exit_code=$?
+  [ "$exit_code" -eq 0 ] || echo "    $err"
+
+  assert_eq "a token reaches only what its access rules allow" "0" "$exit_code"
+}
+
 # --- Run all tests ---
 echo "=== keystone container verification tests ==="
 echo "Image: $IMAGE"
@@ -1421,6 +1533,8 @@ echo ""
 test_region_id_patch_applied
 echo ""
 test_lazy_query_patch_applied
+echo ""
+test_access_rules_enforced
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 
