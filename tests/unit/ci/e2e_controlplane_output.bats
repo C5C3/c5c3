@@ -184,6 +184,8 @@ run_resolve() {
     "$block" "tests/e2e/c5c3/probe-api-tls.sh"
   assert_contains "the filter lists the Job log script its suites share" \
     "$block" "tests/e2e/c5c3/completed-job-log.sh"
+  assert_contains "the filter lists the script the KeystoneUser suite and the probes start their pods through" \
+    "$block" "tests/e2e/c5c3/run-pod.sh"
   assert_contains "the filter lists the GlitchTip Link 7f applies" \
     "$block" "tests/e2e/keystone/error-tracking/00-glitchtip.yaml"
   assert_contains "the filter lists the NetworkPolicy probe Link 7f runs" \
@@ -205,12 +207,16 @@ run_resolve() {
     "$block" "tests/e2e-controlplane-sso/**"
   assert_contains "the federated suite runs on a change of the listener probe it calls" \
     "$block" "tests/e2e/c5c3/probe-api-tls.sh"
+  assert_contains "the federated suite runs on a change of the script that starts the probe's pod" \
+    "$block" "tests/e2e/c5c3/run-pod.sh"
 
   block=$(filter_block tests_external_keystone)
   assert_contains "the External-mode suite has a filter of its own" \
     "$block" "tests/e2e/c5c3/external-keystone/**"
   assert_contains "the External-mode suite runs on a change of the Job log script it calls" \
     "$block" "tests/e2e/c5c3/completed-job-log.sh"
+  assert_contains "the External-mode suite runs on a change of the script that runs its client pods" \
+    "$block" "tests/e2e/c5c3/run-pod.sh"
   assert_contains "the External-mode suite runs on a change of the preflight" \
     "$block" "hack/keystone-preflight.py"
   assert_contains "the External-mode suite runs on a change of the keystone-operator" \

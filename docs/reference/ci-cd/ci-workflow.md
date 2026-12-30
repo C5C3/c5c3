@@ -176,7 +176,7 @@ scripts it calls. Nothing runs because Go code changed somewhere else.
 | `images_base` | `flake.nix`, `flake.lock`, `nix/lib/**`, `nix/pkgs/**`, `releases/**`, `scripts/**`, `overrides/**`, `hack/ci-nix-build-e2e-images.sh`, `hack/ci-service-image-releases.sh` | every service image, every Tempest image (one per release), every service operator's e2e leg |
 | `tempest_src` and `tempest_<svc>` | `images/tempest/**`, `tests/tempest/**`, the Tempest scripts, the Tempest and plugin pins in `releases/*/test-refs.yaml` | `tempest`, narrowed to the services whose configuration changed; a pin bump runs every service |
 | `tests_e2e_<op>` | `tests/e2e/<op>/**` and `tests/e2e/<op>-operator/**` (`tests/e2e/c5c3/**` and `tests/e2e/c5c3-operator/**` for c5c3); `tests/e2e/lib/**` for the seven service operators that run a `namespace-scoped-rbac` suite (keystone, horizon, glance, placement, barbican, cinder, nova); for ovn and neutron the three shared scripts their suites run, `tests/e2e/lib/assert-operator-env-clean.sh`, `assert-operator-metric-families.sh` and `assert-steady-state-events.sh`, and for both also `tests/e2e/lib/assert-networkpolicy-enforced.sh`, the NetworkPolicy probe their `network-policy-egress` suites and neutron's `network-policy` suite run; and the first two of them for c5c3, whose `env-key-material` suite runs the scan and whose `sizing-profile` suite runs the metric-family check | that operator's `e2e-operator` leg |
-| `tests_controlplane`, `tests_controlplane_sso`, `tests_external_keystone` | the three ControlPlane suites; `tests_controlplane` also covers `deploy/overlays/kind/hypervisor-operator-fixtures/**`, whose `fixtures.yaml` the full-chain suite applies, and the two files its Link 7f takes from other suites: `tests/e2e/keystone/error-tracking/00-glitchtip.yaml`, its GlitchTip, and `tests/e2e/lib/assert-networkpolicy-enforced.sh`, its NetworkPolicy probe; `tests_controlplane` and `tests_external_keystone` also cover `tests/e2e/c5c3/completed-job-log.sh`, through which their suites read a completed Job's log | the job that runs that suite |
+| `tests_controlplane`, `tests_controlplane_sso`, `tests_external_keystone` | the three ControlPlane suites; `tests_controlplane` also covers `deploy/overlays/kind/hypervisor-operator-fixtures/**`, whose `fixtures.yaml` the full-chain suite applies, and the two files its Link 7f takes from other suites: `tests/e2e/keystone/error-tracking/00-glitchtip.yaml`, its GlitchTip, and `tests/e2e/lib/assert-networkpolicy-enforced.sh`, its NetworkPolicy probe; `tests_controlplane` and `tests_external_keystone` also cover `tests/e2e/c5c3/completed-job-log.sh`, through which their suites read a completed Job's log, and all three cover `tests/e2e/c5c3/run-pod.sh`, which starts the pods of the MariaDB probe in the keystone-user suite, of the TLS probes `probe-api-tls.sh` and `probe-bus-tls.sh`, and of the External Keystone suite's clients | the job that runs that suite |
 | `tests_chaos`, `tests_multicluster`, `tests_orders_multicluster`, `tests_prometheus` | each suite's own tree; the two multicluster classes also cover `deploy/bases/target-cluster-access/**` | the job that runs it |
 | `tests_chaos_random` | `tests/chaos-random/**`, `hack/chaos-random.sh`, `hack/dizzy-soak.sh`, `hack/dizzy-soak-runner.sh`, `deploy/overlays/metal-stack/dizzy-soak/**`, `tests/e2e-chaos/lib/consistency.sh` | `e2e-chaos-random` |
 | `tests_brownfield_kolla` | `tests/e2e-brownfield-kolla/**`, `.github/workflows/ci-e2e-brownfield-kolla.yaml`, `hack/ci-kolla-*` (the Kolla scripts and their two pin files), `.github/actions/tests/deploy-keystone-controlplane-operators/**` | `e2e-brownfield-kolla`. A `c5c3` change and `ci:controlplane` do not schedule it |
@@ -2164,12 +2164,14 @@ build script; `build-e2e-images` tags the proxy `:dev`.
 | 11 | `hack/ci-delete-kind-cluster.sh` (always) | Deletes the kind cluster; a cluster that survives is a warning, never a job failure |
 
 **Path filter:** `operators/c5c3/**` (`c5c3`) and `tests/e2e-controlplane-sso/**` (the
-`tests_controlplane_sso` class). The `ci:controlplane` and `ci:measure-sizing` labels
-also schedule the job, and `ci:full` forces it on. No other Go code change or E2E test
-change schedules it. The job pulls `c5c3-operator:dev` from the image map: built in this
-run when `operators/c5c3/**` changed, and otherwise the digest behind
-`ghcr.io/c5c3/c5c3-operator:latest`, so both dev images exist even for a
-full-chain-test-only change.
+`tests_controlplane_sso` class). The class also names two scripts under
+`tests/e2e/c5c3/`: `probe-api-tls.sh`, through which the suite checks the listeners of
+Keystone and Horizon, and `run-pod.sh`, which starts the pod of that probe. The
+`ci:controlplane` and `ci:measure-sizing` labels also schedule the job, and `ci:full`
+forces it on. No other Go code change or E2E test change schedules it. The job pulls
+`c5c3-operator:dev` from the image map: built in this run when `operators/c5c3/**`
+changed, and otherwise the digest behind `ghcr.io/c5c3/c5c3-operator:latest`, so both
+dev images exist even for a full-chain-test-only change.
 
 ### e2e-autoscaling
 
@@ -2284,8 +2286,9 @@ upstream rebuild, the same digests at a regression.
 fixture, `operators/keystone/**`, because Block 10 deploys a Keystone that
 adopts the fixture's database and keys, `tests/e2e-brownfield-kolla/load.py`,
 the load generator Blocks 11 and 12 run through the takeover and the database
-move, and `tests/e2e/c5c3/completed-job-log.sh`, through which the suite reads
-the log of a completed Job. The rest of
+move, `tests/e2e/c5c3/completed-job-log.sh`, through which the suite reads the
+log of a completed Job, and `tests/e2e/c5c3/run-pod.sh`, through which it runs
+its client pods. The rest of
 `tests/e2e-brownfield-kolla/**` stays out of the class. `internal/common/**` is not in the
 class, so a shared Go change does not schedule this job, as it does not
 schedule the other ControlPlane jobs. The `ci:controlplane` label also
