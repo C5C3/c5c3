@@ -1109,6 +1109,7 @@ func TestIntegration_Multicluster_KeystoneTargetCluster(t *testing.T) {
 		ks.Spec.Cache = commonv1.CacheSpec{
 			Backend:    "dogpile.cache.pymemcache",
 			ClusterRef: &corev1.LocalObjectReference{Name: mcKey.Name},
+			TLS:        &commonv1.CacheTLSSpec{Mode: commonv1.CacheTLSModeDisabled},
 		}
 		g.Expect(mgmtClient.Create(ctx, ks)).To(Succeed())
 		driveFullReconciliation(t, ctx, mgmtClient, cacheLocalKeystone, cacheLocalNamespace)
@@ -1149,6 +1150,7 @@ func TestIntegration_Multicluster_KeystoneTargetCluster(t *testing.T) {
 			ks.Spec.Cache = commonv1.CacheSpec{
 				Backend:    "dogpile.cache.pymemcache",
 				ClusterRef: &corev1.LocalObjectReference{Name: mcKey.Name},
+				TLS:        &commonv1.CacheTLSSpec{Mode: commonv1.CacheTLSModeDisabled},
 			}
 			return mgmtClient.Update(ctx, ks)
 		}, eventuallyTimeout, pollInterval).Should(Succeed(), "switch the drift CR to the managed cache")

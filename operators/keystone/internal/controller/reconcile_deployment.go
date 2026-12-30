@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
@@ -331,7 +332,7 @@ func buildKeystoneDeployment(keystone *keystonev1alpha1.Keystone, configMapName,
 		Labels:         componentLabels(keystone, naming.ComponentAPI),
 		SelectorLabels: selectorLabels(keystone),
 		Annotations:    map[string]string{deployment.SQLConnectionCapAnnotation: keystoneConnectionCapSizing(keystone)},
-		PodAnnotations: trust.PodAnnotations(podAnnotations),
+		PodAnnotations: cache.CAHashAnnotations(trust.PodAnnotations(podAnnotations), keystone.Status.CacheTLS),
 		Deployment:     &keystone.Spec.Deployment,
 		Autoscaling:    keystone.Spec.Autoscaling,
 		DefaultMemory:  commonv1.MemoryForProcesses(commonv1.DefaultMemoryPerProcess(), processes, threads),
@@ -409,6 +410,8 @@ func buildKeystoneDeployment(keystone *keystonev1alpha1.Keystone, configMapName,
 			deploy.Spec.Template.Spec.Containers[0].VolumeMounts, tlsMount,
 		)
 	}
+	pod := &deploy.Spec.Template.Spec
+	pod.Volumes, pod.Containers[0].VolumeMounts = cache.AppendCAVolume(pod.Volumes, pod.Containers[0].VolumeMounts, keystone.Status.CacheTLS)
 	// Mount the per-domain identity-backend config Secret when at least one
 	// backend is projected. The Secret name is content-hashed, so attaching,
 	// detaching, or re-rendering a backend rolls the Deployment.

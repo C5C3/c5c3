@@ -12,6 +12,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/job"
 	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
@@ -78,12 +79,13 @@ func keystoneJobPod(keystone *keystonev1alpha1.Keystone) job.PodSettings {
 }
 
 // dbClientVolumes returns the extra volumes and mounts of a Job or CronJob pod
-// whose container receives OS_DATABASE__CONNECTION: the database TLS files that
-// the connection string's ssl_* parameters name, while database TLS is enabled,
-// then the per-domain identity-backend config, when a backend is projected, so
-// keystone-manage sees the same domain-specific driver files the API pods load.
-// Both are projected at mode 0400, so the pod has to set fsGroup
-// deployment.OpenStackUID.
+// whose container mounts the config and receives OS_DATABASE__CONNECTION: the
+// database TLS files that the connection string's ssl_* parameters name, while
+// database TLS is enabled, then the CA bundle [cache] tls_cafile names, while
+// cache TLS is enabled, then the per-domain identity-backend config, when a
+// backend is projected, so keystone-manage sees the same domain-specific driver
+// files the API pods load. The first and the last are projected at mode 0400, so
+// the pod has to set fsGroup deployment.OpenStackUID.
 func dbClientVolumes(keystone *keystonev1alpha1.Keystone, domainsSecretName string) ([]corev1.Volume, []corev1.VolumeMount) {
 	var volumes []corev1.Volume
 	var mounts []corev1.VolumeMount
@@ -92,6 +94,7 @@ func dbClientVolumes(keystone *keystonev1alpha1.Keystone, domainsSecretName stri
 		volumes = append(volumes, tlsVol)
 		mounts = append(mounts, tlsMount)
 	}
+	volumes, mounts = cache.AppendCAVolume(volumes, mounts, keystone.Status.CacheTLS)
 	if domainsSecretName != "" {
 		domVol, domMount := domainsVolumeAndMount(domainsSecretName)
 		volumes = append(volumes, domVol)

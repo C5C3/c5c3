@@ -105,6 +105,7 @@ BACKEND = "KeystoneIdentityBackend:"
 POLICY_CONFIGMAP = "keystone-preflight-policy"
 OWNED_NOTE = "admission answers this override of an operator-owned key with a warning"
 CACHE_TIME_NOTE = "the keystone-operator renders the time a deleted resource can stay cached"
+CACHE_TLS_NOTE = "the keystone-operator sets the TLS of the cache connection from spec.infrastructure.cache.tls"
 
 DAY = 86400
 WEEK = 7 * DAY
@@ -165,6 +166,7 @@ NOT_CARRIED = [
      "keys": [["cache", "backend"], ["cache", "memcache_servers"], ["memcache", "servers"],
               ["cache", "socket_timeout",
                "the keystone-operator renders the timeout each cache call of its uWSGI threads needs"],
+              ["cache", "tls_enabled", CACHE_TLS_NOTE], ["cache", "tls_cafile", CACHE_TLS_NOTE],
               ["catalog", "cache_time", CACHE_TIME_NOTE],
               ["identity", "cache_time", CACHE_TIME_NOTE],
               ["resource", "cache_time", CACHE_TIME_NOTE],

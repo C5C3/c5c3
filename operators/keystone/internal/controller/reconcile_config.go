@@ -12,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -38,7 +39,8 @@ import (
 // sections (OIDC) without bumping the Keystone generation, so both must
 // invalidate the cache. cacheServers is the rendered memcache server list: the
 // Memcached spec.cache.clusterRef names publishes it in its status, which
-// changes without a Keystone generation bump.
+// changes without a Keystone generation bump. So does cacheTLS, status.cacheTLS
+// as the CacheTLS step resolved it from the same Memcached.
 type configRenderCacheEntry struct {
 	uid                     types.UID
 	generation              int64
@@ -49,6 +51,7 @@ type configRenderCacheEntry struct {
 	samlProtocolID          string
 	samlRemoteIDAttribute   string
 	cacheServers            string
+	cacheTLS                commonv1.CacheTLSStatus
 	configMapName           string
 }
 
@@ -137,13 +140,12 @@ func (r *KeystoneReconciler) reconcileConfig(ctx context.Context, children clien
 	config.RecordExtraConfigHealth(r.Recorder, keystone, &keystone.Status.Conditions, keystone.Generation,
 		config.FindOwnedOverrides(keystone.Spec.ExtraConfig, keystonev1alpha1.OwnedConfigKeys))
 
-	// Cache short-circuit: the rendered ConfigMap is content-addressed and
-	// immutable, and every spec input to the render bumps the CR generation, so
-	// a matching (uid, generation, policy-ConfigMap ResourceVersion, cache
-	// server list, projection-state) tuple means the last rendered ConfigMap is
-	// still current. Skip the INI/paste/policy rendering and the immutable-ConfigMap
-	// write; the extraConfig ownership guard above already ran, so it needs no
-	// re-run here.
+	// Cache short-circuit: the rendered ConfigMap is content-addressed and immutable, and
+	// every spec input to the render bumps the CR generation, so a matching (uid,
+	// generation, policy-ConfigMap ResourceVersion, cache server list and TLS,
+	// projection-state) tuple means the last rendered ConfigMap is still current. Skip the
+	// INI/paste/policy rendering and the immutable-ConfigMap write; the extraConfig
+	// ownership guard above already ran, so it needs no re-run here.
 	policyCMRV, err := r.policyConfigMapResourceVersion(ctx, children, keystone)
 	if err != nil {
 		return "", err
@@ -189,9 +191,10 @@ func (r *KeystoneReconciler) reconcileConfig(ctx context.Context, children clien
 		merged = config.MergeDefaults(defaults, pluginConfig)
 	}
 
-	// Step 3: Merge extraConfig (extraConfig overrides everything).
-	if keystone.Spec.ExtraConfig != nil {
-		merged = config.MergeDefaults(keystone.Spec.ExtraConfig, merged)
+	// Step 3: Merge extraConfig (extraConfig overrides everything but the TLS of the
+	// cache).
+	if extraConfig := cache.WithoutTLSKeys(keystone.Spec.ExtraConfig, keystone.Status.CacheTLS); extraConfig != nil {
+		merged = config.MergeDefaults(extraConfig, merged)
 	}
 
 	// Step 4: Handle PolicyOverrides.
@@ -298,13 +301,12 @@ func (r *KeystoneReconciler) reconcileConfig(ctx context.Context, children clien
 // cached resource and minute instead of one in ten minutes.
 const resourceCacheTime = "60"
 
-// operatorDefaults builds the operator-owned keystone.conf sections from the
-// CRD spec: the static [DEFAULT]/[token]/… scaffolding plus the
-// domain-projection, federation, per-logger-level, and json-logging
-// conditionals. It is a pure function of the spec and cacheServers, the list
-// cache.ResolveServers returned (no cluster access), so the registry
-// drift-guard test can call it directly to assert the rendered defaults stay
-// in lockstep with keystonev1alpha1.OwnedConfigKeys.
+// operatorDefaults builds the operator-owned keystone.conf sections from the CRD spec: the
+// static [DEFAULT]/[token]/… scaffolding plus the domain-projection, federation,
+// per-logger-level, and json-logging conditionals. It is a pure function of the spec,
+// status.cacheTLS and cacheServers, the list cache.ResolveServers returned (no cluster
+// access), so the registry drift-guard test can call it directly to assert the rendered
+// defaults stay in lockstep with keystonev1alpha1.OwnedConfigKeys.
 func operatorDefaults(keystone *keystonev1alpha1.Keystone, domainsProjected bool, fed *federationProjection, cacheServers string) map[string]map[string]string {
 	logging := commonv1.EffectiveLogging(keystone.Spec.Logging)
 	defaults := map[string]map[string]string{
@@ -332,14 +334,7 @@ func operatorDefaults(keystone *keystonev1alpha1.Keystone, domainsProjected bool
 			"key_repository":  "/etc/keystone/credential-keys",
 			"max_active_keys": fmt.Sprintf("%d", normalizedCredentialMaxActiveKeys(keystone)),
 		},
-		"cache": {
-			"enabled": "true",
-			"backend": keystone.Spec.Cache.Backend,
-			// Bounds each cache call; see cache.SocketTimeout for why 1.0 s
-			// is too long at four uWSGI threads.
-			"socket_timeout":   cache.SocketTimeout,
-			"memcache_servers": cacheServers,
-		},
+		"cache": cache.OsloSection(&keystone.Spec.Cache, cacheServers, keystone.Status.CacheTLS),
 		"memcache": {
 			"servers": cacheServers,
 		},
@@ -505,7 +500,8 @@ func federationCacheKeyOf(fed *federationProjection) (projected bool, remoteIDAt
 
 // configRenderCacheHit reports whether the memoized render for this CR is still
 // valid: matching UID, generation, policy-ConfigMap ResourceVersion, cache
-// server list, and identity-backend projection state (domains and federation).
+// server list and TLS, and identity-backend projection state (domains and
+// federation).
 func (r *KeystoneReconciler) configRenderCacheHit(keystone *keystonev1alpha1.Keystone, policyCMRV, cacheServers string, domainsProjected bool, fed *federationProjection) (name string, ok bool) {
 	federationProjected, remoteIDAttribute, samlProtocolID, samlRemoteIDAttribute := federationCacheKeyOf(fed)
 	r.configRenderCacheMu.Lock()
@@ -516,6 +512,7 @@ func (r *KeystoneReconciler) configRenderCacheHit(keystone *keystonev1alpha1.Key
 	}
 	if entry.uid != keystone.UID || entry.generation != keystone.Generation ||
 		entry.policyCMResourceVersion != policyCMRV || entry.cacheServers != cacheServers ||
+		entry.cacheTLS != ptr.Deref(keystone.Status.CacheTLS, commonv1.CacheTLSStatus{}) ||
 		entry.domainsProjected != domainsProjected ||
 		entry.federationProjected != federationProjected || entry.remoteIDAttribute != remoteIDAttribute ||
 		entry.samlProtocolID != samlProtocolID || entry.samlRemoteIDAttribute != samlRemoteIDAttribute {
@@ -537,6 +534,7 @@ func (r *KeystoneReconciler) storeConfigRender(keystone *keystonev1alpha1.Keysto
 		generation:              keystone.Generation,
 		policyCMResourceVersion: policyCMRV,
 		cacheServers:            cacheServers,
+		cacheTLS:                ptr.Deref(keystone.Status.CacheTLS, commonv1.CacheTLSStatus{}),
 		domainsProjected:        domainsProjected,
 		federationProjected:     federationProjected,
 		remoteIDAttribute:       remoteIDAttribute,

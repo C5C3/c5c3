@@ -6195,3 +6195,27 @@ func listenerTLSWalk(t *testing.T, ctx context.Context, c client.Client, identit
 		},
 	}
 }
+
+// TestIntegration_CacheTLS_FollowsTheMemcached gives the Memcached of a running
+// Keystone TLS. The pods keep their clear-text connection until the CR says that it
+// wants TLS and the Memcached serves it.
+func TestIntegration_CacheTLS_FollowsTheMemcached(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+
+	c, ctx, _, _ := setupEnvTestWithControllerAndIdentity(t)
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "test-cache-tls-"}}
+	g.Expect(c.Create(ctx, ns)).To(Succeed())
+	createPrerequisites(t, ctx, c, ns.Name)
+	g.Expect(c.Create(ctx, commontestutil.CacheTLSServer(ns.Name, "memcached", false))).To(Succeed(), "create the Memcached")
+	ks := integrationBrownfieldKeystone("test-keystone", ns.Name)
+	ks.Spec.Cache = commonv1.CacheSpec{
+		Backend: commonv1.DefaultCacheBackend, ClusterRef: &corev1.LocalObjectReference{Name: "memcached"},
+		TLS: &commonv1.CacheTLSSpec{Mode: commonv1.CacheTLSModeDisabled},
+	}
+	g.Expect(c.Create(ctx, ks)).To(Succeed(), "create Keystone CR")
+
+	commontestutil.ExpectCacheTLSFollowsMemcached(t, ctx, commontestutil.CacheTLSFollow{
+		Client: c, CR: ks, Memcached: "memcached", Deployment: ks.Name,
+	})
+}

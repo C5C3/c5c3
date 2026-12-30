@@ -68,23 +68,23 @@ const keystoneFinalizer = "keystone.openstack.c5c3.io/finalizer"
 // KeystoneSecretNameIndexKey is the field-indexer key under which Keystone
 // CRs are indexed by the union of their referenced Secret names
 // (spec.database.secretRef.name, spec.bootstrap.adminPasswordSecretRef.name,
-// spec.trustBundleSecretRef.name, spec.errorTracking.dsnSecretRef.name and the
-// key import Secrets of spec.adoption).
+// spec.trustBundleSecretRef.name, spec.errorTracking.dsnSecretRef.name,
+// spec.cache.tls.caBundleSecretRef.name, status.cacheTLS.caBundleSecretName and
+// the key import Secrets of spec.adoption).
 // Used by SetupWithManager to register the indexer and by
 // secretToKeystoneMapper to perform an O(1) reverse lookup, replacing the
 // prior unfiltered List of all Keystone CRs in the namespace.
 // #nosec G101 -- field-indexer key (a JSONPath-like field selector), not a credential.
 const KeystoneSecretNameIndexKey = "spec.secretRefs.name"
 
-// keystoneSecretNameExtractor is the controller-runtime IndexerFunc registered
-// under KeystoneSecretNameIndexKey. It returns the deduplicated, non-empty
-// union of Secret names referenced by a Keystone CR — spec.database.secretRef.name,
-// spec.bootstrap.adminPasswordSecretRef.name, spec.trustBundleSecretRef.name,
-// with error tracking spec.errorTracking.dsnSecretRef.name, and for an adopted
-// Keystone spec.adoption.fernetKeysSecretRef.name and
-// spec.adoption.credentialKeysSecretRef.name — so the field indexer can
-// resolve a Secret event to the referencing CR(s) without listing every
-// Keystone in the namespace.
+// keystoneSecretNameExtractor is the controller-runtime IndexerFunc registered under
+// KeystoneSecretNameIndexKey. It returns the deduplicated, non-empty union of Secret names
+// referenced by a Keystone CR — spec.database.secretRef.name,
+// spec.bootstrap.adminPasswordSecretRef.name, spec.trustBundleSecretRef.name, with error
+// tracking spec.errorTracking.dsnSecretRef.name, the CA of the cache in spec.cache.tls and
+// in status.cacheTLS, and for an adopted Keystone spec.adoption.fernetKeysSecretRef.name
+// and spec.adoption.credentialKeysSecretRef.name — so the field indexer can resolve a
+// Secret event to the referencing CR(s) without listing every Keystone in the namespace.
 func keystoneSecretNameExtractor(obj client.Object) []string {
 	ks, ok := obj.(*keystonev1alpha1.Keystone)
 	if !ok {
@@ -107,6 +107,7 @@ func keystoneSecretNameExtractor(obj client.Object) []string {
 			candidates = append(candidates, a.CredentialKeysSecretRef.Name)
 		}
 	}
+	candidates = append(candidates, cache.CASecretNames(&ks.Spec.Cache, ks.Status.CacheTLS)...)
 
 	names := make([]string, 0, len(candidates))
 	for _, name := range candidates {
@@ -230,6 +231,7 @@ var subConditionTypes = []string{
 	"CredentialKeysReady",
 	"DatabaseReady",
 	conditionTypeDatabaseTLSReady,
+	cache.ConditionTypeCacheTLSReady,
 	conditionTypePolicyValidReady,
 	"DeploymentReady",
 	conditionTypeKeystoneAPIReady,
@@ -632,6 +634,12 @@ func (r *KeystoneReconciler) reconcileService(ctx context.Context, children clie
 			domainsSecretName = projection.DomainsSecretName
 			federation = projection.Federation
 			return ctrl.Result{}, err
+		}},
+		// reconcileCacheTLS resolves how Keystone connects to Memcached
+		// into status.cacheTLS. Config and every later step render from that status; a
+		// cache that is not ready for the connection stops the pipeline here.
+		{Name: "CacheTLS", Fn: func(ctx context.Context) (ctrl.Result, error) {
+			return r.reconcileCacheTLS(ctx, children, keystone)
 		}},
 		// reconcileConfig must run before the Fernet/credential CronJobs and the
 		// db_sync Job, which all require the keystone.conf ConfigMap. It returns

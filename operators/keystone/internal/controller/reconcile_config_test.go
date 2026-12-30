@@ -1955,9 +1955,13 @@ func TestOperatorDefaults_RegistryDriftGuard(t *testing.T) {
 		PerLoggerLevels: map[string]string{"keystone": "DEBUG"},
 	}
 
+	ks.Status.CacheTLS = &commonv1.CacheTLSStatus{
+		Enabled: true, CABundleSecretName: "memcached-ca", CABundleSecretKey: "ca.crt",
+	}
+
 	// Exercise every conditional branch: domain projection on, OIDC + SAML
-	// federation active, json logging, per-logger levels, and the injected
-	// oslo_policy.policy_file.
+	// federation active, json logging, per-logger levels, a cache with TLS, and
+	// the injected oslo_policy.policy_file.
 	defaults := operatorDefaults(ks, true, &federationProjection{
 		RemoteIDAttribute:     "HTTP_OIDC_ISS",
 		SAMLProtocolID:        "saml2",

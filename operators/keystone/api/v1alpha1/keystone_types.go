@@ -726,6 +726,12 @@ type KeystoneStatus struct {
 	// +optional
 	DatabaseTLS *commonv1.DatabaseTLSStatus `json:"databaseTLS,omitempty"`
 
+	// CacheTLS is the TLS the operator resolved for spec.cache, from the Memcached
+	// that clusterRef names or from the tls block of a servers list. The cache options
+	// of keystone.conf and every pod that mounts them follow it.
+	// +optional
+	CacheTLS *commonv1.CacheTLSStatus `json:"cacheTLS,omitempty"`
+
 	// InstalledImage is the spec.image reference whose db_sync last completed.
 	InstalledImage string `json:"installedImage,omitempty"`
 
