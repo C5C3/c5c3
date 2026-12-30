@@ -27,7 +27,7 @@ plain API-server shape.
 | `jobs` | [`*JobSpec`](../keystone/keystone-crd.md#jobspec) | no | Sizes, prioritizes and places the pods of the db-sync Job and the db-expand, db-migrate and db-contract upgrade phases. A field left unset falls back to `spec.deployment`; unset resources default to a `70m` CPU request and `368Mi` memory as request and limit |
 | `image` | `ImageSpec` | yes | Container image. At least one of `tag` or `digest` is required (shared CEL rule, re-checked by the webhook); with both, the digest decides what runs |
 | `database` | [`DatabaseSpec`](../keystone/keystone-crd.md#databasespec) | yes | MariaDB connection, rendered into `[placement_database]`. One of `clusterRef` (managed) or `host` (brownfield), never both; plus `database`, `secretRef`, and the optional `port`, `credentialsMode`, and `tls`. `credentialsMode` selects how the credential in `secretRef` is provisioned: `Static` (the default) keeps a long-lived password and has the operator manage the MariaDB `User`/`Grant` CRs, `Dynamic` takes short-lived engine-issued credentials and manages neither. `Dynamic` requires `clusterRef`. The mutual-exclusivity and Dynamic-requires-clusterRef rules are inherited from `commonv1.DatabaseSpec`, and so are `replicas` (minimum 1) and `storageSize`: both sit in the schema without a default, and only the c5c3 operator's managed-mode projection reads them (it fills an unset value from the ControlPlane's sizing), so the Placement operator ignores whatever they say |
-| `cache` | `CacheSpec` | yes | Memcached backing the keystonemiddleware token cache, rendered as `[keystone_authtoken] memcached_servers`. One of `clusterRef` (managed) or `servers` (brownfield), never both. `backend` is webhook-defaulted to `dogpile.cache.pymemcache`. `replicas` (no default) is inherited from `commonv1.CacheSpec` on the same terms as the database counterparts: schema-visible, honoured by the c5c3 operator's managed-mode projection, ignored here: managed mode renders the per-pod `status.serverList` of the referenced Memcached, and `<clusterRef.name>:11211` while it publishes none (see [CacheSpec](../keystone/keystone-crd.md#cachespec)) |
+| `cache` | `CacheSpec` | yes | Memcached backing the keystonemiddleware token cache, rendered as `[keystone_authtoken] memcached_servers`. One of `clusterRef` (managed) or `servers` (brownfield), never both. `backend` is webhook-defaulted to `dogpile.cache.pymemcache`. `replicas` (no default) is inherited from `commonv1.CacheSpec` on the same terms as the database counterparts: schema-visible, honoured by the c5c3 operator's managed-mode projection, ignored here: managed mode renders the per-pod `status.serverList` of the referenced Memcached, and `<clusterRef.name>:11211` while it publishes none (see [CacheSpec](../keystone/keystone-crd.md#cachespec)). The connection takes TLS from the Memcached that `clusterRef` names, and [`tls`](../keystone/keystone-crd.md#cachetlsspec) overrides it (see [Cache TLS](#cache-tls)). |
 | `keystoneEndpoint` | `string` | yes | The Keystone auth URL rendered as `[keystone_authtoken] auth_url`; must match `^https?://` and parse with a host. keystonemiddleware validates a token against it server-side on every authenticated request, so it must be reachable from inside the cluster: use the cluster-local Service URL, not an externally routable address |
 | `keystonePublicEndpoint` | `string` | no | The browser-facing Keystone base URL rendered as `[keystone_authtoken] www_authenticate_uri`, the address a 401 points unauthenticated clients at; must match `^https?://` when set. When empty the operator falls back to `keystoneEndpoint` at render time (see `EffectiveKeystonePublicEndpoint`), which holds only when the internal and public Keystone URLs coincide |
 | `serviceUser` | [`ServiceUserSpec`](#serviceuserspec) | yes | The Keystone service account Placement authenticates as, and the Secret holding its password |
@@ -44,7 +44,7 @@ plain API-server shape.
 | `tls` | [`*ListenerTLSSpec`](../keystone/keystone-crd.md#listenertlsspec) | no | HTTPS on port 8778, with a certificate that cert-manager issues. Unset, the API serves HTTP. A ControlPlane sets the block and moves it through the phases of [`spec.apiTLS`](../c5c3/controlplane-crd.md#apitlsspec). See [Listener TLS](#listener-tls) |
 | `targetClusterRef` | `*TargetClusterRefSpec` | no | Names the registered target cluster where the operator creates all Placement child resources, including the Deployment, Service, and database CRs. The CR itself does not move, and neither do its status, its finalizers, or the webhooks that admit it. When omitted the children are created on the local cluster the operator runs on, so an existing CR keeps its behavior without an edit. `name` must be a non-empty DNS-1123 subdomain matching the registration Secret. **Immutable** (CEL transition rule): adding, removing, or renaming the ref strands the children already created on the previously selected cluster; delete and recreate instead. See [Target Clusters](../target-clusters.md) |
 | `policyOverrides` | `*PolicySpec` | no | Custom oslo.policy rules. A CEL rule requires at least one of `rules` or `configMapRef`; when set, the operator renders a `policy.yaml` into the config ConfigMap and wires `[oslo_policy] policy_file` at it. Inline `rules` win over `configMapRef` entries of the same name |
-| `extraConfig` | `map[string]map[string]string` | no | Free-form INI sections for configuration not covered by explicit fields, the escape hatch for options with no dedicated knob. The render-time merge is `operator defaults < extraConfig`, so user values win. Overrides of operator-owned keys are honored but surfaced through the `ExtraConfigHealthy` condition and an `ExtraConfigOwnedKeyOverride` Warning event, with four exceptions the validating webhook refuses outright (see [Defaulting and validation](#defaulting-and-validation)). Option names are checked at admission against a per-release option catalog embedded in the operator, selected by `spec.openStackRelease`; a release with no embedded catalog skips the check with an admission warning. When a catalog is embedded, Placement exempts no section whole, so an unknown section or option is rejected with the section and key named. A deprecated-but-accepted option is admitted with a warning naming its replacement. Values are checked for one thing: a newline or carriage return in a section name, key, or value is rejected, because the rendered INI writes each verbatim and a newline would inject config lines past the ownership and catalog gates. Every rule here is webhook-only with no CEL backstop |
+| `extraConfig` | `map[string]map[string]string` | no | Free-form INI sections for configuration not covered by explicit fields, the escape hatch for options with no dedicated knob. The render-time merge is `operator defaults < extraConfig`, so user values win. Overrides of operator-owned keys are honored but surfaced through the `ExtraConfigHealthy` condition and an `ExtraConfigOwnedKeyOverride` Warning event, with seven exceptions the validating webhook refuses outright (see [Defaulting and validation](#defaulting-and-validation)). Option names are checked at admission against a per-release option catalog embedded in the operator, selected by `spec.openStackRelease`; a release with no embedded catalog skips the check with an admission warning. When a catalog is embedded, Placement exempts no section whole, so an unknown section or option is rejected with the section and key named. A deprecated-but-accepted option is admitted with a warning naming its replacement. Values are checked for one thing: a newline or carriage return in a section name, key, or value is rejected, because the rendered INI writes each verbatim and a newline would inject config lines past the ownership and catalog gates. Every rule here is webhook-only with no CEL backstop |
 | `suspend` | `bool` | no | Pauses the operator's reconciliation of this Placement. While it is `true` the operator creates, updates and deletes nothing for the CR: no provisioning, no rollout of spec changes, no release upgrade or schema migration, and no correction of drift in the objects it owns. Workloads that already run keep running. The CR reports `Suspended=True` and keeps its last `Ready` condition and `status.observedGeneration`. Deleting a suspended CR runs its finalizer cleanup as usual. Setting it to `false` or removing it resumes reconciliation. It is the only pause switch a Placement has, since the CR runs no CronJob. `kubectl get placements` shows the value in the Suspended column. See [Suspension](./placement-reconciler.md#suspension). |
 
 ### ServiceUserSpec
@@ -156,7 +156,7 @@ them.
 guards are webhook-only: an empty section name or option key, a newline or
 carriage return in any section name, key, or value, and an override of a
 `Rejected` owned key. The rejection list is driven by the `Rejected` flag in
-`operators/placement/api/v1alpha1/config_ownership.go` and holds four entries:
+`operators/placement/api/v1alpha1/config_ownership.go` and holds seven entries:
 
 | Key | Owned by | Why the override is refused |
 | --- | --- | --- |
@@ -164,6 +164,9 @@ carriage return in any section name, key, or value, and an override of a
 | `[DEFAULT] auth_strategy` | operator-computed | Placement's deprecated alias for the same option, still honored by oslo.config. Both guards key on the `(section, key)` pair, so registering the `[api]` entry alone would leave this spelling open. The operator never renders it |
 | `[keystone_authtoken] password` | `spec.serviceUser.secretRef` | The middleware reads the password from `OS_KEYSTONE_AUTHTOKEN__PASSWORD`, so a file value is inert at runtime and only leaks the service password into a namespace-readable ConfigMap |
 | `[keystone_authtoken] insecure` | `spec.trustBundleSecretRef` | `true` turns off the check of the Keystone certificate, so any server on the way can answer a token validation |
+| `[keystone_authtoken] use_oslo_cache` | `spec.cache.tls` | The token cache reaches a Memcached with TLS only through the `[cache]` section, so `false` leaves each process with a cache of its own |
+| `[cache] tls_enabled` | `spec.cache.tls` | It follows the TLS of the Memcached, so an override either drops the encryption or fails every call to the cache |
+| `[cache] tls_cafile` | `spec.cache.tls` | The operator mounts the CA bundle at this path; another path trusts a CA the cache block does not name |
 
 An update that carries such a key over from the stored object with the same value is
 admitted with a warning, so a CR from before the operator refused the key stays
@@ -261,6 +264,26 @@ characters or holds a character other than letters, digits and
 defaulting webhook does not touch the block: an unset `dsnSecretRef.key` stays
 unset in the stored CR and means `dsn`.
 
+## Cache TLS
+
+A `spec.cache` with a `clusterRef` needs no `tls` block. Placement connects with
+TLS, verifies the certificate and the host name of the Memcached, and takes the
+CA from the Secret beside its certificate. While that Memcached serves no TLS,
+reconciliation stops at `CacheTLSReady=False`, and the running pods keep their
+configuration. `tls.mode: disabled` is the only way to use a Memcached in clear
+text. A block with `servers` is in clear text until its `tls` names a CA bundle.
+[Resolution](../keystone/keystone-crd.md#cache-tls-resolution) lists the rules
+and every reason of the condition.
+
+With TLS the token cache of keystonemiddleware uses the `[cache]` section of
+`placement.conf`, because its own `memcached_servers` option cannot carry TLS.
+`backend` has to be `dogpile.cache.pymemcache` then, or the condition reports
+`CacheBackendWithoutTLS`.
+
+For a Placement that a ControlPlane manages, set the block in the ControlPlane:
+it writes the `spec.cache` of every service itself ([TLS of a managed
+cache](../c5c3/controlplane-crd.md#cache-tls-phases)).
+
 ## Listener TLS
 
 `spec.tls` moves the API on port 8778 to HTTPS. With `clearText: Accept` it takes HTTP
@@ -316,6 +339,7 @@ services in the same pass, so every Deployment of every service rolls once.
 | `conditions` | List-map keyed by `type`; see the [reconciler reference](./placement-reconciler.md#conditions) for the vocabulary |
 | `observedGeneration` | The `.metadata.generation` last reconciled |
 | `databaseTLS` | How the pods connect to the database, as [`DatabaseTLSStatus`](../keystone/keystone-crd.md#databasetlsstatus): the mode, the CA Secret and the client certificate Secret |
+| `cacheTLS` | How the pods connect to the cache, as [`CacheTLSStatus`](../keystone/keystone-crd.md#cachetlsstatus): whether the connection is encrypted, and the Secret, the key and the hash of the CA bundle. Absent before the first resolution |
 | `endpoint` | The Placement API URL: `https://{gateway.hostname}/` when a gateway is set, otherwise the cluster-local Service URL, with `https` once the API refuses HTTP |
 | `tls` | What the running pods serve, as [`ListenerTLSStatus`](../keystone/keystone-crd.md#listenertlsstatus): absent for HTTP alone, `clearText: Accept` for both protocols, `clearText: Refuse` for HTTPS alone |
 | `installedRelease` | The OpenStack release whose schema is currently installed, promoted to `spec.openStackRelease` after a successful db-sync |

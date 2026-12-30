@@ -1261,7 +1261,10 @@ leaking the other.
 The operators that act on the kinds a placed service takes with it have to run on
 that service's cluster: mariadb-operator, memcached-operator, external-secrets,
 cert-manager, and, for a dedicated Barbican secret store, openbao-operator. The
-service operators are not among them. The `Keystone`, `Horizon`, `Glance`,
+memcached-operator has to be v0.11.0 or later: it requests the server certificate of a
+Memcached from the issuer in `spec.security.tls.issuerRef`, and an older CRD drops that
+field. [`CacheTLSReady`](./c5c3/controlplane-crd.md#cachetlsready) then names the version.
+The service operators are not among them. The `Keystone`, `Horizon`, `Glance`,
 `Placement`, `Barbican`, `Neutron`, `Cinder`, and `Nova` CRs stay on the
 management cluster, and their operators project onto the target from there. The
 `OVNCentral` a placed network service references is placed the same way: the

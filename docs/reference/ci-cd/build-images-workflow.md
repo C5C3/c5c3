@@ -94,9 +94,10 @@ check every service and Tempest verify script sources, which the `base` filter n
 because it rebuilds those images (the `ovn` and `libvirt` filters name it as well), and
 `tests/lib/static_image.sh`, the
 static-image check the hvo and kna verify scripts source, which the `hvo` and `kna`
-filters name. They name `tests/lib/pymemcache.sh` as well, the pymemcache checks
-the keystone and nova verify scripts source, which the `svc_keystone` and `svc_nova`
-filters name, and `tests/lib/castellan.sh`, the castellan session bound check the nova,
+filters name. They name `tests/lib/pymemcache.sh` as well, the checks of the cache clients
+that the verify scripts of keystone, horizon, glance, placement, barbican, neutron, cinder
+and nova source, which the filter of each of these services names, and
+`tests/lib/castellan.sh`, the castellan session bound check the nova,
 nova-compute and cinder verify scripts source, which the `svc_nova` and `svc_cinder`
 filters name. They name `tests/lib/policy_enforcer.sh`, the policy enforcer check, and
 `tests/lib/oslo_messaging.sh`, the checks of the oslo.messaging version, its host name
@@ -846,7 +847,7 @@ writes from them, and the `nix build` of this job.
 | 6 | Resolve flake attribute | Shell | Writes `attribute=<service>-<release with _>-image` (`keystone-2026_1-image`), because a flake attribute cannot contain a dot |
 | 7 | Build service image | `.github/actions/build-nix-image` | Builds the attribute and scans its store paths with vulnix (artifact `vulnix-<service>-<release>-<platform-pair>`). Non-PR: pushes the stream by digest with skopeo, digest uploaded as artifact `digests-service-<service>-<release>-<platform-pair>`. PR: loads the stream, tags it with the composite tag, Grype scan of the loaded image (`scan-mode: image`; no SARIF upload), then `verify_${{ matrix.service }}.sh` against it |
 | 8 | Checkout service source | `.github/actions/checkout-service-source` | Resolves source ref, clones upstream, applies patches and constraint overrides into `src/<service>`. It runs after the build because it edits `releases/<release>/upper-constraints.txt` in place, and the build has to evaluate an unmodified tree |
-| 9 | Verify option catalog | `hack/gen-option-catalog.sh --check` | PR only, for `keystone`, `glance`, `neutron`, `cinder` and `nova`: diffs the option catalog generated from the locally loaded image against the committed catalog file, with `src/<service>` as `SOURCE_DIR` |
+| 9 | Verify option catalog | `hack/gen-option-catalog.sh --check` | PR only, for `keystone`, `glance`, `placement`, `barbican`, `neutron`, `cinder` and `nova`: diffs the option catalog generated from the locally loaded image against the committed catalog file, with `src/<service>` as `SOURCE_DIR` |
 
 :::
 
@@ -993,7 +994,7 @@ On PRs, the equivalent verification runs as an inline step within `build-service
 | 2 | Setup Docker registry | `.github/actions/setup-docker-registry` | GHCR login (cosign disabled); replaces inline login step |
 | 3 | Derive tags | `.github/actions/derive-service-tags` | Composite action. Reconstructs tags using the same logic as `build-service-images` and `merge-service-images`; no `image` input |
 | 4 | Pull and verify service image | Shell | `docker pull <image-ref>` then runs `verify_${{ matrix.service }}.sh` with the pulled image ref |
-| 5 | Verify option catalog | `hack/gen-option-catalog.sh --check` | For `keystone`, `glance`, `neutron`, `cinder` and `nova`: diffs the option catalog generated from the pulled image against the committed catalog file |
+| 5 | Verify option catalog | `hack/gen-option-catalog.sh --check` | For `keystone`, `glance`, `placement`, `barbican`, `neutron`, `cinder` and `nova`: diffs the option catalog generated from the pulled image against the committed catalog file |
 
 :::
 

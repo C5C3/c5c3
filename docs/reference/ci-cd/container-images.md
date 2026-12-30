@@ -101,6 +101,35 @@ horizon-operator renders the same bound as cache `OPTIONS`;
 names against the image's Django. Upstream status: not reported; #1562 tracks
 both patches.
 
+<a id="keystonemiddleware-oslo-cache"></a>
+**Library patch:** every service image but Horizon's, nova-compute included, carries
+`nix/lib/patches/keystonemiddleware-use-oslo-cache.patch`, which
+`nix/lib/python-env.nix` applies to the keystonemiddleware of each lock that contains
+it, 12.1.1 (2026.1) and 13.0.3 (2026.2)
+([Nix Image Build](./nix-image-build.md#python-environments-and-locks)).
+keystonemiddleware keeps validated tokens in Memcached and connects to it with a client
+that speaks no TLS in our images (#2073). The patch is a port of the upstream option
+`[keystone_authtoken] use_oslo_cache`, which version 14.0.0 ships. With `true` the
+middleware builds its token cache as an oslo.cache region from the `[cache]` section of
+the same file, so `tls_enabled`, `tls_cafile` and `socket_timeout` apply to it, and the
+client verifies the certificate and the host name of the server. An entry expires on the
+server after `[keystone_authtoken] token_cache_time`, 300 seconds by default. The service
+operators render the option while
+[the cache serves TLS](../keystone/keystone-crd.md#cache-tls-resolution). The port leaves
+out the middleware for external OAuth2 tokens, which no service here loads. An image
+without the patch ignores the option, and each of its processes keeps a token cache of its
+own.
+`test_token_cache_over_tls` in the verify scripts of glance, placement, barbican, neutron,
+cinder and nova runs
+`assert_token_cache_over_tls` from `tests/lib/pymemcache.sh`: against a small Memcached
+with TLS, three requests with one token cause one validation, an entry older than
+`token_cache_time` is a miss, and a client that trusts another CA or has
+`[cache] enabled = false` never gets a hit.
+`test_pymemcache_over_tls` checks a cache region the same way in `verify_keystone.sh` and
+`verify_nova.sh`, and `test_django_caches_over_tls` the caches of Django in
+`verify_horizon.sh`. Upstream status: merged for 14.0.0. The build of the
+first lock with that version fails at the patch, which is the sign to delete it.
+
 **Library patch:** the barbican, cinder, glance and nova images, nova-compute
 included, carry the castellan row of `nix/lib/python-env.nix`, which edits the
 castellan of each lock that contains it

@@ -182,6 +182,13 @@ Notes on single suites:
   `transport_url`. The order stays `Ready`, and the RabbitmqCluster keeps the
   UID of step 2. The bus has one node, so it needs no restart annotation.
   [messaging-tls](./controlplane-e2e-tests.md#messaging-tls) covers three nodes.
+- c5c3 has a ninth step, `assert-cache-tls`. The released operator creates the
+  Memcacheds `cp-keystone-cache` and `cp-horizon-cache` in clear text. The step
+  waits up to 300 s until each of them has a bridge with one ready pod and
+  `CacheTLSReady` reports `BridgeRollout` with the service each cache waits for. The
+  Memcacheds then have the UIDs of step 2 and still answer in clear text, and the
+  bridges answer over TLS alone. No service runs here that could move to a bridge.
+  [cache-tls](./controlplane-e2e-tests.md#cache-tls) covers the whole walk.
 - The ovn fixture leaves `spec.image` unset, as a deployment does. When the
   baseline's default OVN image differs from the new one, the upgrade rolls the
   image. The database replicas are never patched: a CEL rule makes them immutable.

@@ -281,6 +281,11 @@ CACHES = {
 }
 ```
 
+While the Memcached serves TLS, the last lines of the module build an
+`ssl.SSLContext` from the CA bundle at `/etc/c5c3/cache-ca/ca.crt` and add it to
+the `OPTIONS` of both aliases as `tls_context`. It verifies the certificate and the
+host name ([Cache TLS](./horizon-crd.md#cache-tls)).
+
 The `sessions` alias reaches the same servers as `default`, with the same
 1-second pymemcache timeouts and `ignore_exc`. Its `KEY_PREFIX` is
 `horizon-sessions-` plus the first 12 hex characters of the SHA-256 of
@@ -332,13 +337,15 @@ between an old and a new pod, until the rollout completes. A nil block and
 `backend: SignedCookies` render the same module.
 
 With cache sessions, Memcached holds the session keys and the Keystone
-tokens of every logged-in user in clear. A client that reaches its port
-11211 can list the keys, read the tokens and take over the sessions. With
+tokens of every logged-in user in clear in its memory. A client that reaches its
+port 11211 can list the keys, read the tokens and take over the sessions. TLS
+hides them on the network and asks a client for no certificate. With
 signed cookies, an image without horizon patch 0004 puts the same tokens
 into Memcached under `user_pk_<pk>_restrict` (see
-[Design decisions](#design-decisions)). The c5c3-operator sets no NetworkPolicy, SASL or TLS on the Memcached CRs it
-creates, the shared one and a dedicated one alike, so restricting access to
-them is left to the cluster's own NetworkPolicies.
+[Design decisions](#design-decisions)). The c5c3-operator gives every Memcached it
+creates a [server certificate](../c5c3/controlplane-crd.md#cache-tls-phases), the
+shared one and a dedicated one alike. It sets no NetworkPolicy and no SASL on them, so
+restricting access to them is left to the cluster's own NetworkPolicies.
 `services.horizon.dedicatedBackingServices.cache` gives the dashboard a
 Memcached of its own (see the
 [ControlPlane CRD](../c5c3/controlplane-crd.md#servicehorizonspec)), which
