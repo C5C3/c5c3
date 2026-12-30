@@ -66,7 +66,8 @@
 #                     at the listener is killed (migrate fail-writer), the
 #                     replication goes on from another one, and the first comes
 #                     back (migrate restore-writer).
-#   14. cache-move    The cache moves to the managed Memcached (15).
+#   14. cache-move    The cache moves to the managed Memcached (15), which
+#                     serves TLS from its creation.
 #   15. remove        The Kolla-Ansible Keystone goes, MariaDB and Memcached
 #                     stop (migrate remove); the load runs on for 60 s.
 #   16. load-verify   The load stops, load.py evaluate judges its log into
@@ -628,6 +629,21 @@ spec:
             [ "$(kubectl get keystone "$child" -n "$NS" -o jsonpath='{.spec.cache.clusterRef.name}')" = kolla-memcached ]
           }
           wait_for 300 "spec.cache.clusterRef.name of ${child} is kolla-memcached" on_memcached
+          # The ControlPlane creates this Memcached with TLS, so the instance
+          # starts in the last phase and Keystone moves to it in one step.
+          wait_cp_cond_at_generation CacheTLSReady True 120
+          phase="$(kubectl get controlplane "$CP" -n "$NS" -o jsonpath='{range .status.cacheTLS[*]}{.name}={.phase}{end}')"
+          if [ "$phase" != kolla-memcached=Enforced ]; then
+            echo "ERROR: status.cacheTLS is '${phase}', want kolla-memcached=Enforced"; exit 1
+          fi
+          bridge="$(kubectl get memcacheds.memcached.c5c3.io kolla-memcached-bridge -n "$NS" --ignore-not-found -o name)"
+          if [ -n "$bridge" ]; then
+            echo "ERROR: ${bridge} exists, but a new Memcached needs no bridge"; exit 1
+          fi
+          uses_tls() {
+            [ "$(kubectl get keystone "$child" -n "$NS" -o jsonpath='{.status.cacheTLS.enabled}')" = true ]
+          }
+          wait_for 120 "status.cacheTLS.enabled of ${child} is true" uses_tls
           mark cache-move "$start"
   - name: remove
     try:

@@ -780,7 +780,7 @@ ci-kolla-migrate restore-writer" "$(stub_calls_matching '^ci-kolla')"
     "$(stub_calls_matching '^kubectl patch')"
 }
 
-@test "cache-move ends once the Keystone child names the managed Memcached" {
+@test "cache-move ends once the Keystone child uses the managed Memcached with TLS" {
   suite_copy
   stub_on kubectl '*'
   stub_on kubectl 'get keystones.keystone.openstack.c5c3.io *' --out-raw 'controlplane-kolla-keystone'
@@ -796,7 +796,30 @@ ci-kolla-migrate restore-writer" "$(stub_calls_matching '^ci-kolla')"
     "ERROR: not within 300s: spec.cache.clusterRef.name of controlplane-kolla-keystone is kolla-memcached"
   stub_on kubectl 'get keystone controlplane-kolla-keystone *clusterRef.name*' --out-raw kolla-memcached
   run_step cache-move
-  soft assert_eq "the managed Memcached: exit 0" "0" "$status"
+  soft assert_eq "no CacheTLSReady: exit 1" "1" "$status"
+  soft assert_contains "no CacheTLSReady: the message" "$output" \
+    "controlplane-kolla has no CacheTLSReady=True at its current generation within 120s"
+  stub_controlplane "{\"conditions\": [$released 3}, {\"type\": \"Ready\", \"status\": \"True\", \"reason\": \"R\", \"observedGeneration\": 3},
+    {\"type\": \"CacheTLSReady\", \"status\": \"True\", \"reason\": \"R\", \"observedGeneration\": 3}]}"
+  stub_on kubectl 'get controlplane controlplane-kolla *cacheTLS*' --out-raw kolla-memcached=BridgeRollout
+  run_step cache-move
+  soft assert_eq "an instance that starts in clear text: exit 1" "1" "$status"
+  soft assert_contains "an instance that starts in clear text: the message" "$output" \
+    "ERROR: status.cacheTLS is 'kolla-memcached=BridgeRollout', want kolla-memcached=Enforced"
+  stub_on kubectl 'get controlplane controlplane-kolla *cacheTLS*' --out-raw kolla-memcached=Enforced
+  stub_on kubectl 'get memcacheds.memcached.c5c3.io kolla-memcached-bridge *' \
+    --out memcached.memcached.c5c3.io/kolla-memcached-bridge --times 1
+  run_step cache-move
+  soft assert_eq "a bridge: exit 1" "1" "$status"
+  soft assert_contains "a bridge: the message" "$output" \
+    "ERROR: memcached.memcached.c5c3.io/kolla-memcached-bridge exists, but a new Memcached needs no bridge"
+  run_step cache-move
+  soft assert_eq "Keystone without TLS: exit 1" "1" "$status"
+  soft assert_contains "Keystone without TLS: the message" "$output" \
+    "ERROR: not within 120s: status.cacheTLS.enabled of controlplane-kolla-keystone is true"
+  stub_on kubectl 'get keystone controlplane-kolla-keystone *cacheTLS.enabled*' --out-raw true
+  run_step cache-move
+  soft assert_eq "Keystone on the managed Memcached with TLS: exit 0" "0" "$status"
 }
 
 @test "remove requires an ok record of all four streams that is newer than the removal" {
