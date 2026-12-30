@@ -16,6 +16,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
@@ -405,6 +406,7 @@ func barbicanJobSetParams(barbican *barbicanv1alpha1.Barbican, configSecretName 
 		extraVolumes = append(extraVolumes, tlsVol)
 		extraMounts = append(extraMounts, tlsMount)
 	}
+	extraVolumes, extraMounts = cache.AppendCAVolume(extraVolumes, extraMounts, barbican.Status.CacheTLS)
 	return database.JobSetParams{
 		InstanceName:     barbican.Name,
 		Namespace:        barbican.Namespace,

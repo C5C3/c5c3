@@ -54,6 +54,7 @@ FIGURES = {
             seq("DBConnectionSecret", "reports through SecretsReady", "hands on dsnDigest"),
             seq("SecretStores", "sets SecretStoresReady", "hands on the store projection", "never ends the pass"),
             seq("NetworkPolicy", "sets NetworkPolicyReady", "reads the projection"),
+            seq("CacheTLS", "sets CacheTLSReady", "writes status.cacheTLS", "keeps it while the projection is invalid"),
             seq("Config", "reports through SecretsReady", "reads the projection", "hands on configSecretName"),
             seq("DBClean", "sets DBCleanReady", "reads configSecretName"),
             seq("Database", "sets DatabaseReady", "reads configSecretName"),
