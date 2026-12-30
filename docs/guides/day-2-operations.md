@@ -918,6 +918,156 @@ settings in place.
 
 ---
 
+## Image update: service tokens and access rules
+
+The service images of 2026.1 and 2026.2 ship a keystonemiddleware that closes two
+vulnerabilities in the access rules of application credentials,
+[OSSA-2026-050](https://security.openstack.org/ossa/OSSA-2026-050.html) and
+[OSSA-2026-052](https://security.openstack.org/ossa/OSSA-2026-052.html). It
+changes two things for a running deployment. On 2026.1 a service token is valid
+only when its account has the role `service`, as on 2026.2 already. On both
+releases the path of an access rule is no longer a regular expression.
+
+### When the update arrives
+
+The images keep their tags, so the update needs no operator upgrade and no edit
+of a resource. The operators resolve the pull policy `Always` for a tag, and a pod
+gets the new library when it restarts: at a node drain, a scale-up or the next
+rollout. Until all pods of a Deployment have restarted, they can give different
+answers. Where `pullPolicy` or the operator flag `--default-image-pull-policy`
+says `IfNotPresent`, a node that has the old image keeps using it. An image pinned
+by digest does not change.
+
+Read the version each Keystone API pod runs:
+
+```bash
+for pod in $(kubectl get pods -n openstack -l app.kubernetes.io/instance=controlplane-keystone,app.kubernetes.io/component=api -o name); do
+  kubectl exec -n openstack "$pod" -c keystone -- /var/lib/openstack/bin/python -c 'from importlib.metadata import version; print(version("keystonemiddleware"))'
+done
+```
+
+A pod with the update prints `12.1.1` or later on 2026.1 and `13.0.3` or later on
+2026.2. `kubectl exec deploy/controlplane-keystone` can pick a finished pod of a
+CronJob, which has the labels of the Deployment but no `keystone` container.
+
+No operator restarts a pod because a tag moved. To close both vulnerabilities now,
+check the [paths of the stored access rules](#paths-of-access-rules) and then restart
+the Keystone API:
+
+```bash
+kubectl rollout restart deployment/controlplane-keystone -n openstack
+kubectl rollout status deployment/controlplane-keystone -n openstack --timeout=10m
+```
+
+Another service evaluates access rules only when its `extraConfig` sets
+`[keystone_authtoken] service_type`. Before you restart a service other than Keystone,
+grant the role of the next section.
+
+### Accounts that need the role `service`
+
+Nova and Cinder add a token of their own account, the service token, to their
+calls to other services. Two kinds of accounts need the role `service` for that:
+
+- the service user of a standalone Nova or Cinder
+- the account of a [`KeystoneService`](../reference/c5c3/keystoneservice-crd.md#keystoneserviceaccountspec)
+  whose service sends a service token
+
+The built-in accounts of a ControlPlane have the role.
+
+Grant it before the new images arrive. The old images accept it too. For a
+`KeystoneService`, add `service` to `spec.account.roles`. For a standalone
+service, run this as the Keystone admin, here for a Nova with the default service
+user:
+
+```bash
+openstack role add --user nova --user-domain Default --project service --project-domain Default service
+```
+
+This command lists the roles of the account, and `service` has to be among them:
+
+```bash
+openstack role assignment list --user nova --user-domain Default --project service --project-domain Default --names
+```
+
+On the devstack the built-in account `nova` belongs to the project `service-nova`.
+Pass `--project service-nova` there, and `--insecure` as in the
+[Quick Start](../quick-start-controlplane.md).
+
+Without the role, Neutron, Cinder, Nova and Barbican answer 401 to a request that
+carries the service token. Creating, showing and deleting a server fails, and
+nova-compute logs `NeutronAdminCredentialConfigurationInvalid`.
+
+### Paths of access rules
+
+The path of an access rule has three wildcards:
+
+| Wildcard | Matches |
+| --- | --- |
+| `*` | One or more characters within one path segment |
+| `{tag}` | The same as `*`, for any name between the braces |
+| `**` | Anything, slashes included, or nothing |
+
+Every other character stands for itself. A rule with the path `/v3/.*` no longer
+matches `/v3/users`, and Keystone answers 401 to a request that only this rule
+allowed. The path `/v3/*` allows it again.
+
+Check the stored rules before the new images arrive. This query on the Keystone
+database lists every path with the user it belongs to:
+
+```sql
+SELECT user_id, service, method, path FROM access_rule ORDER BY path;
+```
+
+[Read the counter](./nova/connect-a-compute-cluster.md#read-the-counter) has the
+command that runs a query as root on the devstack's managed MariaDB. Name the
+database `keystone` there instead of `nova`.
+
+A path that uses regular expression syntax, such as `.*`, `[0-9]+`, `^`, `$` or a `.`
+for any character, stops matching with the update. The old images matched a `.*` after
+a slash within one path segment only, so replace it with `*`. `**` also matches slashes
+and gives the credential access to everything below the path. The old images accept `*`,
+`{tag}` and `**` too, so a credential with a corrected path works before and after the
+update.
+
+After the update, the Keystone log names the rules that a request has used and that no
+longer match:
+
+```bash
+kubectl logs -n openstack -l app.kubernetes.io/name=keystone --tail=-1 | grep 'Access rule path'
+```
+
+Each Keystone process logs a path once, when a request first uses the rule. The
+command therefore misses rules that no request has used since the container
+started. A path whose only regular expression characters are `^`, `$` or a single
+`.` gives no warning. For a service whose `extraConfig` sets
+`[keystone_authtoken] service_type`, search the log of its API pods in the same way.
+
+Keystone has no call that edits an application credential, so the owner of the
+credential creates a new one with the corrected path. The c5c3-operator does that
+for the credential of K-ORC when you correct
+[`accessRules`](../reference/c5c3/controlplane-crd.md#accessrule) in
+`spec.korc.adminCredential.applicationCredential`.
+
+### Stay on the old build
+
+To keep the old library for now, copy the running image to a registry of your own
+first. The nightly clean-up deletes a build from `ghcr.io/c5c3` once its release tag
+names a newer build and the old one is more than 24 hours old. A pod that pins the
+digest there then fails to start on every node that does not hold the image.
+
+```bash
+docker buildx imagetools create --tag <registry>/<service>:<release>-old ghcr.io/c5c3/<service>@<digest>
+```
+
+The copy keeps the digest. Set `repository`, `tag` and `digest` of the copy in
+`spec.services.<service>.image` of the ControlPlane, or in `spec.image` of a
+standalone resource.
+[Run a Custom OpenStack Service Image](./run-a-custom-service-image.md) shows how
+to read the digest a pod runs, how to give the pods pull credentials and what the edit
+triggers. Both vulnerabilities stay open in that build.
+
+---
+
 ## Rotate Fernet keys manually
 
 The keystone-operator ships a `CronJob` on the projected child that rotates the

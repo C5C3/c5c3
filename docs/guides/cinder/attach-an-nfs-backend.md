@@ -378,6 +378,12 @@ spec:
       key: password
 ```
 
+The account in `serviceUser` needs the role `service` on its project. Cinder adds
+a token of this account, the service token, to its calls to Nova, and Nova answers
+401 when the role is missing.
+[Image update: service tokens and access rules](../day-2-operations.md#image-update-service-tokens-and-access-rules)
+has the command that grants it.
+
 `messaging` is required. A volume create travels from the
 API through the scheduler to the volume service and back, all of it over the
 bus, so a Cinder without a broker accepts requests nothing acts on.

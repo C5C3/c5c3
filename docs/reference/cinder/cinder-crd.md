@@ -128,6 +128,13 @@ them and was killed mid-backup. With two arenas the same rounds hold at 206 to
 The identity fields are webhook-defaulted, so a minimal block need only supply
 the password Secret reference.
 
+The account needs the role `service` on its project. Cinder adds a token of this
+account, the service token, to its calls to other services, and Nova answers
+401 when the role is missing. A ControlPlane grants the role to the account it
+creates. Grant it yourself to the account of a standalone Cinder, as
+[Image update: service tokens and access rules](../../guides/day-2-operations.md#image-update-service-tokens-and-access-rules)
+describes.
+
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `username` | `string` | no | `cinder` | Keystone username (`username` in both identity sections) |
