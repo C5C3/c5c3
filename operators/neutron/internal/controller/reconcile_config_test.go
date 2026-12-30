@@ -580,6 +580,11 @@ func TestOperatorDefaults_RegistryDriftGuard(t *testing.T) {
 	}
 	neutron.Spec.MTU = &neutronv1alpha1.NeutronMTUSpec{PhysicalNetwork: ptr.To[int32](9000), NodeNetwork: ptr.To[int32](1500)}
 	neutron.Spec.BGP = &neutronv1alpha1.NeutronBGPSpec{}
+	// The TLS of the cache is on, so [cache] renders and [keystone_authtoken]
+	// use_oslo_cache takes the place of memcached_servers.
+	neutron.Status.CacheTLS = &commonv1.CacheTLSStatus{
+		Enabled: true, CABundleSecretName: "memcached-ca", CABundleSecretKey: "ca.crt",
+	}
 
 	defaults := operatorDefaults(neutron, resolvedForConfig(), cache.ResolveServers(&neutron.Spec.Cache, nil))
 
@@ -613,6 +618,8 @@ func TestOperatorDefaults_RegistryDriftGuard(t *testing.T) {
 		{"DEFAULT", "transport_url"}:       {},
 		{"keystone_authtoken", "password"}: {},
 		{"nova", "password"}:               {},
+		// Rendered only for a cache in clear text, in place of use_oslo_cache.
+		{"keystone_authtoken", "memcached_servers"}: {},
 	}
 	for _, o := range neutronv1alpha1.OwnedConfigKeys {
 		if _, ok := defaults[o.Section][o.Key]; ok {

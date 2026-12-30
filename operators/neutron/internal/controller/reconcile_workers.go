@@ -14,6 +14,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
@@ -197,7 +198,7 @@ func buildWorkerDeployment(neutron *neutronv1alpha1.Neutron, component string, c
 		Labels:         componentLabels(neutron, component),
 		SelectorLabels: workerSelectorLabels(neutron, component),
 		Annotations:    map[string]string{deployment.SQLConnectionCapAnnotation: neutronConnectionCapSizing(neutron)},
-		PodAnnotations: trust.PodAnnotations(neutronPodAnnotations(dsnDigest, authtokenDigest, transportDigest, ovnClientDigest, novaNotifierDigest)),
+		PodAnnotations: cache.CAHashAnnotations(trust.PodAnnotations(neutronPodAnnotations(dsnDigest, authtokenDigest, transportDigest, ovnClientDigest, novaNotifierDigest)), neutron.Status.CacheTLS),
 		Deployment:     &neutron.Spec.Workers.Deployment,
 		// The worker replica count is spec.workers.deployment.replicas alone: no
 		// HorizontalPodAutoscaler targets these Deployments, so nothing else owns

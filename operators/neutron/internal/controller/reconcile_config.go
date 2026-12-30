@@ -168,11 +168,11 @@ func (r *NeutronReconciler) reconcileConfig(ctx context.Context, children client
 	logging := commonv1.EffectiveLogging(neutron.Spec.Logging)
 
 	// extraConfig overrides everything (the true escape hatch), except for the TLS of
-	// the message bus. A CR stored before the webhook refused those keys still
-	// carries them.
-	if neutron.Spec.ExtraConfig != nil {
+	// the message bus and of the cache. A CR stored before the webhook refused those
+	// keys still carries them.
+	if extraConfig := cache.WithoutTLSKeys(neutron.Spec.ExtraConfig, neutron.Status.CacheTLS); extraConfig != nil {
 		busSection := merged["oslo_messaging_rabbit"]
-		merged = config.MergeDefaults(neutron.Spec.ExtraConfig, merged)
+		merged = config.MergeDefaults(extraConfig, merged)
 		messaging.OwnRabbitTLSKeys(merged, busSection)
 	}
 
@@ -242,11 +242,11 @@ func splitML2Sections(merged map[string]map[string]string) (neutronConf, ml2Conf
 	return neutronConf, ml2Conf
 }
 
-// operatorDefaults builds the operator-owned sections of both rendered files
-// from the CR (its spec and status.messagingTLS), the resolved OVN endpoints and
-// cacheServers, the list cache.ResolveServers returned. It is a pure function of the
-// three (no cluster access), so it can be called directly to assert the rendered
-// defaults stay in lockstep with neutronv1alpha1.OwnedConfigKeys.
+// operatorDefaults builds the operator-owned sections of both rendered files from the CR
+// (its spec, status.messagingTLS and status.cacheTLS), the resolved OVN endpoints and
+// cacheServers, the list cache.ResolveServers returned. It is a pure function of the three
+// (no cluster access), so it can be called directly to assert the rendered defaults stay in
+// lockstep with neutronv1alpha1.OwnedConfigKeys.
 //
 // Only the host name check of [oslo_messaging_rabbit] depends on
 // spec.openStackRelease. The option names neutron reads have not moved across the
@@ -311,6 +311,7 @@ func operatorDefaults(neutron *neutronv1alpha1.Neutron, ovn resolvedOVNEndpoints
 			ProjectDomainName:  serviceUser.ProjectDomainName,
 			RegionName:         neutron.Spec.Region,
 			MemcachedServers:   cacheServers,
+			UseOsloCache:       neutron.Status.CacheTLS.IsEnabled(),
 		}),
 		// Versioned notifications have no consumer in this control plane, so they
 		// are dropped at the source rather than accumulating in a queue.
@@ -392,6 +393,12 @@ func operatorDefaults(neutron *neutronv1alpha1.Neutron, ovn resolvedOVNEndpoints
 		}
 	}
 
+	// The token cache of keystonemiddleware is an oslo.cache region while the cache
+	// serves TLS, and reads its servers and its CA from this section. Nothing reads
+	// the section in clear text.
+	if tls := neutron.Status.CacheTLS; tls.IsEnabled() {
+		defaults["cache"] = cache.OsloSection(&neutron.Spec.Cache, cacheServers, tls)
+	}
 	// PerLoggerLevels render into oslo.log's default_log_levels CSV; empty omits
 	// the key so oslo.log keeps its compiled-in defaults.
 	if v := config.RenderSortedPairs(logging.PerLoggerLevels, "="); v != "" {

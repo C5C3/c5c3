@@ -166,6 +166,7 @@ FIGURES = {
             seq("OVNEndpoints", "sets OVNEndpointsReady", "hands on the resolved OVN endpoints"),
             seq("NetworkPolicy", "sets NetworkPolicyReady", "reads egressPort and the OVN endpoints"),
             seq("OVNClientSecret", "reports through OVNEndpointsReady", "reads the OVN endpoints", "hands on ovnClientDigest"),
+            seq("CacheTLS", "sets CacheTLSReady", "writes status.cacheTLS"),
             seq("Config", "reports through SecretsReady", "reads the OVN endpoints", "hands on configMapName", "sets status.bgpTopologyPresent"),
             seq("OVNDBSync", "sets OVNDBSyncReady", "reads configMapName"),
             seq("Database", "sets DatabaseReady", "reads configMapName"),

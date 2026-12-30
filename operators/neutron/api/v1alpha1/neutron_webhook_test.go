@@ -323,6 +323,15 @@ func TestNeutronValidateCreate_RejectionTable(t *testing.T) {
 			mutate:  func(o *Neutron) { o.Spec.Cache.Servers = []string{"memcached-0:11211"} },
 			wantSub: "exactly one of clusterRef or servers",
 		},
+		{
+			name: "cache servers with verify-full and no CA bundle rejected",
+			mutate: func(o *Neutron) {
+				o.Spec.Cache.ClusterRef = nil
+				o.Spec.Cache.Servers = []string{"memcached-0:11211"}
+				o.Spec.Cache.TLS = &commonv1.CacheTLSSpec{Mode: commonv1.CacheTLSModeVerifyFull}
+			},
+			wantSub: "spec.cache.tls.caBundleSecretRef: Required value",
+		},
 		// Both cache shapes land in [keystone_authtoken].memcached_servers via
 		// cache.ResolveServers, which the INI renderer writes verbatim. A newline
 		// appends a second auth_url to that section and oslo.config keeps the last
@@ -2276,6 +2285,9 @@ func TestNeutronValidate_RefusesOptionsThatSkipVerification(t *testing.T) {
 			return cr
 		},
 		testutil.RejectedOption{Section: "keystone_authtoken", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+		testutil.RejectedOption{Section: "keystone_authtoken", Key: "use_oslo_cache", Value: "false", Owner: "spec.cache.tls"},
+		testutil.RejectedOption{Section: "cache", Key: "tls_enabled", Value: "false", Owner: "spec.cache.tls"},
+		testutil.RejectedOption{Section: "cache", Key: "tls_cafile", Value: "/tmp/ca.crt", Owner: "spec.cache.tls"},
 		testutil.RejectedOption{Section: "nova", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
 		testutil.RejectedOption{Section: "placement", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
 	)
