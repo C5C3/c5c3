@@ -1255,10 +1255,8 @@ spec:
           if [ -z "${old_ac_id}" ] || [ -z "${old_ac_secret}" ]; then
             echo "ERROR: could not extract the pre-rotation application credential from clouds.yaml"; exit 1
           fi
-          if osc_appcred "${old_ac_id}" "${old_ac_secret}" token issue >/dev/null 2>&1; then
-            echo "ERROR: the pre-rotation application credential still authenticates"; exit 1
-          fi
-          echo "OK: the pre-rotation application credential is invalid."
+          assert_rejected "the pre-rotation application credential" \
+            osc_appcred "${old_ac_id}" "${old_ac_secret}" token issue
           # 8f: the new credential authenticates end-to-end.
           kubectl delete job external-openstack-verify -n "${CP_NS}" --ignore-not-found >/dev/null 2>&1 || true
           kubectl apply -f 06-openstack-verify-job.yaml
@@ -1315,8 +1313,9 @@ spec:
           osc_admin token issue >/dev/null
           osc_user brownfield-admin heimdall "${NEW_ADMIN_PW}" token issue >/dev/null
           echo "OK: the fixture Keystone still issues tokens after the ControlPlane is gone."
-          assert_empty "brownfield-admin has no application credentials left" \
-            "$(osc_user_capture brownfield-admin heimdall "${NEW_ADMIN_PW}" application credential list -f value || true)"
+          left_appcreds="$(osc_user_capture brownfield-admin heimdall "${NEW_ADMIN_PW}" application credential list -f value)" \
+            || { echo "ERROR: could not list the application credentials of brownfield-admin"; exit 1; }
+          assert_empty "brownfield-admin has no application credentials left" "${left_appcreds}"
 
           # ── Block 10: a Keystone adopts the fixture (spec.adoption) ─────────
           # keystone-adopted takes over the fixture's database, Fernet keys and
