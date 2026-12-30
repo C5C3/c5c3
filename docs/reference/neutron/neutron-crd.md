@@ -52,7 +52,7 @@ of the fields below the plane fills and which it leaves to this CR.
 | `jobs` | [`*commonv1.JobSpec`](../keystone/keystone-crd.md#jobspec) | no | `nil` | Sizes, prioritizes and places the pods of the db-sync Job, the db-expand, db-migrate and db-contract upgrade phases, and the ovn-db-sync CronJob. A field left unset falls back to `spec.deployment`. Unset resources default to a `70m` CPU request and `368Mi` memory as request and limit; ovn-db-sync gets the request floor instead (see [OVNDBSyncSpec](#ovndbsyncspec)) |
 | `image` | [`commonv1.ImageSpec`](../keystone/keystone-crd.md#imagespec) | yes | none | The Neutron container image, run by the API pods, both worker Deployments, the migration Jobs, and the ovn-db-sync CronJob. At least one of `tag` or `digest` is required; with both, the digest decides what runs. The field carries no immutability rule |
 | `database` | [`commonv1.DatabaseSpec`](../keystone/keystone-crd.md#databasespec) | yes | none | The MariaDB connection, rendered into the plain `[database]` section. One of `clusterRef` (managed) or `host` (brownfield), never both, plus `database`, `secretRef`, and the optional `port`, `credentialsMode` and `tls`. `credentialsMode: Dynamic` requires `clusterRef`. `replicas` and `storageSize` sit in the schema and are read by the ControlPlane's managed-mode projection alone, so this operator ignores them |
-| `cache` | [`commonv1.CacheSpec`](../keystone/keystone-crd.md#cachespec) | yes | `backend: dogpile.cache.pymemcache` | The Memcached instance backing the keystonemiddleware token cache, rendered as `[keystone_authtoken] memcached_servers`. One of `clusterRef` (managed) or `servers` (brownfield), never both. Managed mode renders the per-pod `status.serverList` of the referenced Memcached, and `<clusterRef.name>:11211` while it publishes none (see [CacheSpec](../keystone/keystone-crd.md#cachespec)); `replicas` is honoured by the ControlPlane projection alone |
+| `cache` | [`commonv1.CacheSpec`](../keystone/keystone-crd.md#cachespec) | yes | `backend: dogpile.cache.pymemcache` | The Memcached instance backing the keystonemiddleware token cache, rendered as `[keystone_authtoken] memcached_servers`. One of `clusterRef` (managed) or `servers` (brownfield), never both. Managed mode renders the per-pod `status.serverList` of the referenced Memcached, and `<clusterRef.name>:11211` while it publishes none (see [CacheSpec](../keystone/keystone-crd.md#cachespec)); `replicas` is honoured by the ControlPlane projection alone. The connection takes TLS from the Memcached that `clusterRef` names, and [`tls`](../keystone/keystone-crd.md#cachetlsspec) overrides it (see [Cache TLS](#cache-tls)). |
 | `keystoneEndpoint` | `string` (MinLength=1, Pattern `^https?://`) | yes | none | The Keystone auth URL rendered as `[keystone_authtoken] auth_url`. keystonemiddleware validates every token against it server-side, so it has to be reachable from the Neutron pods: use the cluster-local Service URL, and not an address that only resolves outside the cluster |
 | `keystonePublicEndpoint` | `string` (Pattern `^https?://`) | no | falls back to `keystoneEndpoint` | The browser-facing Keystone base URL rendered as `[keystone_authtoken] www_authenticate_uri`, the address a 401 points unauthenticated clients at. Resolved at render time by `EffectiveKeystonePublicEndpoint`, so a later edit of `keystoneEndpoint` keeps being tracked by the fallback |
 | `serviceUser` | [`ServiceUserSpec`](#serviceuserspec) | yes | see below | The Keystone service account Neutron authenticates as, and the Secret holding its password |
@@ -378,6 +378,8 @@ What a CR that says nothing beyond the required fields gets in `neutron.conf`:
 | `[keystone_authtoken]` | `auth_type` | `password` |
 | `[keystone_authtoken]` | `auth_url`, `www_authenticate_uri`, `username`, `project_name`, `user_domain_name`, `project_domain_name` | from `spec.keystoneEndpoint`, the effective public endpoint, and `spec.serviceUser` |
 | `[keystone_authtoken]` | `region_name`, `memcached_servers` | from `spec.region` and `spec.cache`; each omitted when its source is empty |
+| `[keystone_authtoken]` | `use_oslo_cache` | `true` in place of `memcached_servers` while `status.cacheTLS.enabled` is `true` |
+| `[cache]` | `enabled`, `backend`, `memcache_servers`, `socket_timeout`, `tls_enabled`, `tls_cafile` | the token cache, only while `status.cacheTLS.enabled` is `true` |
 | `[keystone_authtoken]` | `http_connect_timeout` | `10`, the bound of each token validation request; see below |
 | `[oslo_messaging_notifications]` | `driver` | `noop` |
 | `[oslo_messaging_rabbit]` | `rabbit_quorum_queue`, `rabbit_transient_quorum_queue`, `use_queue_manager` | `true` |
@@ -554,6 +556,7 @@ These hold even when the webhook is down.
 | `exactly one of clusterRef or host must be set` | Inherited from `commonv1.DatabaseSpec` |
 | `credentialsMode Dynamic requires clusterRef (managed mode)` | Inherited from `commonv1.DatabaseSpec` |
 | `exactly one of clusterRef or servers must be set` | Inherited from `commonv1.CacheSpec` |
+| `tls.caBundleSecretRef is required with servers unless tls.mode is disabled` | Inherited from `commonv1.CacheSpec`, for a `tls` block beside `servers` |
 | `clusterRef.name must not contain a newline or carriage return` | Inherited from `commonv1.CacheSpec`, alongside the `^[^\n\r]*$` items pattern on `servers` |
 | `exactly one of clusterRef or secretRef must be set` | Inherited from `commonv1.MessagingSpec` |
 | `preStopSleepSeconds must be strictly less than terminationGracePeriodSeconds` | Inherited from `commonv1.DeploymentSpec` on both deployment blocks; the rule substitutes the effective defaults 5 and 30 for an unset pointer |
@@ -826,7 +829,7 @@ would already have done the damage by the time `ExtraConfigHealthy` could
 surface it, which is the case for a credential the rendering copies into the
 ConfigMap every pod mounts, a path or connection string that points a
 process somewhere the operator did not provision, and a switch that selects a
-security control. Those twenty-three are refused at admission for the `Neutron`
+security control. Those twenty-six are refused at admission for the `Neutron`
 kind:
 
 | Key | Owned by | Why the override is refused |
@@ -840,6 +843,9 @@ kind:
 | `[keystone_authtoken] insecure` | `spec.trustBundleSecretRef` | `true` turns off the check of the Keystone certificate, so any server on the way can answer a token validation |
 | `[nova] insecure` | `spec.trustBundleSecretRef` | `true` turns off the check of the certificate of the Nova the notifier calls |
 | `[placement] insecure` | `spec.trustBundleSecretRef` | `true` turns off the check of the Placement certificate |
+| `[keystone_authtoken] use_oslo_cache` | `spec.cache.tls` | The token cache reaches a Memcached with TLS only through the `[cache]` section, so `false` leaves each process with a cache of its own |
+| `[cache] tls_enabled` | `spec.cache.tls` | It follows the TLS of the Memcached, so an override either drops the encryption or fails every call to the cache |
+| `[cache] tls_cafile` | `spec.cache.tls` | The operator mounts the CA bundle at this path; another path trusts a CA the cache block does not name |
 | `[oslo_messaging_rabbit] ssl` | `spec.messaging.tls` | It follows the TLS of the broker, so an override either drops the encryption or demands TLS the broker does not speak |
 | `[oslo_messaging_rabbit] ssl_ca_file` | `spec.messaging.tls` | The operator mounts the CA bundle at this path; another path names a file the pod does not carry |
 | `[oslo_messaging_rabbit] ssl_enforce_hostname_verification` | `spec.messaging.tls` | Without the check every certificate of the CA passes for the broker |
@@ -860,12 +866,13 @@ value is admitted with a warning instead of refused. `[nova] password` joined th
 list when the operator started owning the notifier account, and before that
 `spec.extraConfig` was the documented way to configure the notifier. The three
 `[oslo_messaging_rabbit]` keys joined it when the operator started deriving them
-from the message bus, and the three `insecure` keys when the service APIs got
-certificates. Refusing a stored key on every update, the finalizer
+from the message bus, the three `insecure` keys when the service APIs got
+certificates, and the three keys of `spec.cache.tls` when the Memcached did. Refusing a stored key on every update, the finalizer
 removal on delete included, would leave such a CR with no update to remove it
 through. A new or changed value is still refused. A stored
 `[oslo_messaging_rabbit]` value does not reach `neutron.conf`: the renderer writes
-the operator's value.
+the operator's value. The renderer drops a stored cache option while the connection
+to the cache uses TLS.
 
 Every other entry in the registry is honored and reported: the remaining
 `[DEFAULT]` keys, including the two `notify_nova_on_port_*` switches
@@ -878,6 +885,26 @@ and the nine `[nova]` keys it renders beside them, owned by `spec.nova`,
 remaining `[ovn]` keys `ovn_l3_scheduler` and `ovn_metadata_enabled`. The
 registry records key ownership regardless of whether a key is rendered on the
 current pass.
+
+## Cache TLS
+
+A `spec.cache` with a `clusterRef` needs no `tls` block. Neutron connects with
+TLS, verifies the certificate and the host name of the Memcached, and takes the
+CA from the Secret beside its certificate. While that Memcached serves no TLS,
+reconciliation stops at `CacheTLSReady=False`, and the running pods keep their
+configuration. `tls.mode: disabled` is the only way to use a Memcached in clear
+text. A block with `servers` is in clear text until its `tls` names a CA bundle.
+[Resolution](../keystone/keystone-crd.md#cache-tls-resolution) lists the rules
+and every reason of the condition.
+
+With TLS the token cache of keystonemiddleware uses the `[cache]` section of
+`neutron.conf`, because its own `memcached_servers` option cannot carry TLS.
+`backend` has to be `dogpile.cache.pymemcache` then, or the condition reports
+`CacheBackendWithoutTLS`.
+
+For a Neutron that a ControlPlane manages, set the block in the ControlPlane: it
+writes the `spec.cache` of every service itself ([TLS of a managed
+cache](../c5c3/controlplane-crd.md#cache-tls-phases)).
 
 ## Listener TLS
 
@@ -941,6 +968,7 @@ services in the same pass, so every Deployment of every service rolls once.
 | `conditions` | `[]metav1.Condition` | List-map keyed by `type`; see [Conditions](#conditions) |
 | `observedGeneration` | `int64` | The `.metadata.generation` the controller last reconciled |
 | `databaseTLS` | [`DatabaseTLSStatus`](../keystone/keystone-crd.md#databasetlsstatus) | How the pods connect to the database: the mode, the CA Secret and the client certificate Secret |
+| `cacheTLS` | [`*CacheTLSStatus`](../keystone/keystone-crd.md#cachetlsstatus) | How the pods connect to the cache: whether the connection is encrypted, and the Secret, the key and the hash of the CA bundle. Absent before the first resolution |
 | `messagingTLS` | `MessagingTLSStatus` | How the pods connect to the message bus: `enabled`, `verifyHostname`, and the Secret with the CA bundle as `caBundleSecretName` and `caBundleSecretKey`. See [Message bus TLS](../cinder/cinder-crd.md#message-bus-tls) |
 | `endpoint` | `string` | The Neutron API URL, `http://{name}.{namespace}.svc.cluster.local:9696`, with `https` once the API refuses HTTP. It is the cluster-local Service URL whether or not `spec.gateway` is set, and it is stamped once the API Deployment is available |
 | `tls` | [`*ListenerTLSStatus`](../keystone/keystone-crd.md#listenertlsstatus) | What the running pods serve: absent for HTTP alone, `clearText: Accept` for both protocols, `clearText: Refuse` for HTTPS alone |
@@ -957,9 +985,9 @@ each branch sits at and exits 0, which keeps the phase readable in the Job log.
 
 ### Conditions
 
-Seventeen sub-reconcilers report under thirteen condition types: four of them share
+Eighteen sub-reconcilers report under fourteen condition types: four of them share
 `SecretsReady` and two share `OVNEndpointsReady`. The aggregate `Ready` is
-`True` only when all thirteen are. For the order they run in and what each one does,
+`True` only when all fourteen are. For the order they run in and what each one does,
 see the [reconciler reference](./neutron-reconciler.md).
 
 | Type | Status | Reason | Meaning |
@@ -987,6 +1015,9 @@ see the [reconciler reference](./neutron-reconciler.md).
 | `DatabaseTLSReady` | False | `MissingCertificateRefs` | TLS is enabled on a `host` without a CA Secret, in a CR stored before admission demanded one |
 | `DatabaseTLSReady` | False | `DatabaseLookupFailed` | The API server answered a read of the MariaDB, the MaxScale or a Secret with an error |
 | `DatabaseTLSReady` | False | `CapabilityProbeFailed` | The operator has to delete a client certificate it issued earlier and cannot tell whether the target cluster serves the `Certificate` kind |
+| `CacheTLSReady` | True | `ServerVerified` | The pods verify the Memcached against the CA in `status.cacheTLS` |
+| `CacheTLSReady` | True | `NotRequired` | The connection is in clear text: `spec.cache.tls.mode` is `disabled`, or `servers` have no `tls` block |
+| `CacheTLSReady` | False | `WaitingForCache`, `CacheServesNoTLS`, `CacheRequiresClientCertificate`, `CacheCANotAvailable`, `CacheBackendWithoutTLS`, `CacheTLSError` | The cache is not ready for the block. [CacheTLSReady](../keystone/keystone-crd.md#cachetlsready) says what ends each. The running pods keep their configuration |
 | `OVNEndpointsReady` | True | `OVNEndpointsResolved` | Both database addresses are resolved and the message names them |
 | `OVNEndpointsReady` | False | `OVNCentralNotFound` | The `OVNCentral` named by `spec.ovn.centralRef` does not exist. A Neutron applied before its central is an ordinary ordering of two objects in one manifest, so this polls |
 | `OVNEndpointsReady` | False | `OVNCentralReadError` | Reading the central failed |

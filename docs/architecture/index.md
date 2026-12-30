@@ -132,7 +132,10 @@ stays outside it: the network service names an existing `OVNCentral`, which
 the c5c3-operator reads but never creates. Nova is projected through
 `services.nova`, and compute nodes join it through `NovaCompute` pools, on the
 same cluster or on a compute cluster
-([Connect a Compute Cluster](../guides/nova/connect-a-compute-cluster.md)). See
+([Connect a Compute Cluster](../guides/nova/connect-a-compute-cluster.md)).
+By default, the connections to the MariaDB, Memcached, and RabbitMQ it creates
+use TLS with certificates of the
+[certificate authority of the ControlPlane](../reference/c5c3/controlplane-crd.md#certificateauthorityspec). See
 [ControlPlane Reconciler Architecture](../reference/c5c3/controlplane-reconciler.md).
 
 ## Secret flow

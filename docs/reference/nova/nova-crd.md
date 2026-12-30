@@ -32,7 +32,7 @@ Suspended (`.spec.suspend`) and Age.
 | `image` | `ImageSpec` | yes | The container image every process runs: the five Deployments, the migration Jobs and the archive CronJob. At least one of `tag` or `digest` (shared CEL rule, re-checked by the webhook); with both, the digest decides what runs |
 | `apiDatabase` | `DatabaseSpec` | yes | The MariaDB connection of the `nova_api` schema: the cell map, the flavors, the instance-to-cell mappings and the API-level quotas. The operator names its managed instance `{name}-api`. Exactly one of `clusterRef` (managed) or `host` (brownfield); `credentialsMode` (`Static` \| `Dynamic`, where `Dynamic` requires `clusterRef`), `secretRef`, and optional `tls`. The rules are inherited from `commonv1.DatabaseSpec`. The schema name and the managed/brownfield mode are immutable (two CEL transition rules, mirrored by the webhook): the schema holds the cell map and every instance mapping |
 | `database` | `DatabaseSpec` | yes | The MariaDB connection of the cell schema: the instances, their migrations, their block-device mappings. The operator names its managed instance `{name}` and grants the same user on `{database}_cell0` as well, so the name is bounded at 58 characters. It must name a different schema than `apiDatabase`, `apiDatabase` must not name its cell0, and both use the same `credentialsMode` (three CEL rules on the spec). The schema name and the managed/brownfield mode are immutable (two CEL transition rules, mirrored by the webhook): the cell mappings store the schema name |
-| `cache` | `CacheSpec` | yes | Memcached. Exactly one of `clusterRef` (managed) or `servers` (brownfield). It backs both `[keystone_authtoken] memcached_servers` and the `[cache]` block Nova keeps its resolved cell mappings in |
+| `cache` | `CacheSpec` | yes | Memcached. Exactly one of `clusterRef` (managed) or `servers` (brownfield). It backs both `[keystone_authtoken] memcached_servers` and the `[cache]` block Nova keeps its resolved cell mappings in. The connection takes TLS from the Memcached that `clusterRef` names, and [`tls`](../keystone/keystone-crd.md#cachetlsspec) overrides it (see [Cache TLS](#cache-tls)). |
 | `messaging` | `MessagingSpec` | yes | The RabbitMQ connection, with no optional form: the API hands every instance request to the conductor over the bus, the conductor asks the scheduler for a host over the bus, and every `nova-compute` joins the same way. Exactly one of `clusterRef` (managed) or `secretRef` (brownfield), plus optional `tls`. The connection to a managed bus takes its TLS from the RabbitmqCluster; [Message bus TLS](../cinder/cinder-crd.md#message-bus-tls) has the rules, which the service operators share. A brownfield URL must name an explicit port and must not use an IPv6 literal host: nova expands the cell mapping's `{hostname}:{port}` template from it |
 | `api` | [`NovaAPISpec`](#novaapispec) | no | The API Deployment's pod-level block and its uWSGI parameters |
 | `metadata` | [`NovaMetadataSpec`](#novametadataspec) | yes | The metadata Deployment, its uWSGI parameters, the shared secret it verifies proxied requests with, and its own gateway block. Required because the shared secret has no default |
@@ -219,6 +219,8 @@ because honoring them does the damage before any condition could report it.
 | `[DEFAULT]` | `ssl_only`, `cert`, `key` | [`spec.tls`](#listener-tls) decides the protocols of the console proxy, and the operator mounts its certificate and key |
 | `[keystone_authtoken]`, `[service_user]`, `[keystone]`, `[placement]`, `[neutron]`, `[cinder]`, `[glance]` | `insecure` | `true` turns off the check of the certificate of the service the section calls. `spec.trustBundleSecretRef` names the CA instead |
 | `[glance]` | `api_insecure` | The deprecated name of `[glance] insecure` |
+| `[keystone_authtoken]` | `use_oslo_cache` | [`spec.cache.tls`](#cache-tls) decides on the TLS of the token cache, and `false` leaves each process with a cache of its own |
+| `[cache]` | `tls_enabled`, `tls_cafile` | Same reasoning, for the cell mappings too: an override drops the encryption, or trusts a CA the cache block does not name |
 | `[barbican]` | `verify_ssl` | `false` turns off the check of the Barbican certificate |
 | `[vnc]` | `novncproxy_host`, `novncproxy_port` | The proxy's Service routes to this address and port. Another one leaves the Service with a port nothing listens on while the pod stays Ready |
 
@@ -445,7 +447,7 @@ Every process reads the same `nova.conf`. These are its sections:
 | `[DEFAULT]` | `use_stderr = true`, `debug` from `spec.logging.debug`, and `state_path = /var/lib/nova`. `default_log_levels` joins them while `spec.logging.perLoggerLevels` is non-empty, and `log_config_append` while the format is `json` |
 | `[api]` | `local_metadata_per_cell = false`: one global metadata front end instead of one per cell, so it resolves an instance through the API database |
 | `[api_database]`, `[database]` | `connection = mysql+pymysql://placeholder` and `max_retries = -1` in both. The real URLs arrive as environment overrides, and the placeholder is there so oslo.config parses the file before they apply. `max_retries` lifts oslo.db's default limit of ten connection attempts, after which a process exits: a process that starts while a database is away waits for it. The log counts downwards from `SQL connection failed. -1 attempts left.`. The startup probe restarts an API or metadata pod that waited 300 seconds; the scheduler and the conductor wait without a limit. The console proxy keeps the limit of ten through its overlay below. A refused login (error 1045) still ends the process |
-| `[keystone_authtoken]` | The token middleware: `auth_type`, `auth_url`, `www_authenticate_uri`, the four identity fields, `memcached_servers`, `http_connect_timeout = 10`, and `region_name` while `spec.region` is set. No password. The bound fails a validation against a Keystone that stops answering within 43.5 seconds: four attempts of 10 seconds, 0.5, 1 and 2 seconds apart |
+| `[keystone_authtoken]` | The token middleware: `auth_type`, `auth_url`, `www_authenticate_uri`, the four identity fields, `memcached_servers` (or `use_oslo_cache = true` while `status.cacheTLS.enabled` is `true`), `http_connect_timeout = 10`, and `region_name` while `spec.region` is set. No password. The bound fails a validation against a Keystone that stops answering within 43.5 seconds: four attempts of 10 seconds, 0.5, 1 and 2 seconds apart |
 | `[service_user]` | The same identity plus `send_service_user_token = true`, which is what lets a call outlive the user token that started the request, and `timeout = 60` |
 | `[placement]` | The client credentials plus `valid_interfaces = internal`, `endpoint_override` when the block pins one, and `timeout = 60`. keystoneauth applies the timeout to every Placement request as both the connect and the read timeout, and openstacksdk retries a timed-out request once, so a build whose Placement call gets no answer fails with ERROR after about two minutes. Without it the scheduler waits out the kernel's retransmissions, about 15 minutes on an established connection, and logs nothing |
 | `[neutron]` | The client credentials plus `valid_interfaces = internal`, `timeout = 60`, and `endpoint_override` when the block pins one. Nova retries a timed-out Neutron call three times (`http_retries`), so a Neutron that never answers costs a call at most 4 x 60 + 3.5 = 243.5 seconds |
@@ -457,7 +459,7 @@ Every process reads the same `nova.conf`. These are its sections:
 | `[oslo_messaging_notifications]` | `driver = noop` |
 | `[oslo_concurrency]` | `lock_path = /var/lib/nova/tmp` |
 | `[upgrade_levels]` | `compute = auto`, which caps the compute RPC version at the oldest `nova-compute` still registered, so a control plane upgraded ahead of its computes keeps talking to them |
-| `[cache]` | `enabled = true`, the backend from `spec.cache.backend`, `memcache_servers` derived from the cache block, and `socket_timeout = 0.25`: every uWSGI thread has a cache client of its own and waits out this timeout while Memcached does not answer |
+| `[cache]` | `enabled = true`, the backend from `spec.cache.backend`, `memcache_servers` derived from the cache block, and `socket_timeout = 0.25`: every uWSGI thread has a cache client of its own and waits out this timeout while Memcached does not answer. While `status.cacheTLS.enabled` is `true`, also `tls_enabled = true` and `tls_cafile = /etc/c5c3/cache-ca/ca.crt` |
 | `[scheduler]` | `discover_hosts_in_cells_interval = 300`, the periodic that maps a newly registered compute node into the cell. The worker count is not here; it is the scheduler's own overlay |
 | `[filter_scheduler]` | `build_failure_weight_multiplier = 0` and `shuffle_best_same_weighed_hosts = true`. The first switches off the weigher that ranks a host by its `failed_builds` counter; the second spreads the first builds over hosts of equal weight. Only the scheduler reads the section, which stays in the shared document so `extraConfig` can override it |
 | `[vnc]` | `enabled` from `spec.consoleProxy.enabled`, and `novncproxy_base_url` while the proxy runs: the gateway hostname when one is set, the cluster-local Service URL otherwise, with `https` as soon as `status.tls` is set |
@@ -598,6 +600,7 @@ shared directory and, where it owns one, an overlay directory of its own.
 | `/tmp` | Writable scratch beside the read-only root filesystem | Every process and every Job |
 | `/etc/nova-db-tls/api/`, `/etc/nova-db-tls/cell/` | `ca.crt` of one schema each, and `tls.crt` and `tls.key` when its status names a client certificate | Every pod that reads the schema, unless the mode in `status.apiDatabaseTLS` or `status.databaseTLS` is `disabled` |
 | `/etc/rabbitmq-ca` | `ca.crt`, the file `ssl_ca_file` names | Only while `status.messagingTLS.enabled` is `true`, every pod that mounts `/etc/nova/nova.conf.d`: the five processes, the migration Jobs, the `discover-hosts` Job and the archive CronJob |
+| `/etc/c5c3/cache-ca` | `ca.crt`, the file `[cache] tls_cafile` names | Only while `status.cacheTLS.enabled` is `true`, every pod that mounts `/etc/nova/nova.conf.d` |
 
 The two db-tls directories sit outside `/etc/nova` rather than under it: the
 config mount occupies `/etc/nova/nova.conf.d` read-only, and a mount nested
@@ -707,6 +710,28 @@ Each digest annotation is set only while its value is non-empty, so a pass that
 stopped at a credential gate leaves the annotation alone instead of clearing it
 and rolling every pod.
 
+## Cache TLS
+
+A `spec.cache` with a `clusterRef` needs no `tls` block. Nova connects with TLS,
+verifies the certificate and the host name of the Memcached, and takes the CA
+from the Secret beside its certificate. While that Memcached serves no TLS,
+reconciliation stops at `CacheTLSReady=False`, and the running pods keep their
+configuration. `tls.mode: disabled` is the only way to use a Memcached in clear
+text. A block with `servers` is in clear text until its `tls` names a CA bundle.
+[Resolution](../keystone/keystone-crd.md#cache-tls-resolution) lists the rules
+and every reason of the condition.
+
+With TLS the token cache of keystonemiddleware uses the `[cache]` section of
+`nova.conf`, beside the cell mappings Nova keeps there, because its own
+`memcached_servers` option cannot carry TLS. `backend` has to be
+`dogpile.cache.pymemcache` then, or the condition reports
+`CacheBackendWithoutTLS`. A compute node has no Memcached: the [compute
+contract](#compute-contract) carries neither option nor CA.
+
+For a Nova that a ControlPlane manages, set the block in the ControlPlane: it
+writes the `spec.cache` of every service itself ([TLS of a managed
+cache](../c5c3/controlplane-crd.md#cache-tls-phases)).
+
 ## Listener TLS
 
 `spec.tls` moves the compute API on port 8774, the metadata API on port 8775 and the
@@ -787,6 +812,7 @@ services in the same pass, so every Deployment of every service rolls once.
 | `observedGeneration` | The `.metadata.generation` last reconciled |
 | `apiDatabaseTLS` | How the pods connect to the `nova_api` schema, as [`DatabaseTLSStatus`](../keystone/keystone-crd.md#databasetlsstatus): the mode, the CA Secret and the client certificate Secret |
 | `databaseTLS` | The same for the cell schema |
+| `cacheTLS` | How the pods connect to the cache, as [`CacheTLSStatus`](../keystone/keystone-crd.md#cachetlsstatus): whether the connection is encrypted, and the Secret, the key and the hash of the CA bundle. Absent before the first resolution |
 | `messagingTLS` | How the pods and the compute contract connect to the message bus: `enabled`, `verifyHostname`, and the Secret with the CA bundle as `caBundleSecretName` and `caBundleSecretKey`. See [Message bus TLS](../cinder/cinder-crd.md#message-bus-tls) |
 | `endpoint` | The Nova API URL: `https://{gateway.hostname}/` when a gateway is set, otherwise the cluster-local Service URL, with `https` once the API refuses HTTP |
 | `tls` | What the running pods serve, as [`ListenerTLSStatus`](../keystone/keystone-crd.md#listenertlsstatus): absent for HTTP alone, `clearText: Accept` for both protocols, `clearText: Refuse` for HTTPS alone |
@@ -1135,7 +1161,7 @@ spec:
 The rejection corpus lives in `tests/e2e/nova/invalid-cr`, generated by its
 `_generate.py`: the release pattern and the release floor, the image and
 database and cache and messaging union rules, the messaging TLS rules, the
-archive and scheduler bounds,
+cache TLS rules, the archive and scheduler bounds,
 the two cross-database rules, the cell0 name rules, both `extraConfig` guards,
 the two `metadata.name` rules, the two empty-`name` reference rules
 (`spec.metadata.sharedSecretRef`, `spec.targetClusterRef`), the region

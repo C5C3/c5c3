@@ -152,7 +152,7 @@ status:
 | `jobs` | [`*JobSpec`](#jobspec) | No | `nil` | Sizes, prioritizes and places the pods of every Keystone Job and CronJob: db-sync, schema-check, the db-expand, db-migrate and db-contract upgrade phases, bootstrap, policy-validation, the fernet-rotate and credential-rotate CronJobs, trust-flush, and the admin-password rotation. A field left unset falls back to `spec.deployment`; see [the Job pod rule](#jobspec). |
 | `image` | [`ImageSpec`](#imagespec) | Yes | — | Keystone container image reference. |
 | `database` | [`DatabaseSpec`](#databasespec) | Yes | — | MariaDB connection configuration. The operator takes the TLS of the connection from the MariaDB that `clusterRef` names; the optional [`tls`](#databasetlsspec) sub-block overrides it, and turns TLS on for a `host`. |
-| `cache` | [`CacheSpec`](#cachespec) | Yes | — | Memcached cache configuration. |
+| `cache` | [`CacheSpec`](#cachespec) | Yes | — | Memcached cache configuration. With a `clusterRef` the connection takes TLS from the Memcached, as [Resolution](#cache-tls-resolution) describes. |
 | `fernet` | [`FernetSpec`](#fernetspec) | No | See below | Fernet key rotation configuration. |
 | `credentialKeys` | [`CredentialKeysSpec`](#credentialkeysspec) | No | See below | Credential-key rotation configuration. Drives the per-CR CronJob that rotates and `credential_migrate`s the credential keys used for encrypting application credentials. |
 | `passwordRotation` | [`*PasswordRotationSpec`](#passwordrotationspec) | No | `nil` (feature off) | Optionally enables scheduled rotation of the admin password. Day-2 rotation lives at the spec root beside the fernet/credential key rotation config. Nil leaves the feature off and the PasswordRotation sub-reconciler is a clean no-op. |
@@ -174,7 +174,7 @@ status:
 | `uwsgi` | [`*UWSGISpec`](#uwsgispec) | No | `nil` | uWSGI application server parameters. When set, the operator uses these values for the Deployment container command. When `nil`, hardcoded defaults (processes=2, threads=4, httpKeepAlive=true) are used in the reconciler. |
 | `logging` | [`*LoggingSpec`](#loggingspec) | No | See below | oslo.log configuration for the Keystone API container. When `nil`, the defaulting webhook materializes a baseline (`format=text`, `level=INFO`, `debug=false`, no per-logger overrides) so downstream reconciler code never sees a nil pointer. When set, zero-valued sub-fields are partially filled with the same baseline. |
 | `errorTracking` | [`*ErrorTrackingSpec`](#errortrackingspec) | No | `nil` | Sends the errors of every container that runs `spec.image` to a Sentry-compatible backend. When `nil`, nothing is sent, and the defaulting webhook does not create the block. |
-| `extraConfig` | `map[string]map[string]string` | No | `nil` | Free-form INI sections for additional configuration. The render-time merge follows `plugins < operator defaults < extraConfig` (each stage merged key-wise), so `extraConfig` wins over both. Overrides of operator-owned keys are honored but reported via the `ExtraConfigHealthy` condition and an `ExtraConfigOwnedKeyOverride` Warning event. Option names are validated at admission against a per-release option catalog embedded in the operator (release derived from `spec.image.tag`; an image without a tag or a release with no embedded catalog skips the check with an admission warning). Sections declared by `spec.plugins` and operator-owned keys are exempt; an unknown section or option is rejected with the section and key named, and a deprecated-but-accepted option is admitted with a warning naming its replacement. Values are never checked, and the rule is webhook-only with no CEL backstop. |
+| `extraConfig` | `map[string]map[string]string` | No | `nil` | Free-form INI sections for additional configuration. The render-time merge follows `plugins < operator defaults < extraConfig` (each stage merged key-wise), so `extraConfig` wins over both. Overrides of operator-owned keys are honored but reported via the `ExtraConfigHealthy` condition and an `ExtraConfigOwnedKeyOverride` Warning event. Option names are validated at admission against a per-release option catalog embedded in the operator (release derived from `spec.image.tag`; an image without a tag or a release with no embedded catalog skips the check with an admission warning). `[cache] tls_enabled` and `[cache] tls_cafile` are rejected as well, because [`spec.cache.tls`](#cachetlsspec) sets them. Sections declared by `spec.plugins` and operator-owned keys are exempt from the catalog; an unknown section or option is rejected with the section and key named, and a deprecated-but-accepted option is admitted with a warning naming its replacement. Values are never checked, and the rule is webhook-only with no CEL backstop. |
 | `suspend` | `bool` | No | `false` | Pauses the operator's reconciliation of this Keystone. While it is `true` the operator creates, updates and deletes nothing for the CR: no provisioning, no rollout of spec changes, no release upgrade or schema migration, and no correction of drift in the objects it owns. Workloads that already run keep running, the CronJobs included. The CR reports `Suspended=True` and keeps its last `Ready` condition and `status.observedGeneration`. Deleting a suspended CR runs its finalizer cleanup as usual. Setting it to `false` or removing it resumes reconciliation. The `suspend` fields of `fernet`, `credentialKeys`, `trustFlush` and `passwordRotation` pause one scheduled job only, while the rest of the CR keeps reconciling. See step 3 of [Reconciliation Flow](./keystone-reconciler.md#reconciliation-flow). |
 
 ### DeploymentSpec
@@ -289,6 +289,8 @@ validating webhook is unavailable.
 | `spec.bootstrap.adminUser` | `self == oldSelf` (UPDATE only) | "bootstrap.adminUser is immutable" |
 | `spec.bootstrap.region` | `self == oldSelf` (UPDATE only) | "bootstrap.region is immutable" |
 | `spec.cache` | `has(self.clusterRef) != (has(self.servers) && size(self.servers) > 0)` | "exactly one of clusterRef or servers must be set" |
+| `spec.cache` | `!has(self.servers) \|\| size(self.servers) == 0 \|\| !has(self.tls) \|\| has(self.tls.caBundleSecretRef) \|\| (has(self.tls.mode) && self.tls.mode == 'disabled')` | "tls.caBundleSecretRef is required with servers unless tls.mode is disabled" |
+| `spec.cache.tls.mode` | Enum: `disabled`, `verify-full` | — |
 | `spec.policyOverrides` | `(has(self.rules) && size(self.rules) > 0) \|\| self.configMapRef != null` | "at least one of rules or configMapRef must be set" |
 | `spec.policyOverrides.rules` | `!has(self.rules) \|\| self.rules.all(k, size(k) > 0)` | "policy rule name must not be empty" |
 | `spec.policyOverrides.rules` | `!has(self.rules) \|\| self.rules.all(k, size(self.rules[k]) > 0)` | "policy rule value must not be empty" |
@@ -1284,8 +1286,8 @@ ever sees the object.
 ### Volume Mounts
 
 The trust-flush container mounts the same configuration and key volumes as the
-Deployment and, when they apply, the database TLS files and the domain
-configuration, all read-only:
+Deployment and, when they apply, the database TLS files, the CA of the cache and
+the domain configuration, all read-only:
 
 | Volume Name | Mount Path | Source | ReadOnly |
 | --- | --- | --- | --- |
@@ -1293,6 +1295,7 @@ configuration, all read-only:
 | `fernet-keys` | `/etc/keystone/fernet-keys` | Secret `{name}-fernet-keys` | Yes |
 | `credential-keys` | `/etc/keystone/credential-keys` | Secret `{name}-credential-keys` | Yes |
 | `db-tls` | `/etc/keystone/db-tls/` | `ca.crt` from the Secret in `status.databaseTLS.caBundleSecretName`, and `tls.crt`, `tls.key` from the one in `clientCertSecretName` when it is set (`defaultMode: 0400`), when database TLS is enabled | Yes |
+| `cache-ca` | `/etc/c5c3/cache-ca/` | `ca.crt` from the CA Secret in `status.cacheTLS` (`defaultMode: 0444`), when cache TLS is enabled | Yes |
 | `domains` | `/etc/keystone/domains` | Content-hashed domain configuration Secret (`defaultMode: 0400`), when identity backends are projected | Yes |
 
 ### Example
@@ -1851,6 +1854,7 @@ the database. An adopted Keystone that bypassed the webhook with
 | `tls` | [`*ListenerTLSStatus`](#listenertlsstatus) | What the running pods serve: absent for HTTP alone, `clearText: Accept` for both protocols, `clearText: Refuse` for HTTPS alone. |
 | `bootstrapEndpoints` | `*BootstrapEndpointsStatus` | The URLs of the identity endpoints the operator last wrote into the catalog: `internal`, which the `admin` endpoint shares, and `public`. Absent before the bootstrap Job is complete and for an adopted Keystone. |
 | `databaseTLS` | [`DatabaseTLSStatus`](#databasetlsstatus) | How Keystone connects to its database, as `reconcileDatabaseTLS` resolved it from the MariaDB and `spec.database.tls`. |
+| `cacheTLS` | [`*CacheTLSStatus`](#cachetlsstatus) | How Keystone connects to its cache, as `reconcileCacheTLS` resolved it from the Memcached and `spec.cache.tls`. Absent before the first resolution. |
 | `installedRelease` | `string` | OpenStack release version currently deployed. Set by the controller after a successful `db_sync`; reflects the value extracted from `spec.image.tag`. An image without a tag leaves it untouched, because a digest alone names no release. |
 | `adoptedDatabaseRoute` | `string` | The database route on which the schema check of an adopted Keystone last passed: `host/<host>:<port>/<database>` in the brownfield mode, `cluster/<clusterRef.name>/<database>` in the managed mode. The controller runs the check again when the route of `spec.database` differs from it. Empty for a Keystone without `spec.adoption`. |
 | `installedImage` | `string` | The `spec.image` reference whose `db_sync` last completed: `repository:tag`, or `repository@digest` when a digest is pinned. Set after every completed `db_sync` and schema check and in the pass whose contract Job completes an upgrade; an aborted upgrade leaves it. A release bump of `spec.image.tag` that leaves `spec.image` equal to it is refused with `ImageReleaseMismatch` (see [Pinning the Image by Digest](./keystone-upgrade-flow.md#pinning-the-image-by-digest)). |
@@ -2277,6 +2281,7 @@ because a listener that waits for its Gateway still serves its clients.
 | `backend` | `string` | Yes | Cache backend (e.g., `dogpile.cache.pymemcache`). |
 | `servers` | `[]string` | No | Cache server endpoints (brownfield mode). |
 | `replicas` | `int32` | No | Number of Memcached pods (managed mode, minimum 1). The ControlPlane sizes the Memcached it owns with it. The service operators ignore it and read the server list from the Memcached status. |
+| `tls` | [`*CacheTLSSpec`](#cachetlsspec) | No | TLS of the connection. Without it, a `clusterRef` takes TLS from the Memcached and `servers` are connected in clear text. |
 
 In managed mode a service renders the `status.serverList` of the Memcached
 that `clusterRef` names, read on the cluster the service's children are
@@ -2284,11 +2289,16 @@ written to. memcached-operator 0.5.0 and later publish one
 `<pod>.<name>.<namespace>.svc:11211` entry per pod. The operator checks each
 entry, sorts and deduplicates the list, and renders it comma-joined, so
 pymemcache and keystonemiddleware hash each key to one pod and every service
-lists the pods in one order. While the Memcached is missing, its kind is not
-served, or its list is empty, the service renders `<clusterRef.name>:11211`
-instead and does not wait for the cache. The operators watch the Memcached:
-the first list it publishes, and every later change of its replica count,
-rolls each service that references it once.
+lists the pods in one order. While that list is empty, the service renders
+`<clusterRef.name>:11211` instead. The operators watch the Memcached: the first
+list it publishes, and every later change of its replica count, rolls each
+service that references it once.
+
+A service waits for a missing Memcached, because it cannot tell whether the
+Memcached will serve TLS: `CacheTLSReady` is `False` with reason
+`WaitingForCache`, and a service that already runs keeps its configuration. With
+`tls.mode: disabled` it does not wait, and it renders `<clusterRef.name>:11211`
+while the Memcached or its kind is missing.
 
 In brownfield mode `servers` needs one entry per Memcached server. A name that
 resolves to several servers is one server to the clients, which open
@@ -2338,6 +2348,95 @@ it is answered with a warning.
 > `servers` at a dedicated memcached, or disable keystone-side caching via
 > `spec.extraConfig`: `cache: {enabled: "false"}`. Sharing one memcached is
 > only safe for multiple replicas/servers of the *same* Keystone deployment.
+
+### CacheTLSSpec
+
+Overrides the TLS of a cache connection. It is the optional `tls` pointer of
+[`CacheSpec`](#cachespec), which Keystone, Horizon, Glance, Placement, Barbican,
+Neutron, Cinder and Nova carry in `spec.cache`. The ControlPlane carries it in
+`spec.infrastructure.cache` and in the `cache` of every `dedicatedBackingServices`
+block, where it means more: see
+[Cache TLS phases](../c5c3/controlplane-crd.md#cache-tls-phases).
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `mode` | `string` | No | `verify-full`; the webhook does not write it | `verify-full` encrypts the connection and verifies the certificate chain and the host name of the server. `disabled` keeps it in clear text and ignores the CA reference. |
+| `caBundleSecretRef` | [`*SecretRefSpec`](#secretrefspec) | With `servers`, unless `mode` is `disabled` | The `ca.crt` beside the server certificate of the Memcached | Secret in the namespace of the CR with the CA that signed the server certificates. An empty `key` means `ca.crt`. It may hold several CAs. |
+
+The services present no client certificate. A Memcached that demands one stops
+them with reason `CacheRequiresClientCertificate`.
+
+#### Resolution {#cache-tls-resolution}
+
+`reconcileCacheTLS` decides how the pods connect and writes the answer into
+`status.cacheTLS`. The service operators share the decision in
+`cache.ReconcileTLS` (`internal/common/cache/tls.go`).
+
+| Cache block | Connection | CA bundle |
+| --- | --- | --- |
+| `clusterRef`, no `tls` | TLS | `ca.crt` in the Secret with the server certificate of the Memcached: `<memcached>-tls` with an `issuerRef`, otherwise the Secret in `certificateSecretRef` of its `spec.security.tls` |
+| `clusterRef` with `tls` | TLS | `tls.caBundleSecretRef`, or the bundle of the row above |
+| `servers`, no `tls` | Clear text | None |
+| `servers` with `tls` | TLS | `tls.caBundleSecretRef` |
+| Any block with `tls.mode: disabled` | Clear text | None |
+| A backend that opens no connection | None | None |
+
+A Memcached speaks TLS or clear text on its port and never both. A service never
+falls back to clear text on its own. When a Memcached that `clusterRef` names
+serves no TLS, reconciliation stops before the operator renders the configuration
+until the Memcached serves TLS or the block says `mode: disabled`. The pods that
+run keep their configuration meanwhile.
+
+`dogpile.cache.pymemcache` is the one oslo.cache backend that speaks TLS in the
+service images, and `django.core.cache.backends.memcached.PyMemcacheCache` the
+one of Horizon. The last row of the table applies to the backends
+`dogpile.cache.memory`, `dogpile.cache.memory_pickle` and `dogpile.cache.null` of
+Keystone, and to `locmem.LocMemCache`, `dummy.DummyCache` and
+`filebased.FileBasedCache` under `django.core.cache.backends` of Horizon. Any
+other backend of Horizon counts as one that cannot speak TLS. The other services
+also cache tokens, and that cache connects to Memcached whatever `backend` says.
+
+The operator watches the Memcached and the Secret with the bundle. Python reads the
+bundle once per process, so a changed bundle restarts the pods through the
+annotation `cobaltcore.c5c3.io/cache-ca-hash`. A renewed server certificate from the
+same CA restarts nothing.
+
+For a Memcached outside a ControlPlane, a change of its CA costs a gap. Its server
+certificate and the `ca.crt` beside it change together, and until the Memcached and
+the services have restarted, each cache call between an old and a new pod misses. To
+avoid the gap, name a bundle with both CAs in `tls.caBundleSecretRef` before the
+change, and remove the reference after it. A ControlPlane does this for the
+Memcacheds it owns, as
+[Use your own certificate authority](../../guides/use-your-own-certificate-authority.md)
+describes.
+
+#### CacheTLSStatus
+
+The configuration and every pod that mounts it follow this status.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `enabled` | `bool` | Whether the connections are encrypted. |
+| `caBundleSecretName` | `string` | The Secret with the bundle the pods mount at `/etc/c5c3/cache-ca/ca.crt`. Empty in clear text. |
+| `caBundleSecretKey` | `string` | The key of the bundle in that Secret. |
+| `caBundleHash` | `string` | The SHA-256 of the bundle, in hexadecimal. |
+
+#### CacheTLSReady
+
+While the condition is `False`, `status.cacheTLS` keeps its last value and the pass
+ends before the configuration and every workload. The operator tries again after 15
+seconds or, on an error, with backoff.
+
+| Reason | Status | When | What ends it |
+| --- | --- | --- | --- |
+| `ServerVerified` | `True` | The connections use TLS, and the clients verify the servers. | — |
+| `NotRequired` | `True` | The connections are in clear text, or the backend opens none. | — |
+| `WaitingForCache` | `False` | The Memcached that `clusterRef` names does not exist, or the cluster does not serve its kind. | Create the Memcached. |
+| `CacheServesNoTLS` | `False` | The Memcached serves no TLS, and the block does not say `mode: disabled`. | Set `spec.security.tls` on the Memcached, or `tls.mode: disabled` in the block. |
+| `CacheRequiresClientCertificate` | `False` | The Memcached refuses a client without a certificate. | Set `spec.security.tls.clientAuth: none` on the Memcached. |
+| `CacheCANotAvailable` | `False` | The Secret with the bundle or its key is missing, the bundle is not valid PEM, or the Memcached names neither an issuer nor a certificate Secret. | Create or repair the Secret the message names. cert-manager writes that of an issuer. |
+| `CacheBackendWithoutTLS` | `False` | The backend connects to Memcached and cannot speak TLS in the service images. | Use the backend the message names, or `tls.mode: disabled`. |
+| `CacheTLSError` | `False` | The API server answered a read with an error, or a stored block has a shape that admission refuses. The pass returns the error. | The next pass that reads both objects, or a corrected block. |
 
 ### SecretRefSpec
 
@@ -2608,6 +2707,9 @@ single `apierrors.NewInvalid` error. It does **not** short-circuit on the first 
 | --- | --- | --- | --- |
 | Replicas minimum | `spec.deployment.replicas` | `field.Invalid` | `replicas < 1`. Defense-in-depth alongside the `+kubebuilder:validation:Minimum=1` marker. |
 | Cache mutual exclusivity | `spec.cache` | `field.Invalid` | Both `clusterRef` and `servers` set, or neither. Defense-in-depth alongside the CEL XValidation rule. |
+| Cache TLS caBundleSecretRef required | `spec.cache.tls.caBundleSecretRef` | `field.Required` | A `tls` block beside `servers` without a CA reference, unless `mode` is `disabled` (`must be set with servers unless tls.mode is disabled`), checked by the shared `validation.CacheTLS`. Defense-in-depth alongside the CEL XValidation rule on `spec.cache`. A `clusterRef` cache needs no reference. |
+| Cache TLS reference without a name | `spec.cache.tls.caBundleSecretRef.name` | `field.Required` | The reference is present with an empty `name` (`must be set when the reference is present`), checked by `validation.CacheTLS`. Defense-in-depth alongside `MinLength=1` on the name. |
+| Cache TLS options in extraConfig | `spec.extraConfig[cache][tls_enabled]`, `spec.extraConfig[cache][tls_cafile]` | `field.Forbidden` | Either option in a new or changed value, in clear text too (`tls_enabled is managed via spec.cache.tls and must not be set in extraConfig`). A stored value passes with a warning, and the renderer drops it while the connection uses TLS. Webhook-only: `extraConfig` preserves unknown fields. |
 | Database mutual exclusivity | `spec.database` | `field.Invalid` | Both `clusterRef` and `host` set, or neither. Defense-in-depth alongside the CEL XValidation rule. |
 | Database TLS mode out-of-enum | `spec.database.tls.mode` | `field.NotSupported` | `tls.mode` is non-empty but not one of `disabled`/`prefer`/`require`/`verify-ca`/`verify-full`, checked by the shared `validation.DatabaseTLS`. Defense-in-depth alongside the `+kubebuilder:validation:Enum` marker. Empty `mode` is tolerated because `Default()` writes `"require"` before validation in the normal admission path. |
 | Database TLS caBundleSecretRef required | `spec.database.tls.caBundleSecretRef.name` | `field.Required` | TLS is enabled (`mode` is neither empty nor `"disabled"`) on a `host` database without a CA bundle name, checked by `validation.DatabaseTLS` with the detail `must be set when spec.database.tls is enabled on a host database`. Defense-in-depth alongside the CEL XValidation rule on `spec.database`. A `clusterRef` database needs no reference. |
@@ -2876,6 +2978,9 @@ is pinned by a Chainsaw step.
 | `tls-issuerref-name-empty-rejected` | `58-tls-issuerref-name-empty.yaml` | `spec.tls.issuerRef.name` MinLength=1 | Error containing "spec.tls.issuerRef.name" and "should be at least 1 chars long" |
 | `tls-cleartext-invalid-rejected` | `59-tls-cleartext-invalid.yaml` | `spec.tls.clearText` enum | Error containing "spec.tls.clearText" and "Unsupported value" |
 | `bootstrap-internalendpoint-not-url-rejected` | `60-bootstrap-internalendpoint-not-url.yaml` | `spec.bootstrap.internalEndpoint` Pattern | Error containing "spec.bootstrap.internalEndpoint" and "should match" |
+| `cache-tls-mode-invalid-rejected` | `61-cache-tls-mode-invalid.yaml` | `spec.cache.tls.mode` enum | Error containing "spec.cache.tls.mode" and "Unsupported value" |
+| `cache-tls-servers-without-cabundle-rejected` | `62-cache-tls-servers-without-cabundle.yaml` | A `tls` block beside `servers` names a CA (CEL) | Error containing "spec.cache" and "tls.caBundleSecretRef is required with servers unless tls.mode is disabled" |
+| `extraconfig-rejected-cache-tls-rejected` | `63-extraconfig-rejected-cache-tls.yaml` | `[cache] tls_enabled` in `spec.extraConfig` (webhook-only) | Error containing "tls_enabled is managed via spec.cache.tls" and "it follows the TLS of the Memcached" |
 
 Steps `14`-`17` reuse the `immutable-fields` name from `13-immutable-base.yaml`,
 so each is applied as an UPDATE of the base CR and is rejected by the
@@ -2897,7 +3002,7 @@ validation in a fixed pipeline — **mutating webhook (defaulting) → CRD struc
 schema (incl. CEL `XValidation` rules) → validating webhook** — and the first layer
 that rejects an object is the one whose message Chainsaw sees. The mutating step is
 listed first because it can silently rewrite a value out from under a downstream
-rule: `keystone_webhook.go:80-82` coerces `spec.deployment.replicas == 0` to `3` BEFORE the
+rule: `KeystoneWebhook.Default` coerces `spec.deployment.replicas == 0` to `3` BEFORE the
 `+kubebuilder:validation:Minimum=1` marker is evaluated, so a manifest using
 `spec.deployment.replicas: 0` would be silently accepted. This is the precise reason the
 `08-replicas-zero.yaml` case was dropped from the suite: the
@@ -2925,7 +3030,7 @@ the field name, so the loose-substring assertion (`maxActiveKeys`) keeps the tes
 stable regardless of which layer fires first and across upstream Kubernetes
 admission-pipeline changes.
 
-The 64 generated fixtures (`02-…` through `60-…`, with the `08-replicas-zero.yaml`
+The 67 generated fixtures (`02-…` through `63-…`, with the `08-replicas-zero.yaml`
 gap explained above) share an otherwise-identical minimal valid Keystone scaffold.
 The create-rejection fixtures (`02-…` through `12-…`,
 `13-policy-overrides-empty-rule-value.yaml`, and the validation-marker set

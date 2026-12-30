@@ -974,6 +974,17 @@ instead.
 `rabbitmq-operator-cascading-failure` uses the bus of a ControlPlane, which
 serves TLS from its first pod on.
 
+### Cache TLS in the suites with a Memcached of their own
+
+`eso-down`, `novacompute-node-loss` and `novacompute-drain-compute-kill` create a
+Memcached for one of their Keystones. Its `spec.security.tls.issuerRef` names the
+ClusterIssuer `openstack-cache-ca-issuer`. The Keystone CR has no `tls` block in
+`spec.cache` and derives the TLS settings from the Memcached.
+
+Every other cache is `openstack-memcached`, which serves TLS too. Its certificate
+comes from the same ClusterIssuer, or from the CA of the ControlPlane in the
+suites that bring up a ControlPlane.
+
 ### Status left by a dead dependency operator
 
 The operators read the readiness of a dependency off the status its own operator
@@ -3985,9 +3996,9 @@ a Keystone that was Ready before keeps serving.
 **Fixtures:** `00-keystone-cr.yaml`; `01-externalsecrets.yaml` with `eso-down-db`
 (the store and the two remote refs of `keystone-db`) and `eso-down-admin` (those
 of `keystone-admin`), each with `refreshInterval: 1h` and `creationPolicy: Owner`;
-`02-keystone-fresh-cr.yaml` with Memcached `eso-down-cache` and Keystone
-`keystone-chaos-eso-fresh` (database `keystone_chaos_eso_fresh`) on the two
-Secrets.
+`02-keystone-fresh-cr.yaml` with Memcached `eso-down-cache` (TLS with a certificate
+of `openstack-cache-ca-issuer`) and Keystone `keystone-chaos-eso-fresh` (database
+`keystone_chaos_eso_fresh`) on the two Secrets.
 
 **Workload:** the `token` stream against `keystone-chaos-eso`, started in step 1
 and judged in step 7 against `failures=0 recovery=0s`. The suite runs in the `pod`

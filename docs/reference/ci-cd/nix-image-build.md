@@ -186,6 +186,11 @@ the build with `Hunk #N FAILED`; #1562 tracks that re-check. The `castellan`
 row edits the installed wheel with `substituteInPlace --replace-fail`:
 castellan's `[barbican] timeout` reaches the session it reads keys through
 (#1799). A castellan release that changes the edited line fails the build. The
+`keystonemiddleware` row patches the installed wheel with
+`nix/lib/patches/keystonemiddleware-use-oslo-cache.patch`, so the token cache can use
+oslo.cache and with it a Memcached that serves TLS (#2073). One patch fits the versions of
+both releases, and `patch --fuzz=0` fails the build of the first lock with 14.0.0, which
+has the option itself. The
 `keystone-tempest-plugin` row patches the installed wheel of the two tempest
 locks with
 `nix/lib/patches/keystone-tempest-plugin-0.23.0-register-test-cleanups.patch`,

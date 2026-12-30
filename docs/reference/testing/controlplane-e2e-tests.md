@@ -69,9 +69,10 @@ next step starts. A twelfth step runs `messaging-tls`, which moves a three-node
 bus from clear text to TLS and back in a plane of its own. A thirteenth runs
 `remote-compute`, where a Nova client connects to the published bus with the login
 of the compute clusters. A fourteenth runs `api-tls`, which moves the service APIs of
-another plane to HTTPS and back. The fourteen suites run in sequence because the shared
-chainsaw config sets `failFast`, so one invocation over the directories would let a
-failure in any abort the others. See the
+another plane to HTTPS and back. A fifteenth runs `cache-tls`, which moves a shared and
+a dedicated Memcached to TLS and back. The fifteen suites run in sequence because the
+shared chainsaw config sets `failFast`, so one invocation over the directories would let
+a failure in any abort the others. See the
 [CI workflow reference](../ci-cd/ci-workflow.md) for the job definition.
 
 The chart-level suite `c5c3-operator-metrics` lives in
@@ -126,12 +127,13 @@ images of that release as well as those of the start release: kind-loaded, as th
 | [messaging-tls](#messaging-tls) | `cp` (ephemeral namespace) + `RabbitMQVhost` `walk` | An existing three-node bus moves to TLS while Cinder and the client of a vhost order use it: every phase of `status.messagingTLS`, no failed publish and both Cinder services up until clear text ends, a hold until `messagingClearText: Refuse` and one until the restart annotation, the joint restart with its measured length and every confirmed message read back, and the way back with `tls.mode: disabled` |
 | [remote-compute](#remote-compute) | `cp` (ephemeral namespace) | `services.nova.remoteCompute` beside a managed bus: a broker user without tags, the remote contract with the published address, a client that gets answers from the nova-conductor over TLS alone, a new password that a second client uses while the first keeps its connection, the removal of the user with its connections, and the deletion of the plane while the user exists |
 | [api-tls](#api-tls) | `cp` (ephemeral namespace) + `KeystoneUser` `walk` | The service APIs of an existing plane move to HTTPS while one client follows the catalog and another goes through the Gateway: every phase of `status.apiTLS`, a hold until `apiTLS.clearText: Refuse`, the wait for the old tokens, the way back with `apiTLS.mode: disabled`, and no failed request |
+| [cache-tls](#cache-tls) | `cp` (ephemeral namespace) | The Memcached instances of an existing plane move to TLS while a client gets an answer from Placement every second: every phase of `status.cacheTLS`, no bridge left at `Enforced`, clear text refused, the token cache and the Horizon sessions in the encrypted instances, the way back with `tls.mode: disabled`, and the same `Memcached` objects from start to end |
 | [dedicated-namespaces](#dedicated-namespaces) | `cp` (ephemeral namespace) | Per-service dedicated namespaces: Managed/External lifecycles, backing-service placement, ownership labels, per-namespace tenant stores, a trust bundle, a copy of the CA and a Ready Issuer per dedicated namespace, and the deletion sweep |
 | [multi-controlplane](#multi-controlplane) | `controlplane-a`, `controlplane-b` | Per-CR admin-credential isolation across two tenants; rotation non-interference |
 | [c5c3-operator-metrics](#c5c3-operator-metrics) | — (operator-level) | A second chart release with `monitoring.serviceMonitor.enabled` renders the ServiceMonitor, the Service it selects serves the Prometheus exposition on port `metrics` at `/metrics`, and both go away on uninstall. It runs in the `e2e-operator (c5c3)` job and needs no stack |
 | env-key-material | — (operator-level) | The c5c3-operator pod in `c5c3-system` reads no Secret into env, and its manager's process environment, read from an ephemeral container by `tests/e2e/lib/assert-operator-env-clean.sh`, holds no key material. Unlike the ControlPlane suites it needs no stack: it runs on the `e2e-operator` c5c3 leg, which loads `keystone:2026.1` as the shell of the scan |
 | [secret-store-scoping](#secret-store-scoping) | — (namespace-only) | Per-ControlPlane OpenBao identity via a namespaced `SecretStore`; OpenBao-enforced cross-tenant isolation |
-| invalid-cr | multiple (rejected) | The `ControlPlane` admission rules, one rejected CR per rule (fixtures `00` to `242`), and the transitions between accepted revisions. Fixtures `215` to `228` cover error tracking: the schema and CEL rules on `spec.errorTracking` and on the Keystone override, and for every service an override whose `ignoreLoggers` list exceeds 64 entries only together with the shared list (`218` for Keystone, `222` to `228` for the others). Fixtures `235` to `238` cover the message bus: an unknown `tls.mode`, a `tls` block beside a `secretRef` without a CA bundle, an unknown `messagingClearText`, and a malformed `publishedMessagingTLSEndpoint`. Fixtures `241` and `242` cover the service APIs: an unknown `apiTLS.mode` and an unknown `apiTLS.clearText`. Generated by its `_generate.py` and guarded by `make verify-invalid-cr-fixtures` |
+| invalid-cr | multiple (rejected) | The `ControlPlane` admission rules, one rejected CR per rule (fixtures `00` to `244`), and the transitions between accepted revisions. Fixtures `215` to `228` cover error tracking: the schema and CEL rules on `spec.errorTracking` and on the Keystone override, and for every service an override whose `ignoreLoggers` list exceeds 64 entries only together with the shared list (`218` for Keystone, `222` to `228` for the others). Fixtures `235` to `238` cover the message bus: an unknown `tls.mode`, a `tls` block beside a `secretRef` without a CA bundle, an unknown `messagingClearText`, and a malformed `publishedMessagingTLSEndpoint`. Fixtures `241` and `242` cover the service APIs: an unknown `apiTLS.mode` and an unknown `apiTLS.clearText`. Fixtures `243` and `244` cover the cache: an unknown `tls.mode`, and a `tls` block beside `servers` without a CA bundle. Generated by its `_generate.py` and guarded by `make verify-invalid-cr-fixtures` |
 | invalid-keystoneservice-cr | multiple (rejected) | Every `KeystoneService` CEL `XValidation` and webhook rejection path pinned to a deterministic admission failure. Generated by its `_generate.py` and guarded by `make verify-invalid-cr-fixtures` |
 | invalid-keystoneuser-cr | multiple (rejected) | Every `KeystoneUser` CRD rule pinned to a deterministic admission failure (fixtures `00` to `11`); the kind has no webhook. Generated by its `_generate.py` and guarded by `make verify-invalid-cr-fixtures` |
 | invalid-keystoneproject-cr | multiple (rejected) | Every `KeystoneProject` CRD rule pinned to a deterministic admission failure (fixtures `00` to `09`); the kind has no webhook. Generated by its `_generate.py` and guarded by `make verify-invalid-cr-fixtures` |
@@ -420,6 +422,13 @@ paths any other chassis or metadata agent would share.
    K-ORC `Endpoint` names an `http` URL. `probe-api-tls.sh` (see [api-tls](#api-tls))
    asks each of the ten listeners for an answer over HTTPS and over HTTP, and HTTP has
    to be refused.
+
+7a3. **TLS on the cache** — the shared Memcached starts at `Enforced` too. The suite
+   waits for `CacheTLSReady` and checks that
+   [`status.cacheTLS`](../c5c3/controlplane-crd.md#cache-tls-phases) lists
+   `openstack-memcached` in that phase and that no `openstack-memcached-bridge` exists.
+   `probe-cache-tls.sh` (see [cache-tls](#cache-tls)) then finds a certificate that
+   verifies and clear text refused.
 
 7d. **The hypervisor operator's account** — openstack-hypervisor-operator does
    not run in kind, so the suite proves what it needs from the control plane
@@ -1364,6 +1373,51 @@ The suite needs the `BackendTLSPolicy` kind and the GatewayClass `envoy` beside 
 stack. Without them it prints a SKIP line, or fails under
 `E2E_REQUIRE_CONTROLPLANE_STACK=true`. It is the fourteenth chainsaw step of the
 `e2e-controlplane` CI job, reporting as `chainsaw-report-api-tls`, and its `exec` budget
+is 60 minutes.
+
+### cache-tls
+
+Follows two Memcached instances of an existing plane through the
+[phases of the cache TLS](../c5c3/controlplane-crd.md#cache-tls-phases). The plane `cp`
+in chainsaw's ephemeral namespace has a Keystone and a Horizon on the shared
+`openstack-memcached`, and a Placement with two pods on its dedicated
+`cp-placement-memcached`. Horizon keeps its sessions in the cache
+(`session.backend: Cache`). The fixture sets `tls.mode: disabled` on both caches, which
+creates the instances the way operator versions without cache TLS did.
+
+The pod `cache-client` asks Placement for its resource classes once a second, with a
+Keystone token, from before the first phase until after the last. It stops at the first
+answer that is not a 200, and the suite fails when the pod has stopped or has sent no
+request since the last check. Every phase is printed with the seconds since the walk
+began.
+
+1. **Disabled**: `CacheTLSReady` is `True`, both instances report `Disabled`, and
+   `probe-cache-tls.sh` gets an answer in clear text.
+2. **Walk**: the suite removes both `tls` blocks and waits up to 30 minutes for
+   `Enforced` on both instances.
+3. **Enforced**: no `Memcached`, `Certificate` or Secret of a bridge is left, and the
+   probe finds clear text refused. The `get_hits` counter of the dedicated instance rises
+   when both Placement pods validate the same token, so the pods share the token cache
+   over TLS. A dashboard login adds a session to the shared instance.
+4. **Way back**: with `tls.mode: disabled` both instances reach `Disabled` within 15
+   minutes. Clear text gets an answer again, and no server Secret and no trust Secret is
+   left.
+
+At the end both `Memcached` objects have the UID they started with. A watch on the
+ControlPlane has recorded the phases of each instance, and the record has to list all of
+them in their order.
+
+`probe-cache-tls.sh` starts a pod that trusts the CA of one instance and nothing else. It
+runs `stats` against every entry of the instance's `status.serverList`. With `refused` as
+its argument, the certificate has to verify for the entry's name and has to fail for
+another name, and a client without TLS has to get no answer. With `accepted`, a client
+without TLS has to get one. [full-controlplane-keystone](#full-controlplane-keystone)
+runs the script for its shared instance.
+
+The suite needs running keystone-, placement-, horizon- and c5c3-operators beside the
+stack. Without them it prints a SKIP line, or fails under
+`E2E_REQUIRE_CONTROLPLANE_STACK=true`. It is the fifteenth chainsaw step of the
+`e2e-controlplane` CI job, reporting as `chainsaw-report-cache-tls`, and its `exec` budget
 is 60 minutes.
 
 ### dedicated-namespaces
@@ -2363,6 +2417,11 @@ tests/e2e/c5c3/
 │   ├── 02-gateway.yaml                 The Gateway in front of Keystone and its EnvoyProxy
 │   ├── 03-client-pod.yaml              The client pod (@NAME@, @SECRET@ and @ARGS@ tokens)
 │   └── api_client.py                   Sends requests through the catalog or the Gateway, or measures both protocols
+├── cache-tls/
+│   ├── chainsaw-test.yaml              A shared and a dedicated Memcached to TLS and back, four stages
+│   ├── 00-controlplane-cr.yaml         ControlPlane CR (cp; ephemeral namespace; tls.mode disabled on both caches)
+│   ├── 01-client-pod.yaml              The client pod (@CP_NS@ token)
+│   └── cache_client.py                 Asks Placement once a second, reads the cache counters, counts the sessions
 ├── multi-controlplane/
 │   ├── chainsaw-test.yaml              Two-tenant isolation contract
 │   ├── 00-tenant-a-controlplane.yaml   ControlPlane CR controlplane-a

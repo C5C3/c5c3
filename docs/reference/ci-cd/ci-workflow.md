@@ -2091,25 +2091,26 @@ The images are loaded into kind in one call so shared layers are saved and
 imported once.
 
 The job runs the full chain first and then the registration, order, health,
-certificate, security, isolation, deletion, message bus TLS, remote compute and
-API TLS suites. Each runs separately on the shared kind node and writes its own
+certificate, security, isolation, deletion, message bus TLS, remote compute, API TLS
+and cache TLS suites. Each runs separately on the shared kind node and writes its own
 JUnit report. The suites fail if stack prerequisites are missing. See the
 [suite inventory](../testing/controlplane-e2e-tests.md#test-suite-inventory)
 for what each suite verifies.
 
-The 510-minute job timeout leaves room for setup, serial suites and a stalled
+The 520-minute job timeout leaves room for setup, serial suites and a stalled
 suite to finish its diagnostics and cleanup. The estimate includes 45 minutes
-for setup, 190 for the full-chain ceiling, 150 for the other passing suites and up
-to 110 for one other stalled suite, 495 in total. Three CI runs in December 2026
+for setup, 190 for the full-chain ceiling, 160 for the other passing suites and up
+to 110 for one other stalled suite, 505 in total. Three CI runs in December 2026
 (52411817993, 52335133450 and 52185439121) spent 31 to 32 minutes on the full
 chain, 76 to 77 on the ten suites from `keystone-service-foreign-namespace` to
 `deletion-orchestration`, and 20 to 24 on `messaging-tls`. A CI run of the same month
-spent 30 minutes on setup. No CI run has measured `remote-compute` or `api-tls` yet.
-On a 16-core workstation, where `messaging-tls` took 18 minutes, `remote-compute` took
-15 and is estimated at 15 to 20, and `api-tls` took 20 and is estimated at 25. Recheck
-these estimates against CI runs when changing the suite list or timeouts. The suite
-budget test checks that catch and finally scripts pin their timeouts and each suite's
-ceiling fits within the job timeout.
+spent 30 minutes on setup. No CI run has measured `remote-compute`, `api-tls` or
+`cache-tls` yet. On a 16-core workstation, where `messaging-tls` took 18 minutes,
+`remote-compute` took 15 and is estimated at 15 to 20, `api-tls` took 20 and is
+estimated at 25, and `cache-tls` took 8 and is estimated at 10. Recheck these
+estimates against CI runs when changing the suite list or timeouts. The suite budget
+test checks that catch and finally scripts pin their timeouts and each suite's ceiling
+fits within the job timeout.
 
 The `e2e-controlplane-junit-report` artifact contains the suite results.
 `rbac-usage-e2e-controlplane` covers the ControlPlane reconciler against live

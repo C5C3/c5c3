@@ -29,7 +29,7 @@ Suspended (`.spec.suspend`) and Age.
 | `openStackRelease` | `string` | yes | The OpenStack release the operator deploys and drives; pattern `^\d{4}\.[12]$` (the `YYYY.N` cadence, `N` in {1,2}). It governs install and upgrade tracking: `status.installedRelease` is promoted to it after a successful migration. Kept separate from the image tag so a digest-pinned image still resolves a schema. The validating webhook rejects a value below `2026.1`, the oldest supported release, on create and on change, and warns on an unchanged one. |
 | `image` | `ImageSpec` | yes | The container image every process runs: API, scheduler, volume, backup, and the migration, purge and service-remove Jobs. At least one of `tag` or `digest` (shared CEL rule, re-checked by the webhook); with both, the digest decides what runs |
 | `database` | `DatabaseSpec` | yes | MariaDB connection. Exactly one of `clusterRef` (managed) or `host` (brownfield); `database` names the schema, `secretRef` supplies credentials, `port` defaults to `3306`, `credentialsMode` is `Static` or `Dynamic` (`Dynamic` requires `clusterRef`), and `tls` is optional. Service operators ignore the shared `replicas` and `storageSize` fields; only the ControlPlane's fresh-create managed MariaDB projection uses them. The rules are inherited from `commonv1.DatabaseSpec` |
-| `cache` | `CacheSpec` | yes | Memcached. Exactly one of `clusterRef` (managed) or `servers` (brownfield). Cinder uses the server list for `[keystone_authtoken] memcached_servers` and the tooz file driver under `/var/lib/cinder` for `[coordination]` locks. The shared `backend` field defaults to `dogpile.cache.pymemcache`, but Cinder does not render it; `replicas` is ignored by service operators and used only by the ControlPlane's managed Memcached projection |
+| `cache` | `CacheSpec` | yes | Memcached. Exactly one of `clusterRef` (managed) or `servers` (brownfield). Cinder uses the server list for `[keystone_authtoken] memcached_servers` and the tooz file driver under `/var/lib/cinder` for `[coordination]` locks. The shared `backend` field defaults to `dogpile.cache.pymemcache`, and Cinder renders it only for a connection with TLS; `replicas` is ignored by service operators and used only by the ControlPlane's managed Memcached projection. The connection takes TLS from the Memcached that `clusterRef` names, and [`tls`](../keystone/keystone-crd.md#cachetlsspec) overrides it (see [Cache TLS](#cache-tls)). |
 | `messaging` | `MessagingSpec` | yes | RabbitMQ connection. This block is required because volume requests travel through the bus and need a broker to be processed. Exactly one of `clusterRef` (managed) or `secretRef` (brownfield), plus optional `tls`. The connection to a managed bus takes its TLS from the RabbitmqCluster; [Message bus TLS](#message-bus-tls) has the rules. Service operators ignore the shared `replicas` field; the ControlPlane uses it for its managed RabbitMQ projection |
 | `api` | [`CinderAPISpec`](#cinderapispec) | no | The API Deployment's pod-level block and its uWSGI parameters |
 | `scheduler` | [`CinderSchedulerSpec`](#cinderschedulerspec) | no | The scheduler Deployment's pod-level block |
@@ -199,6 +199,8 @@ because honoring them does the damage before any condition could report it.
 | `[oslo_messaging_rabbit]` | `ssl`, `ssl_ca_file`, `ssl_enforce_hostname_verification` | The operator derives them from `spec.messaging` and the broker, so an override turns off the encryption or the verification of the broker. An update that carries a stored value unchanged is admitted with a warning, and the rendered file holds the operator's value |
 | `[keystone_authtoken]`, `[service_user]`, `[nova]` | `insecure` | `true` turns off the check of the certificate of Keystone or Nova. `spec.trustBundleSecretRef` names the CA instead |
 | `[DEFAULT]` | `glance_api_insecure` | Same reasoning, for Glance |
+| `[keystone_authtoken]` | `use_oslo_cache` | [`spec.cache.tls`](#cache-tls) decides on the TLS of the token cache, and `false` leaves each process with a cache of its own |
+| `[cache]` | `tls_enabled`, `tls_cafile` | Same reasoning: an override drops the encryption, or trusts a CA the cache block does not name |
 | `[barbican]` | `verify_ssl` | `false` turns off the check of the Barbican certificate |
 | `[cinder_sys_admin]`, `[privsep_osbrick]` | `helper_command`, `capabilities` | The helper command is what the service runs as root, and the capability set bounds what that helper may do |
 
@@ -525,6 +527,7 @@ shared directory plus the overlays it alone may see.
 | `/tmp` | Writable scratch beside the read-only root filesystem | All rendered processes |
 | `/etc/cinder-db-tls/` | `ca.crt`, and `tls.crt` and `tls.key` when `status.databaseTLS` names a client certificate | Every pod that reads the database, unless `status.databaseTLS.mode` is `disabled` |
 | `/etc/rabbitmq-ca` | `ca.crt`, the file `ssl_ca_file` names | Only while `status.messagingTLS.enabled` is `true`, every pod that mounts `/etc/cinder/cinder.conf.d`: the rendered processes, the migration Jobs, the `service-remove` Jobs and the `db-purge` CronJob |
+| `/etc/c5c3/cache-ca` | `ca.crt`, the file `[cache] tls_cafile` names | Only while `status.cacheTLS.enabled` is `true`, every pod that mounts `/etc/cinder/cinder.conf.d` |
 
 The figure shows the two NFS rows of the table: which pod mounts which export.
 
@@ -667,6 +670,26 @@ the query of the transport URL, where they would win over the file. On an encryp
 connection the operator therefore refuses such a URL and reports `SecretsReady=False`
 with the reason `TransportURLRejected`.
 
+## Cache TLS
+
+A `spec.cache` with a `clusterRef` needs no `tls` block. Cinder connects with
+TLS, verifies the certificate and the host name of the Memcached, and takes the
+CA from the Secret beside its certificate. While that Memcached serves no TLS,
+reconciliation stops at `CacheTLSReady=False`, and the running pods keep their
+configuration. `tls.mode: disabled` is the only way to use a Memcached in clear
+text. A block with `servers` is in clear text until its `tls` names a CA bundle.
+[Resolution](../keystone/keystone-crd.md#cache-tls-resolution) lists the rules
+and every reason of the condition.
+
+With TLS the token cache of keystonemiddleware uses the `[cache]` section of
+`cinder.conf`, because its own `memcached_servers` option cannot carry TLS.
+`backend` has to be `dogpile.cache.pymemcache` then, or the condition reports
+`CacheBackendWithoutTLS`.
+
+For a Cinder that a ControlPlane manages, set the block in the ControlPlane: it
+writes the `spec.cache` of every service itself ([TLS of a managed
+cache](../c5c3/controlplane-crd.md#cache-tls-phases)).
+
 ## Listener TLS
 
 `spec.tls` moves the API on port 8776 to HTTPS. With `clearText: Accept` it takes HTTP
@@ -734,6 +757,7 @@ services in the same pass, so every Deployment of every service rolls once.
 | `conditions` | List-map keyed by `type`; see the [reconciler reference](./cinder-reconciler.md#conditions) for the vocabulary |
 | `observedGeneration` | The `.metadata.generation` last reconciled |
 | `databaseTLS` | How the pods connect to the database, as [`DatabaseTLSStatus`](../keystone/keystone-crd.md#databasetlsstatus): the mode, the CA Secret and the client certificate Secret |
+| `cacheTLS` | How the pods connect to the cache, as [`CacheTLSStatus`](../keystone/keystone-crd.md#cachetlsstatus): whether the connection is encrypted, and the Secret, the key and the hash of the CA bundle. Absent before the first resolution |
 | `messagingTLS` | How the pods connect to the message bus: `enabled`, `verifyHostname`, and the Secret with the CA bundle as `caBundleSecretName` and `caBundleSecretKey`. `verifyHostname` is `false` for a `secretRef` bus whose `tls` block has no `mode`, where the installed oslo.messaging decides. See [Message bus TLS](#message-bus-tls) |
 | `endpoint` | The Cinder API URL: `https://{gateway.hostname}/` when a gateway is set, otherwise the cluster-local Service URL, with `https` once the API refuses HTTP |
 | `tls` | What the running pods serve, as [`ListenerTLSStatus`](../keystone/keystone-crd.md#listenertlsstatus): absent for HTTP alone, `clearText: Accept` for both protocols, `clearText: Refuse` for HTTPS alone |

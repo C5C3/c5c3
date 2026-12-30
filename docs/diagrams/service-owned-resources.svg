@@ -1,32 +1,32 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1808" height="2660" viewBox="0 0 1808 2660" font-family="'IBM Plex Sans', Arial, Helvetica, sans-serif" role="img" aria-label="What one Keystone resource creates">
+<svg xmlns="http://www.w3.org/2000/svg" width="1808" height="2736" viewBox="0 0 1808 2736" font-family="'IBM Plex Sans', Arial, Helvetica, sans-serif" role="img" aria-label="What one Keystone resource creates">
 <title>What one Keystone resource creates</title>
-<rect width="1808" height="2660" fill="#F6F5F1"/>
-<rect x="340" y="40" width="1428" height="352" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
+<rect width="1808" height="2736" fill="#F6F5F1"/>
+<rect x="340" y="40" width="1428" height="428" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
 <text x="359" y="79.36" font-size="26" font-weight="700" fill="#2B3440">Read, not owned</text>
-<rect x="40" y="436" width="1728" height="2106" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
-<text x="59" y="475.36" font-size="26" font-weight="700" fill="#2B3440">Owned by Keystone {name}</text>
-<text x="59" y="507.2" font-size="20" font-weight="400" fill="#55606E">every object carries an owner reference to it</text>
-<text x="59" y="533.2" font-size="20" font-weight="400" fill="#55606E">on a target cluster: ownership labels in its place</text>
-<rect x="70" y="552" width="485" height="964" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
-<text x="89" y="591.36" font-size="26" font-weight="700" fill="#2B3440">Serving</text>
-<rect x="682" y="552" width="1066" height="964" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
-<text x="701" y="591.36" font-size="26" font-weight="700" fill="#2B3440">Config and Secrets</text>
-<rect x="70" y="1612" width="775" height="498" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
-<text x="89" y="1651.36" font-size="26" font-weight="700" fill="#2B3440">One-shot Jobs</text>
-<text x="89" y="1683.2" font-size="20" font-weight="400" fill="#55606E">every Job mounts the ConfigMap;</text>
-<text x="89" y="1709.2" font-size="20" font-weight="400" fill="#55606E">all but policy-validation read {name}-db-connection</text>
-<rect x="865" y="1612" width="883" height="910" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
-<text x="884" y="1651.36" font-size="26" font-weight="700" fill="#2B3440">CronJobs</text>
-<rect x="885" y="1672" width="843" height="464" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
-<text x="904" y="1711.36" font-size="26" font-weight="700" fill="#2B3440">keystone-manage CronJobs</text>
-<rect x="90" y="612" width="445" height="408" rx="13" fill="none" stroke="#7D8794" stroke-width="2" stroke-dasharray="6 4"/>
-<rect x="702" y="612" width="790" height="394" rx="13" fill="none" stroke="#7D8794" stroke-width="2" stroke-dasharray="6 4"/>
-<rect x="1370" y="1302" width="330" height="194" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
-<text x="1389" y="1341.36" font-size="26" font-weight="700" fill="#2B3440">Key Secrets</text>
-<rect x="90" y="1872" width="735" height="218" rx="13" fill="none" stroke="#7D8794" stroke-width="2" stroke-dasharray="6 4"/>
-<rect x="885" y="2160" width="843" height="342" rx="13" fill="none" stroke="#7D8794" stroke-width="2" stroke-dasharray="6 4"/>
-<rect x="70" y="344" width="230" height="48" rx="20" fill="#1D47A6"/>
-<text x="185" y="376.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">Keystone {name}</text>
+<rect x="40" y="512" width="1728" height="2106" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
+<text x="59" y="551.36" font-size="26" font-weight="700" fill="#2B3440">Owned by Keystone {name}</text>
+<text x="59" y="583.2" font-size="20" font-weight="400" fill="#55606E">every object carries an owner reference to it</text>
+<text x="59" y="609.2" font-size="20" font-weight="400" fill="#55606E">on a target cluster: ownership labels in its place</text>
+<rect x="70" y="628" width="485" height="964" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
+<text x="89" y="667.36" font-size="26" font-weight="700" fill="#2B3440">Serving</text>
+<rect x="682" y="628" width="1066" height="964" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
+<text x="701" y="667.36" font-size="26" font-weight="700" fill="#2B3440">Config and Secrets</text>
+<rect x="70" y="1688" width="775" height="498" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
+<text x="89" y="1727.36" font-size="26" font-weight="700" fill="#2B3440">One-shot Jobs</text>
+<text x="89" y="1759.2" font-size="20" font-weight="400" fill="#55606E">every Job mounts the ConfigMap;</text>
+<text x="89" y="1785.2" font-size="20" font-weight="400" fill="#55606E">all but policy-validation read {name}-db-connection</text>
+<rect x="865" y="1688" width="883" height="910" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
+<text x="884" y="1727.36" font-size="26" font-weight="700" fill="#2B3440">CronJobs</text>
+<rect x="885" y="1748" width="843" height="464" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
+<text x="904" y="1787.36" font-size="26" font-weight="700" fill="#2B3440">keystone-manage CronJobs</text>
+<rect x="90" y="688" width="445" height="408" rx="13" fill="none" stroke="#7D8794" stroke-width="2" stroke-dasharray="6 4"/>
+<rect x="702" y="688" width="790" height="394" rx="13" fill="none" stroke="#7D8794" stroke-width="2" stroke-dasharray="6 4"/>
+<rect x="1370" y="1378" width="330" height="194" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
+<text x="1389" y="1417.36" font-size="26" font-weight="700" fill="#2B3440">Key Secrets</text>
+<rect x="90" y="1948" width="735" height="218" rx="13" fill="none" stroke="#7D8794" stroke-width="2" stroke-dasharray="6 4"/>
+<rect x="885" y="2236" width="843" height="342" rx="13" fill="none" stroke="#7D8794" stroke-width="2" stroke-dasharray="6 4"/>
+<rect x="70" y="420" width="230" height="48" rx="20" fill="#1D47A6"/>
+<text x="185" y="452.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">Keystone {name}</text>
 <path d="M360 100 H524 L540 116 V148 H360 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
 <polyline points="524,100 524,116 540,116" fill="none" stroke="#B0387F" stroke-width="2"/>
 <text x="450" y="132.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">trust bundle</text>
@@ -37,209 +37,214 @@
 <text x="1315.5" y="132.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">{mariadb}-ca-bundle</text>
 <text x="1465" y="119.2" font-size="20" font-weight="400" fill="#55606E">mounted wherever</text>
 <text x="1465" y="145.2" font-size="20" font-weight="400" fill="#55606E">the database URL is read</text>
-<path d="M360 176 H567 L583 192 V224 H360 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
-<polyline points="567,176 567,192 583,192" fill="none" stroke="#B0387F" stroke-width="2"/>
-<text x="471.5" y="208.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">admin password</text>
-<text x="597" y="195.2" font-size="20" font-weight="400" fill="#55606E">spec.bootstrap.</text>
-<text x="597" y="221.2" font-size="20" font-weight="400" fill="#55606E">adminPasswordSecretRef</text>
-<path d="M860 176 H1062 L1078 192 V224 H860 Z" fill="#FDFCF9" stroke="#7D8794" stroke-width="2"/>
-<polyline points="1062,176 1062,192 1078,192" fill="none" stroke="#7D8794" stroke-width="2"/>
-<text x="969" y="208.64" font-size="24" font-weight="600" fill="#2B3440" text-anchor="middle">policy overrides</text>
-<text x="1092" y="195.2" font-size="20" font-weight="400" fill="#55606E">spec.policyOverrides.</text>
-<text x="1092" y="221.2" font-size="20" font-weight="400" fill="#55606E">configMapRef</text>
-<path d="M1290 176 H1545 L1561 192 V224 H1290 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
-<polyline points="1545,176 1545,192 1561,192" fill="none" stroke="#B0387F" stroke-width="2"/>
-<text x="1425.5" y="208.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">database credentials</text>
-<text x="1575" y="195.2" font-size="20" font-weight="400" fill="#55606E">spec.database.</text>
-<text x="1575" y="221.2" font-size="20" font-weight="400" fill="#55606E">secretRef</text>
-<rect x="360" y="252" width="423" height="48" rx="20" fill="#2B3440"/>
-<text x="571.5" y="284.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">ClusterSecretStore or SecretStore</text>
-<text x="797" y="284.2" font-size="20" font-weight="400" fill="#55606E">spec.secretStoreRef</text>
-<rect x="1060" y="252" width="463" height="48" rx="20" fill="#2B3440"/>
-<text x="1291.5" y="284.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">client issuer of the MariaDB</text>
-<rect x="375" y="328" width="134" height="48" rx="20" fill="#2B3440"/>
-<text x="442" y="360.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">Gateway</text>
-<text x="523" y="347.2" font-size="20" font-weight="400" fill="#55606E">spec.gateway.</text>
-<text x="523" y="373.2" font-size="20" font-weight="400" fill="#55606E">parentRef</text>
-<rect x="655" y="328" width="329" height="48" rx="20" fill="#2B3440"/>
-<text x="819.5" y="360.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">KeystoneIdentityBackend</text>
-<text x="998" y="347.2" font-size="20" font-weight="400" fill="#55606E">names this Keystone</text>
-<text x="998" y="373.2" font-size="20" font-weight="400" fill="#55606E">in spec.keystoneRef</text>
-<rect x="1210" y="328" width="131" height="48" rx="20" fill="#2B3440"/>
-<text x="1275.5" y="360.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">MariaDB</text>
-<text x="1355" y="347.2" font-size="20" font-weight="400" fill="#55606E">spec.database.</text>
-<text x="1355" y="373.2" font-size="20" font-weight="400" fill="#55606E">clusterRef</text>
-<rect x="262" y="632" width="253" height="48" rx="20" fill="#2B3440"/>
-<text x="388.5" y="664.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">HTTPRoute {name}</text>
-<text x="262" y="709.2" font-size="20" font-weight="400" fill="#55606E">spec.gateway</text>
-<rect x="110" y="728" width="287" height="48" rx="20" fill="#2B3440"/>
-<text x="253.5" y="760.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">NetworkPolicy {name}</text>
-<text x="110" y="805.2" font-size="20" font-weight="400" fill="#55606E">spec.networkPolicy</text>
-<rect x="110" y="824" width="409" height="48" rx="20" fill="#2B3440"/>
-<text x="314.5" y="856.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">HorizontalPodAutoscaler {name}</text>
-<text x="110" y="901.2" font-size="20" font-weight="400" fill="#55606E">spec.autoscaling</text>
-<rect x="110" y="920" width="378" height="48" rx="20" fill="#2B3440"/>
-<text x="299" y="952.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">VerticalPodAutoscaler {name}</text>
-<text x="110" y="997.2" font-size="20" font-weight="400" fill="#55606E">spec.deployment.verticalAutoscaling</text>
-<rect x="90" y="1040" width="200" height="48" rx="17" fill="#FDFCF9" stroke="#2457C5" stroke-width="2"/>
-<text x="190" y="1072.64" font-size="24" font-weight="600" fill="#1D47A6" text-anchor="middle">Service {name}</text>
-<text x="304" y="1071.2" font-size="20" font-weight="400" fill="#55606E">port 5000</text>
-<rect x="90" y="1104" width="370" height="48" rx="20" fill="#2B3440"/>
-<text x="275" y="1136.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">PodDisruptionBudget {name}</text>
-<rect x="90" y="1182" width="260" height="228" rx="17" fill="#FDFCF9" stroke="#2457C5" stroke-width="2"/>
-<text x="220" y="1304.64" font-size="24" font-weight="600" fill="#1D47A6" text-anchor="middle">Deployment {name}</text>
-<text x="90" y="1439.2" font-size="20" font-weight="400" fill="#55606E">container keystone</text>
-<text x="90" y="1465.2" font-size="20" font-weight="400" fill="#55606E">sidecar federation-proxy</text>
-<text x="90" y="1491.2" font-size="20" font-weight="400" fill="#55606E">with a federation backend</text>
-<path d="M722 636 H1036 L1052 652 V684 H722 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
-<polyline points="1036,636 1036,652 1052,652" fill="none" stroke="#B0387F" stroke-width="2"/>
-<text x="887" y="668.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">{name}-domains-{hash}</text>
-<text x="722" y="713.2" font-size="20" font-weight="400" fill="#55606E">an LDAP identity backend</text>
-<path d="M722 736 H1036 L1052 752 V784 H722 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
-<polyline points="1036,736 1036,752 1052,752" fill="none" stroke="#B0387F" stroke-width="2"/>
-<text x="887" y="768.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">{name}-federation-{hash}</text>
-<text x="722" y="813.2" font-size="20" font-weight="400" fill="#55606E">an OIDC or SAML backend</text>
-<text x="722" y="839.2" font-size="20" font-weight="400" fill="#55606E">with {name}-oidc-crypto-passphrase,</text>
-<text x="722" y="865.2" font-size="20" font-weight="400" fill="#55606E">{name}-saml-sp, {name}-saml-sp-metadata</text>
-<rect x="1092" y="636" width="380" height="48" rx="20" fill="#2B3440"/>
-<text x="1282" y="668.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">Database, User, Grant {name}</text>
-<text x="1092" y="713.2" font-size="20" font-weight="400" fill="#55606E">spec.database.clusterRef</text>
-<rect x="1092" y="736" width="350" height="48" rx="20" fill="#2B3440"/>
-<text x="1267" y="768.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">Certificate {name}-db-client</text>
-<path d="M1092 882 H1326 L1342 898 V930 H1092 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
-<polyline points="1326,882 1326,898 1342,898" fill="none" stroke="#B0387F" stroke-width="2"/>
-<text x="1217" y="914.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">{name}-db-client</text>
-<text x="1092" y="959.2" font-size="20" font-weight="400" fill="#55606E">when the MariaDB</text>
-<text x="1092" y="985.2" font-size="20" font-weight="400" fill="#55606E">names a client issuer</text>
-<rect x="702" y="1028" width="484" height="48" rx="20" fill="#2B3440"/>
-<text x="944" y="1060.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">PushSecret {name}-fernet-keys-backup</text>
-<rect x="702" y="1088" width="530" height="48" rx="20" fill="#2B3440"/>
-<text x="967" y="1120.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">PushSecret {name}-credential-keys-backup</text>
-<text x="702" y="1165.2" font-size="20" font-weight="400" fill="#55606E">copy the keys to OpenBao</text>
-<path d="M702 1362 H1006 L1022 1378 V1410 H702 Z" fill="#FDFCF9" stroke="#7D8794" stroke-width="2"/>
-<polyline points="1006,1362 1006,1378 1022,1378" fill="none" stroke="#7D8794" stroke-width="2"/>
-<text x="862" y="1394.64" font-size="24" font-weight="600" fill="#2B3440" text-anchor="middle">{name}-config-{hash}</text>
-<text x="702" y="1439.2" font-size="20" font-weight="400" fill="#55606E">immutable; the current one</text>
-<text x="702" y="1465.2" font-size="20" font-weight="400" fill="#55606E">and three older ones are kept</text>
-<path d="M1390 1362 H1664 L1680 1378 V1414 H1390 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
-<polyline points="1664,1362 1664,1378 1680,1378" fill="none" stroke="#B0387F" stroke-width="2"/>
-<text x="1535" y="1396.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">{name}-fernet-keys</text>
-<path d="M1390 1426 H1664 L1680 1442 V1478 H1390 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
-<polyline points="1664,1426 1664,1442 1680,1442" fill="none" stroke="#B0387F" stroke-width="2"/>
-<text x="1535" y="1460.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">{name}-credential-keys</text>
-<path d="M1046 1362 H1330 L1346 1378 V1410 H1046 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
-<polyline points="1330,1362 1330,1378 1346,1378" fill="none" stroke="#B0387F" stroke-width="2"/>
-<text x="1196" y="1394.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">{name}-db-connection</text>
-<text x="1046" y="1439.2" font-size="20" font-weight="400" fill="#55606E">the database URL</text>
-<rect x="90" y="1728" width="291" height="48" fill="#FDFCF9" stroke="#2457C5" stroke-width="2"/>
-<path d="M113.28 1728 V1776 M357.72 1728 V1776" fill="none" stroke="#2457C5" stroke-width="2"/>
-<text x="235.5" y="1760.64" font-size="24" font-weight="600" fill="#1D47A6" text-anchor="middle">Job {name}-db-sync</text>
-<rect x="405" y="1728" width="378" height="48" fill="#FDFCF9" stroke="#2457C5" stroke-width="2"/>
-<path d="M435.24 1728 V1776 M752.76 1728 V1776" fill="none" stroke="#2457C5" stroke-width="2"/>
-<text x="594" y="1760.64" font-size="24" font-weight="600" fill="#1D47A6" text-anchor="middle">Job {name}-schema-check</text>
-<rect x="90" y="1800" width="313" height="48" fill="#FDFCF9" stroke="#2457C5" stroke-width="2"/>
-<path d="M115.04 1800 V1848 M377.96 1800 V1848" fill="none" stroke="#2457C5" stroke-width="2"/>
-<text x="246.5" y="1832.64" font-size="24" font-weight="600" fill="#1D47A6" text-anchor="middle">Job {name}-bootstrap</text>
-<rect x="110" y="1892" width="407" height="48" fill="#FDFCF9" stroke="#2457C5" stroke-width="2"/>
-<path d="M142.56 1892 V1940 M484.44 1892 V1940" fill="none" stroke="#2457C5" stroke-width="2"/>
-<text x="313.5" y="1924.64" font-size="24" font-weight="600" fill="#1D47A6" text-anchor="middle">Job {name}-policy-validation</text>
-<text x="110" y="1969.2" font-size="20" font-weight="400" fill="#55606E">spec.policyOverrides</text>
-<rect x="110" y="1990" width="697" height="48" fill="#FDFCF9" stroke="#2457C5" stroke-width="2"/>
-<path d="M165.76 1990 V2038 M751.24 1990 V2038" fill="none" stroke="#2457C5" stroke-width="2"/>
-<text x="458.5" y="2022.64" font-size="24" font-weight="600" fill="#1D47A6" text-anchor="middle">Jobs {name}-db-expand, -db-migrate, -db-contract</text>
-<text x="110" y="2067.2" font-size="20" font-weight="400" fill="#55606E">during a release upgrade</text>
-<rect x="905" y="1732" width="472" height="48" fill="#FDFCF9" stroke="#2457C5" stroke-width="2"/>
-<path d="M942.76 1732 V1780 M1339.24 1732 V1780" fill="none" stroke="#2457C5" stroke-width="2"/>
-<text x="1141" y="1764.64" font-size="24" font-weight="600" fill="#1D47A6" text-anchor="middle">CronJob {name}-fernet-rotate</text>
-<text x="905" y="1817.2" font-size="20" font-weight="400" fill="#55606E">ServiceAccount, Role and RoleBinding</text>
-<text x="905" y="1843.2" font-size="20" font-weight="400" fill="#55606E">of the same name</text>
-<path d="M1285 1824 H1639 L1655 1840 V1876 H1285 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
-<polyline points="1639,1824 1639,1840 1655,1840" fill="none" stroke="#B0387F" stroke-width="2"/>
-<text x="1470" y="1858.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">{name}-fernet-keys-rotation</text>
-<rect x="905" y="1900" width="472" height="48" fill="#FDFCF9" stroke="#2457C5" stroke-width="2"/>
-<path d="M942.76 1900 V1948 M1339.24 1900 V1948" fill="none" stroke="#2457C5" stroke-width="2"/>
-<text x="1141" y="1932.64" font-size="24" font-weight="600" fill="#1D47A6" text-anchor="middle">CronJob {name}-credential-rotate</text>
-<text x="905" y="1985.2" font-size="20" font-weight="400" fill="#55606E">ServiceAccount, Role and RoleBinding</text>
-<text x="905" y="2011.2" font-size="20" font-weight="400" fill="#55606E">of the same name</text>
-<path d="M1285 1992 H1669 L1685 2008 V2044 H1285 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
-<polyline points="1669,1992 1669,2008 1685,2008" fill="none" stroke="#B0387F" stroke-width="2"/>
-<text x="1485" y="2026.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">{name}-credential-keys-rotation</text>
-<rect x="905" y="2068" width="389" height="48" fill="#FDFCF9" stroke="#2457C5" stroke-width="2"/>
-<path d="M936.12 2068 V2116 M1262.88 2068 V2116" fill="none" stroke="#2457C5" stroke-width="2"/>
-<text x="1099.5" y="2100.64" font-size="24" font-weight="600" fill="#1D47A6" text-anchor="middle">CronJob {name}-trust-flush</text>
-<text x="905" y="2195.2" font-size="20" font-weight="400" fill="#55606E">spec.passwordRotation.enabled</text>
-<rect x="905" y="2214" width="564" height="48" fill="#FDFCF9" stroke="#2457C5" stroke-width="2"/>
-<path d="M950.12 2214 V2262 M1423.88 2214 V2262" fill="none" stroke="#2457C5" stroke-width="2"/>
-<text x="1187" y="2246.64" font-size="24" font-weight="600" fill="#1D47A6" text-anchor="middle">CronJob {name}-admin-password-rotate</text>
-<text x="905" y="2291.2" font-size="20" font-weight="400" fill="#55606E">mounts its script, and the</text>
-<text x="905" y="2317.2" font-size="20" font-weight="400" fill="#55606E">trust bundle when one is named</text>
-<path d="M1285 2306 H1689 L1705 2322 V2358 H1285 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
-<polyline points="1689,2306 1689,2322 1705,2322" fill="none" stroke="#B0387F" stroke-width="2"/>
-<text x="1495" y="2340.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">{name}-admin-password-rotation</text>
-<path d="M905 2370 H1269 L1285 2386 V2422 H905 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
-<polyline points="1269,2370 1269,2386 1285,2386" fill="none" stroke="#B0387F" stroke-width="2"/>
-<text x="1095" y="2404.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">{name}-admin-password-next</text>
-<rect x="905" y="2434" width="545" height="48" rx="20" fill="#2B3440"/>
-<text x="1177.5" y="2466.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">PushSecret {name}-admin-password-backup</text>
-<polyline points="185,410 185,436" fill="none" stroke="#7D8794" stroke-width="2"/>
-<polygon points="185,394 180.3,402 185,410 189.7,402" fill="#7D8794"/>
-<polyline points="722,660 570,660 570,1206 360.5,1206" fill="none" stroke="#B0387F" stroke-width="3" stroke-dasharray="9 6"/>
-<polygon points="350,1206 365,1213.2 365,1198.8" fill="#B0387F"/>
-<polyline points="722,760 586,760 586,1242 360.5,1242" fill="none" stroke="#B0387F" stroke-width="3" stroke-dasharray="9 6"/>
-<polygon points="350,1242 365,1249.2 365,1234.8" fill="#B0387F"/>
-<polyline points="1092,906 602,906 602,1278 360.5,1278" fill="none" stroke="#B0387F" stroke-width="3" stroke-dasharray="9 6"/>
-<polygon points="350,1278 365,1285.2 365,1270.8" fill="#B0387F"/>
-<polyline points="1086,1362 1086,1280 634,1280 634,1350 360.5,1350" fill="none" stroke="#B0387F" stroke-width="3"/>
-<polygon points="350,1350 365,1357.2 365,1342.8" fill="#B0387F"/>
-<polyline points="1660,1302 1660,1260 618,1260 618,1314 360.5,1314" fill="none" stroke="#B0387F" stroke-width="3"/>
-<polygon points="350,1314 365,1321.2 365,1306.8" fill="#B0387F"/>
-<polyline points="702,1386 350,1386" fill="none" stroke="#7D8794" stroke-width="2"/>
-<text x="362" y="1197.2" font-size="20" font-weight="400" fill="#8A2B63">mount</text>
-<text x="362" y="1233.2" font-size="20" font-weight="400" fill="#8A2B63">mount, sidecar</text>
-<text x="362" y="1269.2" font-size="20" font-weight="400" fill="#8A2B63">mount</text>
-<text x="362" y="1305.2" font-size="20" font-weight="400" fill="#8A2B63">mount</text>
-<text x="362" y="1341.2" font-size="20" font-weight="400" fill="#8A2B63">env</text>
-<polyline points="986,1410 986,1538 790,1538 790,1612" fill="none" stroke="#7D8794" stroke-width="2"/>
-<polyline points="1008,1410 1008,1582 1286,1582 1286,1672" fill="none" stroke="#7D8794" stroke-width="2"/>
-<polyline points="1430,1496 1430,1661.5" fill="none" stroke="#B0387F" stroke-width="3"/>
-<polygon points="1430,1672 1437.2,1657 1422.8,1657" fill="#B0387F"/>
-<text x="1444" y="1645.2" font-size="20" font-weight="400" fill="#8A2B63">mount</text>
-<polyline points="1296,1410 1296,1560 818,1560 818,1601.5" fill="none" stroke="#B0387F" stroke-width="3"/>
-<polygon points="818,1612 825.2,1597 810.8,1597" fill="#B0387F"/>
-<text x="830" y="1601.2" font-size="20" font-weight="400" fill="#8A2B63">env</text>
-<polyline points="1326,1410 1326,1661.5" fill="none" stroke="#B0387F" stroke-width="3"/>
-<polygon points="1326,1672 1333.2,1657 1318.8,1657" fill="#B0387F"/>
-<text x="1340" y="1645.2" font-size="20" font-weight="400" fill="#8A2B63">env</text>
-<polyline points="360,200 54,200 54,1824 79.5,1824" fill="none" stroke="#B0387F" stroke-width="3"/>
-<polygon points="90,1824 75,1816.8 75,1831.2" fill="#B0387F"/>
-<text x="64" y="421.2" font-size="20" font-weight="400" fill="#8A2B63">env</text>
-<polyline points="1325,1780 1325,1813.5" fill="none" stroke="#B0387F" stroke-width="3"/>
-<polygon points="1325,1824 1332.2,1809 1317.8,1809" fill="#B0387F"/>
-<text x="1339" y="1809.2" font-size="20" font-weight="400" fill="#8A2B63">patch</text>
-<polyline points="1325,1948 1325,1981.5" fill="none" stroke="#B0387F" stroke-width="3"/>
-<polygon points="1325,1992 1332.2,1977 1317.8,1977" fill="#B0387F"/>
-<text x="1339" y="1977.2" font-size="20" font-weight="400" fill="#8A2B63">patch</text>
-<polyline points="1325,2262 1325,2295.5" fill="none" stroke="#B0387F" stroke-width="3" stroke-dasharray="9 6"/>
-<polygon points="1325,2306 1332.2,2291 1317.8,2291" fill="#B0387F"/>
-<text x="1339" y="2291.2" font-size="20" font-weight="400" fill="#8A2B63">patch</text>
-<polyline points="1537,224 1537,1294 1306,1294 1306,1351.5" fill="none" stroke="#B0387F" stroke-width="3"/>
-<polygon points="1306,1362 1313.2,1347 1298.8,1347" fill="#B0387F"/>
-<text x="1525" y="1077.2" font-size="20" font-weight="400" fill="#8A2B63" text-anchor="end">the operator builds the URL</text>
-<polyline points="1508,300 1508,760 1452.5,760" fill="none" stroke="#3A4452" stroke-width="3" stroke-dasharray="9 6"/>
-<polygon points="1442,760 1457,767.2 1457,752.8" fill="#3A4452"/>
-<text x="1496" y="421.2" font-size="20" font-weight="400" fill="#2B3440" text-anchor="end">issues</text>
-<polyline points="1267,784 1267,871.5" fill="none" stroke="#B0387F" stroke-width="3" stroke-dasharray="9 6"/>
-<polygon points="1267,882 1274.2,867 1259.8,867" fill="#B0387F"/>
-<text x="1281" y="840.2" font-size="20" font-weight="400" fill="#8A2B63">cert-manager writes</text>
-<polyline points="960,376 960,625.5" fill="none" stroke="#3A4452" stroke-width="3" stroke-dasharray="9 6"/>
-<polygon points="960,636 967.2,621 952.8,621" fill="#3A4452"/>
-<text x="972" y="421.2" font-size="20" font-weight="400" fill="#2B3440">one file per projected backend</text>
-<polyline points="499,376 499,621.5" fill="none" stroke="#3A4452" stroke-width="3" stroke-dasharray="9 6"/>
-<polygon points="499,632 506.2,617 491.8,617" fill="#3A4452"/>
-<text x="511" y="421.2" font-size="20" font-weight="400" fill="#2B3440">accepts the route</text>
-<polyline points="1321,376 1321,625.5" fill="none" stroke="#3A4452" stroke-width="3" stroke-dasharray="9 6"/>
-<polygon points="1321,636 1328.2,621 1313.8,621" fill="#3A4452"/>
-<text x="1309" y="589.2" font-size="20" font-weight="400" fill="#2B3440" text-anchor="end">must be healthy first</text>
-<text x="40" y="2587.2" font-size="20" font-weight="400" fill="#55606E">{name}: the Keystone resource. {hash}: eight hex digits of a hash of the content.</text>
-<text x="40" y="2613.2" font-size="20" font-weight="400" fill="#55606E">The staged rotation behind each patch arrow has a figure of its own.</text>
+<path d="M360 176 H563 L579 192 V224 H360 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
+<polyline points="563,176 563,192 579,192" fill="none" stroke="#B0387F" stroke-width="2"/>
+<text x="469.5" y="208.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">CA of the cache</text>
+<text x="593" y="195.2" font-size="20" font-weight="400" fill="#55606E">{memcached}-tls, or spec.cache.tls.caBundleSecretRef</text>
+<text x="593" y="221.2" font-size="20" font-weight="400" fill="#55606E">mounted by every pod that mounts the ConfigMap</text>
+<path d="M360 252 H567 L583 268 V300 H360 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
+<polyline points="567,252 567,268 583,268" fill="none" stroke="#B0387F" stroke-width="2"/>
+<text x="471.5" y="284.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">admin password</text>
+<text x="597" y="271.2" font-size="20" font-weight="400" fill="#55606E">spec.bootstrap.</text>
+<text x="597" y="297.2" font-size="20" font-weight="400" fill="#55606E">adminPasswordSecretRef</text>
+<path d="M860 252 H1062 L1078 268 V300 H860 Z" fill="#FDFCF9" stroke="#7D8794" stroke-width="2"/>
+<polyline points="1062,252 1062,268 1078,268" fill="none" stroke="#7D8794" stroke-width="2"/>
+<text x="969" y="284.64" font-size="24" font-weight="600" fill="#2B3440" text-anchor="middle">policy overrides</text>
+<text x="1092" y="271.2" font-size="20" font-weight="400" fill="#55606E">spec.policyOverrides.</text>
+<text x="1092" y="297.2" font-size="20" font-weight="400" fill="#55606E">configMapRef</text>
+<path d="M1290 252 H1545 L1561 268 V300 H1290 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
+<polyline points="1545,252 1545,268 1561,268" fill="none" stroke="#B0387F" stroke-width="2"/>
+<text x="1425.5" y="284.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">database credentials</text>
+<text x="1575" y="271.2" font-size="20" font-weight="400" fill="#55606E">spec.database.</text>
+<text x="1575" y="297.2" font-size="20" font-weight="400" fill="#55606E">secretRef</text>
+<rect x="360" y="328" width="423" height="48" rx="20" fill="#2B3440"/>
+<text x="571.5" y="360.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">ClusterSecretStore or SecretStore</text>
+<text x="797" y="360.2" font-size="20" font-weight="400" fill="#55606E">spec.secretStoreRef</text>
+<rect x="1060" y="328" width="463" height="48" rx="20" fill="#2B3440"/>
+<text x="1291.5" y="360.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">client issuer of the MariaDB</text>
+<rect x="375" y="404" width="134" height="48" rx="20" fill="#2B3440"/>
+<text x="442" y="436.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">Gateway</text>
+<text x="523" y="423.2" font-size="20" font-weight="400" fill="#55606E">spec.gateway.</text>
+<text x="523" y="449.2" font-size="20" font-weight="400" fill="#55606E">parentRef</text>
+<rect x="655" y="404" width="329" height="48" rx="20" fill="#2B3440"/>
+<text x="819.5" y="436.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">KeystoneIdentityBackend</text>
+<text x="998" y="423.2" font-size="20" font-weight="400" fill="#55606E">names this Keystone</text>
+<text x="998" y="449.2" font-size="20" font-weight="400" fill="#55606E">in spec.keystoneRef</text>
+<rect x="1210" y="404" width="131" height="48" rx="20" fill="#2B3440"/>
+<text x="1275.5" y="436.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">MariaDB</text>
+<text x="1355" y="423.2" font-size="20" font-weight="400" fill="#55606E">spec.database.</text>
+<text x="1355" y="449.2" font-size="20" font-weight="400" fill="#55606E">clusterRef</text>
+<rect x="262" y="708" width="253" height="48" rx="20" fill="#2B3440"/>
+<text x="388.5" y="740.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">HTTPRoute {name}</text>
+<text x="262" y="785.2" font-size="20" font-weight="400" fill="#55606E">spec.gateway</text>
+<rect x="110" y="804" width="287" height="48" rx="20" fill="#2B3440"/>
+<text x="253.5" y="836.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">NetworkPolicy {name}</text>
+<text x="110" y="881.2" font-size="20" font-weight="400" fill="#55606E">spec.networkPolicy</text>
+<rect x="110" y="900" width="409" height="48" rx="20" fill="#2B3440"/>
+<text x="314.5" y="932.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">HorizontalPodAutoscaler {name}</text>
+<text x="110" y="977.2" font-size="20" font-weight="400" fill="#55606E">spec.autoscaling</text>
+<rect x="110" y="996" width="378" height="48" rx="20" fill="#2B3440"/>
+<text x="299" y="1028.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">VerticalPodAutoscaler {name}</text>
+<text x="110" y="1073.2" font-size="20" font-weight="400" fill="#55606E">spec.deployment.verticalAutoscaling</text>
+<rect x="90" y="1116" width="200" height="48" rx="17" fill="#FDFCF9" stroke="#2457C5" stroke-width="2"/>
+<text x="190" y="1148.64" font-size="24" font-weight="600" fill="#1D47A6" text-anchor="middle">Service {name}</text>
+<text x="304" y="1147.2" font-size="20" font-weight="400" fill="#55606E">port 5000</text>
+<rect x="90" y="1180" width="370" height="48" rx="20" fill="#2B3440"/>
+<text x="275" y="1212.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">PodDisruptionBudget {name}</text>
+<rect x="90" y="1258" width="260" height="228" rx="17" fill="#FDFCF9" stroke="#2457C5" stroke-width="2"/>
+<text x="220" y="1380.64" font-size="24" font-weight="600" fill="#1D47A6" text-anchor="middle">Deployment {name}</text>
+<text x="90" y="1515.2" font-size="20" font-weight="400" fill="#55606E">container keystone</text>
+<text x="90" y="1541.2" font-size="20" font-weight="400" fill="#55606E">sidecar federation-proxy</text>
+<text x="90" y="1567.2" font-size="20" font-weight="400" fill="#55606E">with a federation backend</text>
+<path d="M722 712 H1036 L1052 728 V760 H722 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
+<polyline points="1036,712 1036,728 1052,728" fill="none" stroke="#B0387F" stroke-width="2"/>
+<text x="887" y="744.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">{name}-domains-{hash}</text>
+<text x="722" y="789.2" font-size="20" font-weight="400" fill="#55606E">an LDAP identity backend</text>
+<path d="M722 812 H1036 L1052 828 V860 H722 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
+<polyline points="1036,812 1036,828 1052,828" fill="none" stroke="#B0387F" stroke-width="2"/>
+<text x="887" y="844.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">{name}-federation-{hash}</text>
+<text x="722" y="889.2" font-size="20" font-weight="400" fill="#55606E">an OIDC or SAML backend</text>
+<text x="722" y="915.2" font-size="20" font-weight="400" fill="#55606E">with {name}-oidc-crypto-passphrase,</text>
+<text x="722" y="941.2" font-size="20" font-weight="400" fill="#55606E">{name}-saml-sp, {name}-saml-sp-metadata</text>
+<rect x="1092" y="712" width="380" height="48" rx="20" fill="#2B3440"/>
+<text x="1282" y="744.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">Database, User, Grant {name}</text>
+<text x="1092" y="789.2" font-size="20" font-weight="400" fill="#55606E">spec.database.clusterRef</text>
+<rect x="1092" y="812" width="350" height="48" rx="20" fill="#2B3440"/>
+<text x="1267" y="844.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">Certificate {name}-db-client</text>
+<path d="M1092 958 H1326 L1342 974 V1006 H1092 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
+<polyline points="1326,958 1326,974 1342,974" fill="none" stroke="#B0387F" stroke-width="2"/>
+<text x="1217" y="990.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">{name}-db-client</text>
+<text x="1092" y="1035.2" font-size="20" font-weight="400" fill="#55606E">when the MariaDB</text>
+<text x="1092" y="1061.2" font-size="20" font-weight="400" fill="#55606E">names a client issuer</text>
+<rect x="702" y="1104" width="484" height="48" rx="20" fill="#2B3440"/>
+<text x="944" y="1136.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">PushSecret {name}-fernet-keys-backup</text>
+<rect x="702" y="1164" width="530" height="48" rx="20" fill="#2B3440"/>
+<text x="967" y="1196.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">PushSecret {name}-credential-keys-backup</text>
+<text x="702" y="1241.2" font-size="20" font-weight="400" fill="#55606E">copy the keys to OpenBao</text>
+<path d="M702 1438 H1006 L1022 1454 V1486 H702 Z" fill="#FDFCF9" stroke="#7D8794" stroke-width="2"/>
+<polyline points="1006,1438 1006,1454 1022,1454" fill="none" stroke="#7D8794" stroke-width="2"/>
+<text x="862" y="1470.64" font-size="24" font-weight="600" fill="#2B3440" text-anchor="middle">{name}-config-{hash}</text>
+<text x="702" y="1515.2" font-size="20" font-weight="400" fill="#55606E">immutable; the current one</text>
+<text x="702" y="1541.2" font-size="20" font-weight="400" fill="#55606E">and three older ones are kept</text>
+<path d="M1390 1438 H1664 L1680 1454 V1490 H1390 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
+<polyline points="1664,1438 1664,1454 1680,1454" fill="none" stroke="#B0387F" stroke-width="2"/>
+<text x="1535" y="1472.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">{name}-fernet-keys</text>
+<path d="M1390 1502 H1664 L1680 1518 V1554 H1390 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
+<polyline points="1664,1502 1664,1518 1680,1518" fill="none" stroke="#B0387F" stroke-width="2"/>
+<text x="1535" y="1536.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">{name}-credential-keys</text>
+<path d="M1046 1438 H1330 L1346 1454 V1486 H1046 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
+<polyline points="1330,1438 1330,1454 1346,1454" fill="none" stroke="#B0387F" stroke-width="2"/>
+<text x="1196" y="1470.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">{name}-db-connection</text>
+<text x="1046" y="1515.2" font-size="20" font-weight="400" fill="#55606E">the database URL</text>
+<rect x="90" y="1804" width="291" height="48" fill="#FDFCF9" stroke="#2457C5" stroke-width="2"/>
+<path d="M113.28 1804 V1852 M357.72 1804 V1852" fill="none" stroke="#2457C5" stroke-width="2"/>
+<text x="235.5" y="1836.64" font-size="24" font-weight="600" fill="#1D47A6" text-anchor="middle">Job {name}-db-sync</text>
+<rect x="405" y="1804" width="378" height="48" fill="#FDFCF9" stroke="#2457C5" stroke-width="2"/>
+<path d="M435.24 1804 V1852 M752.76 1804 V1852" fill="none" stroke="#2457C5" stroke-width="2"/>
+<text x="594" y="1836.64" font-size="24" font-weight="600" fill="#1D47A6" text-anchor="middle">Job {name}-schema-check</text>
+<rect x="90" y="1876" width="313" height="48" fill="#FDFCF9" stroke="#2457C5" stroke-width="2"/>
+<path d="M115.04 1876 V1924 M377.96 1876 V1924" fill="none" stroke="#2457C5" stroke-width="2"/>
+<text x="246.5" y="1908.64" font-size="24" font-weight="600" fill="#1D47A6" text-anchor="middle">Job {name}-bootstrap</text>
+<rect x="110" y="1968" width="407" height="48" fill="#FDFCF9" stroke="#2457C5" stroke-width="2"/>
+<path d="M142.56 1968 V2016 M484.44 1968 V2016" fill="none" stroke="#2457C5" stroke-width="2"/>
+<text x="313.5" y="2000.64" font-size="24" font-weight="600" fill="#1D47A6" text-anchor="middle">Job {name}-policy-validation</text>
+<text x="110" y="2045.2" font-size="20" font-weight="400" fill="#55606E">spec.policyOverrides</text>
+<rect x="110" y="2066" width="697" height="48" fill="#FDFCF9" stroke="#2457C5" stroke-width="2"/>
+<path d="M165.76 2066 V2114 M751.24 2066 V2114" fill="none" stroke="#2457C5" stroke-width="2"/>
+<text x="458.5" y="2098.64" font-size="24" font-weight="600" fill="#1D47A6" text-anchor="middle">Jobs {name}-db-expand, -db-migrate, -db-contract</text>
+<text x="110" y="2143.2" font-size="20" font-weight="400" fill="#55606E">during a release upgrade</text>
+<rect x="905" y="1808" width="472" height="48" fill="#FDFCF9" stroke="#2457C5" stroke-width="2"/>
+<path d="M942.76 1808 V1856 M1339.24 1808 V1856" fill="none" stroke="#2457C5" stroke-width="2"/>
+<text x="1141" y="1840.64" font-size="24" font-weight="600" fill="#1D47A6" text-anchor="middle">CronJob {name}-fernet-rotate</text>
+<text x="905" y="1893.2" font-size="20" font-weight="400" fill="#55606E">ServiceAccount, Role and RoleBinding</text>
+<text x="905" y="1919.2" font-size="20" font-weight="400" fill="#55606E">of the same name</text>
+<path d="M1285 1900 H1639 L1655 1916 V1952 H1285 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
+<polyline points="1639,1900 1639,1916 1655,1916" fill="none" stroke="#B0387F" stroke-width="2"/>
+<text x="1470" y="1934.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">{name}-fernet-keys-rotation</text>
+<rect x="905" y="1976" width="472" height="48" fill="#FDFCF9" stroke="#2457C5" stroke-width="2"/>
+<path d="M942.76 1976 V2024 M1339.24 1976 V2024" fill="none" stroke="#2457C5" stroke-width="2"/>
+<text x="1141" y="2008.64" font-size="24" font-weight="600" fill="#1D47A6" text-anchor="middle">CronJob {name}-credential-rotate</text>
+<text x="905" y="2061.2" font-size="20" font-weight="400" fill="#55606E">ServiceAccount, Role and RoleBinding</text>
+<text x="905" y="2087.2" font-size="20" font-weight="400" fill="#55606E">of the same name</text>
+<path d="M1285 2068 H1669 L1685 2084 V2120 H1285 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
+<polyline points="1669,2068 1669,2084 1685,2084" fill="none" stroke="#B0387F" stroke-width="2"/>
+<text x="1485" y="2102.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">{name}-credential-keys-rotation</text>
+<rect x="905" y="2144" width="389" height="48" fill="#FDFCF9" stroke="#2457C5" stroke-width="2"/>
+<path d="M936.12 2144 V2192 M1262.88 2144 V2192" fill="none" stroke="#2457C5" stroke-width="2"/>
+<text x="1099.5" y="2176.64" font-size="24" font-weight="600" fill="#1D47A6" text-anchor="middle">CronJob {name}-trust-flush</text>
+<text x="905" y="2271.2" font-size="20" font-weight="400" fill="#55606E">spec.passwordRotation.enabled</text>
+<rect x="905" y="2290" width="564" height="48" fill="#FDFCF9" stroke="#2457C5" stroke-width="2"/>
+<path d="M950.12 2290 V2338 M1423.88 2290 V2338" fill="none" stroke="#2457C5" stroke-width="2"/>
+<text x="1187" y="2322.64" font-size="24" font-weight="600" fill="#1D47A6" text-anchor="middle">CronJob {name}-admin-password-rotate</text>
+<text x="905" y="2367.2" font-size="20" font-weight="400" fill="#55606E">mounts its script, and the</text>
+<text x="905" y="2393.2" font-size="20" font-weight="400" fill="#55606E">trust bundle when one is named</text>
+<path d="M1285 2382 H1689 L1705 2398 V2434 H1285 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
+<polyline points="1689,2382 1689,2398 1705,2398" fill="none" stroke="#B0387F" stroke-width="2"/>
+<text x="1495" y="2416.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">{name}-admin-password-rotation</text>
+<path d="M905 2446 H1269 L1285 2462 V2498 H905 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
+<polyline points="1269,2446 1269,2462 1285,2462" fill="none" stroke="#B0387F" stroke-width="2"/>
+<text x="1095" y="2480.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">{name}-admin-password-next</text>
+<rect x="905" y="2510" width="545" height="48" rx="20" fill="#2B3440"/>
+<text x="1177.5" y="2542.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">PushSecret {name}-admin-password-backup</text>
+<polyline points="185,486 185,512" fill="none" stroke="#7D8794" stroke-width="2"/>
+<polygon points="185,470 180.3,478 185,486 189.7,478" fill="#7D8794"/>
+<polyline points="722,736 570,736 570,1282 360.5,1282" fill="none" stroke="#B0387F" stroke-width="3" stroke-dasharray="9 6"/>
+<polygon points="350,1282 365,1289.2 365,1274.8" fill="#B0387F"/>
+<polyline points="722,836 586,836 586,1318 360.5,1318" fill="none" stroke="#B0387F" stroke-width="3" stroke-dasharray="9 6"/>
+<polygon points="350,1318 365,1325.2 365,1310.8" fill="#B0387F"/>
+<polyline points="1092,982 602,982 602,1354 360.5,1354" fill="none" stroke="#B0387F" stroke-width="3" stroke-dasharray="9 6"/>
+<polygon points="350,1354 365,1361.2 365,1346.8" fill="#B0387F"/>
+<polyline points="1086,1438 1086,1356 634,1356 634,1426 360.5,1426" fill="none" stroke="#B0387F" stroke-width="3"/>
+<polygon points="350,1426 365,1433.2 365,1418.8" fill="#B0387F"/>
+<polyline points="1660,1378 1660,1336 618,1336 618,1390 360.5,1390" fill="none" stroke="#B0387F" stroke-width="3"/>
+<polygon points="350,1390 365,1397.2 365,1382.8" fill="#B0387F"/>
+<polyline points="702,1462 350,1462" fill="none" stroke="#7D8794" stroke-width="2"/>
+<text x="362" y="1273.2" font-size="20" font-weight="400" fill="#8A2B63">mount</text>
+<text x="362" y="1309.2" font-size="20" font-weight="400" fill="#8A2B63">mount, sidecar</text>
+<text x="362" y="1345.2" font-size="20" font-weight="400" fill="#8A2B63">mount</text>
+<text x="362" y="1381.2" font-size="20" font-weight="400" fill="#8A2B63">mount</text>
+<text x="362" y="1417.2" font-size="20" font-weight="400" fill="#8A2B63">env</text>
+<polyline points="986,1486 986,1614 790,1614 790,1688" fill="none" stroke="#7D8794" stroke-width="2"/>
+<polyline points="1008,1486 1008,1658 1286,1658 1286,1748" fill="none" stroke="#7D8794" stroke-width="2"/>
+<polyline points="1430,1572 1430,1737.5" fill="none" stroke="#B0387F" stroke-width="3"/>
+<polygon points="1430,1748 1437.2,1733 1422.8,1733" fill="#B0387F"/>
+<text x="1444" y="1721.2" font-size="20" font-weight="400" fill="#8A2B63">mount</text>
+<polyline points="1296,1486 1296,1636 818,1636 818,1677.5" fill="none" stroke="#B0387F" stroke-width="3"/>
+<polygon points="818,1688 825.2,1673 810.8,1673" fill="#B0387F"/>
+<text x="830" y="1677.2" font-size="20" font-weight="400" fill="#8A2B63">env</text>
+<polyline points="1326,1486 1326,1737.5" fill="none" stroke="#B0387F" stroke-width="3"/>
+<polygon points="1326,1748 1333.2,1733 1318.8,1733" fill="#B0387F"/>
+<text x="1340" y="1721.2" font-size="20" font-weight="400" fill="#8A2B63">env</text>
+<polyline points="360,276 54,276 54,1900 79.5,1900" fill="none" stroke="#B0387F" stroke-width="3"/>
+<polygon points="90,1900 75,1892.8 75,1907.2" fill="#B0387F"/>
+<text x="64" y="497.2" font-size="20" font-weight="400" fill="#8A2B63">env</text>
+<polyline points="1325,1856 1325,1889.5" fill="none" stroke="#B0387F" stroke-width="3"/>
+<polygon points="1325,1900 1332.2,1885 1317.8,1885" fill="#B0387F"/>
+<text x="1339" y="1885.2" font-size="20" font-weight="400" fill="#8A2B63">patch</text>
+<polyline points="1325,2024 1325,2057.5" fill="none" stroke="#B0387F" stroke-width="3"/>
+<polygon points="1325,2068 1332.2,2053 1317.8,2053" fill="#B0387F"/>
+<text x="1339" y="2053.2" font-size="20" font-weight="400" fill="#8A2B63">patch</text>
+<polyline points="1325,2338 1325,2371.5" fill="none" stroke="#B0387F" stroke-width="3" stroke-dasharray="9 6"/>
+<polygon points="1325,2382 1332.2,2367 1317.8,2367" fill="#B0387F"/>
+<text x="1339" y="2367.2" font-size="20" font-weight="400" fill="#8A2B63">patch</text>
+<polyline points="1537,300 1537,1370 1306,1370 1306,1427.5" fill="none" stroke="#B0387F" stroke-width="3"/>
+<polygon points="1306,1438 1313.2,1423 1298.8,1423" fill="#B0387F"/>
+<text x="1525" y="1153.2" font-size="20" font-weight="400" fill="#8A2B63" text-anchor="end">the operator builds the URL</text>
+<polyline points="1508,376 1508,836 1452.5,836" fill="none" stroke="#3A4452" stroke-width="3" stroke-dasharray="9 6"/>
+<polygon points="1442,836 1457,843.2 1457,828.8" fill="#3A4452"/>
+<text x="1496" y="497.2" font-size="20" font-weight="400" fill="#2B3440" text-anchor="end">issues</text>
+<polyline points="1267,860 1267,947.5" fill="none" stroke="#B0387F" stroke-width="3" stroke-dasharray="9 6"/>
+<polygon points="1267,958 1274.2,943 1259.8,943" fill="#B0387F"/>
+<text x="1281" y="916.2" font-size="20" font-weight="400" fill="#8A2B63">cert-manager writes</text>
+<polyline points="960,452 960,701.5" fill="none" stroke="#3A4452" stroke-width="3" stroke-dasharray="9 6"/>
+<polygon points="960,712 967.2,697 952.8,697" fill="#3A4452"/>
+<text x="972" y="497.2" font-size="20" font-weight="400" fill="#2B3440">one file per projected backend</text>
+<polyline points="499,452 499,697.5" fill="none" stroke="#3A4452" stroke-width="3" stroke-dasharray="9 6"/>
+<polygon points="499,708 506.2,693 491.8,693" fill="#3A4452"/>
+<text x="511" y="497.2" font-size="20" font-weight="400" fill="#2B3440">accepts the route</text>
+<polyline points="1321,452 1321,701.5" fill="none" stroke="#3A4452" stroke-width="3" stroke-dasharray="9 6"/>
+<polygon points="1321,712 1328.2,697 1313.8,697" fill="#3A4452"/>
+<text x="1309" y="665.2" font-size="20" font-weight="400" fill="#2B3440" text-anchor="end">must be healthy first</text>
+<text x="40" y="2663.2" font-size="20" font-weight="400" fill="#55606E">{name}: the Keystone resource. {hash}: eight hex digits of a hash of the content.</text>
+<text x="40" y="2689.2" font-size="20" font-weight="400" fill="#55606E">The staged rotation behind each patch arrow has a figure of its own.</text>
 </svg>

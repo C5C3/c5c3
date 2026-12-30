@@ -293,7 +293,7 @@ notes](#infrastructurespec) below.
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `database` | [`commonv1.DatabaseSpec`](../keystone/keystone-crd.md#databasespec) | No | managed `clusterRef: openstack-db`, `database: keystone`, `secretRef.name: keystone-db` | MariaDB connection parameters shared by the control plane. Supports managed (`clusterRef`) and brownfield (`host`) modes; exactly one must hold **after defaulting** (enforced by the CRD CEL `XValidation` rule and the validating webhook — see [Validation Rules](#validation-rules)). Optional because the defaulting webhook materializes a managed-mode block when omitted. **`database.secretRef` ownership:** in managed mode this reference is **operator-owned** — `reconcileDBCredentials` materialises a per-ControlPlane DB-credential Secret and the reconciler overrides the projected Keystone CR's `spec.database.secretRef` to point at it, so the `keystone-db` default `secretRef.name` is only a managed-mode convenience name (it is **not** what Keystone consumes and no longer resolves to a cluster Secret). A **brownfield** ControlPlane (`database.host` set, no `clusterRef`) **MUST supply** its own `database.secretRef` Secret out-of-band — the operator projects no ExternalSecret in brownfield mode. See [managed-mode provisioning](#infrastructurespec) below. |
-| `cache` | [`commonv1.CacheSpec`](../keystone/keystone-crd.md#cachespec) | No | managed `clusterRef: openstack-memcached`, `backend: dogpile.cache.pymemcache` | Memcached configuration shared by the control plane. Supports managed (`clusterRef`) and brownfield (`servers`) modes; exactly one must hold **after defaulting** (enforced by the CRD CEL `XValidation` rule and the validating webhook). Optional because the defaulting webhook materializes a managed-mode block when omitted. |
+| `cache` | [`commonv1.CacheSpec`](../keystone/keystone-crd.md#cachespec) | No | managed `clusterRef: openstack-memcached`, `backend: dogpile.cache.pymemcache` | Memcached configuration shared by the control plane. Supports managed (`clusterRef`) and brownfield (`servers`) modes; exactly one must hold **after defaulting** (enforced by the CRD CEL `XValidation` rule and the validating webhook). Optional because the defaulting webhook materializes a managed-mode block when omitted. A managed Memcached serves TLS alone; see [TLS of a managed cache](#cache-tls-phases). |
 | `messaging` | [`*commonv1.MessagingSpec`](#messagingspec) | No | `nil` (the defaulting webhook never materializes the block) | The shared RabbitMQ message bus. **Opt-in**: a ControlPlane that omits the block provisions no broker, and the webhook invents nothing for it, unlike `database` and `cache`. In managed mode (`clusterRef`) the reconciler provisions **one** `RabbitmqCluster` in the ControlPlane's own namespace whether or not a service consumes it: a bus is shared across services by nature, so declaring it is what asks for it. Brownfield mode (`secretRef`) attaches to an existing broker and provisions nothing. Adding the block to a live ControlPlane is allowed; removing it is rejected in **both** modes. See [MessagingSpec](#messagingspec). |
 | `databaseClearText` | `string` (`WaitForOrders` \| `Refuse`) | No | `WaitForOrders` | When a managed MariaDB that an earlier version of the operator created starts to refuse clear text. The operator first moves it to certificates of the ControlPlane's CA and waits until every service and OpenBao connect with TLS. `WaitForOrders` then also waits until no [`MariaDBDatabase`](./mariadbdatabase-crd.md) order is left on the MariaDB, because the operator cannot tell how the consumers of an order connect. `Refuse` skips that wait. Setting the field back does not make a MariaDB accept clear text again. A MariaDB that this version creates refuses clear text from the start, whatever the value. `database.tls.mode: disabled` turns the encryption off instead. See [reconcileDatabaseTLS](./controlplane-reconciler.md#reconciledatabasetls). |
 | `messagingClearText` | `string` (`WaitForOrders` \| `Refuse`) | No | `WaitForOrders` | When a managed bus that an earlier version of the operator created starts to refuse clear text. The operator first gives the bus a certificate of the ControlPlane's CA and waits until every service connects with TLS. `WaitForOrders` then also waits until no [`RabbitMQVhost`](./rabbitmqvhost-crd.md) order is left on the bus, because the operator cannot tell how the consumers of an order connect. `Refuse` skips that wait, and the `port` an order delivers moves to the TLS listener. A bus that this version creates refuses clear text from the start, whatever the value. `messaging.tls.mode: disabled` turns the encryption off instead. See [reconcileMessagingTLS](./controlplane-reconciler.md#reconcilemessagingtls). |
@@ -329,6 +329,38 @@ re-projected in place, in both directions, onto every Memcached the ControlPlane
 owns, whether in its own namespace, in a service namespace, or on a target
 cluster. The container resources and placement of the managed instances come
 from `spec.sizing.database`, `.cache`, and `.messaging`.
+
+### TLS of a managed cache {#cache-tls-phases}
+
+Every Memcached the ControlPlane owns serves TLS with a certificate of the ControlPlane's
+[certificate authority](#certificateauthorityspec), and every service verifies it. That
+holds for `spec.infrastructure.cache` and for the `cache` of every
+`dedicatedBackingServices` block. A managed block needs no `tls`. The optional
+[`tls`](../keystone/keystone-crd.md#cachetlsspec) changes this:
+
+| Cache block | Memcached | Services |
+| --- | --- | --- |
+| `clusterRef`, no `tls` | TLS | Verify it with the CA certificates of the ControlPlane |
+| `clusterRef` with `tls.mode: disabled` | Clear text | Connect in clear text |
+| `clusterRef` with `tls.caBundleSecretRef` | TLS | Verify it with the Secret you name, as soon as that Secret holds every CA certificate of the ControlPlane |
+| `servers` with or without `tls` | Yours | Take the block as it is |
+
+A `caBundleSecretRef` names a Secret in the namespace of each service that uses the block,
+on the cluster that service runs on. The ControlPlane does not copy it.
+
+A Memcached that existed before the ControlPlane used it is adopted. The operator never
+writes it, and the services read its TLS as
+[Resolution](../keystone/keystone-crd.md#cache-tls-resolution) describes. If it serves no
+TLS, set `spec.security.tls` on it or `tls.mode: disabled` in the block.
+
+The port of a Memcached speaks TLS or clear text and never both. A Memcached that an
+earlier version of the operator created therefore moves in phases, with a second Memcached
+that serves the services meanwhile. `status.cacheTLS` holds the phase of each Memcached,
+and [reconcileCacheTLS](./controlplane-reconciler.md#reconcilecachetls) describes them.
+[Operator upgrade: cache TLS](../../guides/day-2-operations.md#operator-upgrade-cache-tls)
+says what to do before an upgrade, and how to go back to clear text.
+
+A Memcached on a target cluster needs cert-manager and memcached-operator v0.11.0 there.
 
 > **`database.secretRef` is operator-owned in managed mode.** The
 > `DatabaseSpec` is projected onto the Keystone CR verbatim **except** for its
@@ -929,6 +961,7 @@ password to another namespace or cluster. It reads these Secrets:
 | `adoption.fernetKeysSecretRef`, `adoption.credentialKeysSecretRef` | the Keystone namespace on the Keystone's cluster |
 | `spec.infrastructure.database.secretRef` | the same |
 | `spec.infrastructure.database.tls.caBundleSecretRef`, `.clientCertSecretRef` | the same |
+| `spec.infrastructure.cache.tls.caBundleSecretRef` | the same, and the namespace of every other service that uses the shared cache |
 | `databaseMove.source.secretRef`, `databaseMove.source.adminSecretRef`, `databaseMove.source.tls.caBundleSecretRef`, `.clientCertSecretRef` | the same |
 | `spec.korc.adminCredential.passwordSecretRef` | the ControlPlane's namespace on the management cluster, and a second copy in the Keystone namespace on the Keystone's cluster |
 
@@ -3761,6 +3794,7 @@ the kind/name and applies it.
 | `certificateAuthority` | [`*CertificateAuthorityStatus`](#certificateauthoritystatus) | The issuer in use, the Secret of the trust bundle, and the CA certificates of the issuer the bundle holds. Nil in External mode. A pass that waits or fails keeps the values of the last good one. |
 | `apiTLS` | [`*APITLSStatus`](#apitlsstatus) | How far the service APIs have come on the way to HTTPS or back. Nil in External mode, before the first pass that projects a service, and while a [database move](#the-database-move) that began before the first phase copies its last writes. See [APITLSReady](#apitlsready). |
 | `databaseTLS` | [`[]DatabaseInstanceTLSStatus`](#databaseinstancetlsstatus) | The TLS state of each managed MariaDB, the shared one and every dedicated one. A `listType=map` list keyed by `namespace` and `name`. See [DatabaseTLSReady](#databasetlsready). |
+| `cacheTLS` | [`[]CacheInstanceTLSStatus`](#cacheinstancetlsstatus) | The TLS state of each managed Memcached, the shared one and every dedicated one. A `listType=map` list keyed by `namespace` and `name`. Empty without a managed cache. See [CacheTLSReady](#cachetlsready). |
 | `messagingTLS` | [`*MessagingBusTLSStatus`](#messagingbustlsstatus) | The TLS state of the managed `RabbitmqCluster`. Nil without a managed bus, and while the `RabbitmqCluster` does not exist. See [MessagingTLSReady](#messagingtlsready). |
 | `namespaceAssignments` | [`[]NamespaceAssignmentStatus`](#namespaceassignmentstatus) | What each `spec.namespaceAssignments` entry resolves to, one entry per spec entry and in spec order. A `listType=atomic` list, empty when the spec assigns no namespace. See [NamespaceAssignmentsReady](#namespaceassignmentsready). |
 
@@ -3916,6 +3950,14 @@ it after a return to the source and after the block is removed.
 | `since` | `metav1.Time` | When the MariaDB entered the phase. In a rollout phase it moves on while `spec.updateStrategy.type: Never` of the MariaDB keeps the rollout from starting. |
 | `trustedSince` | `*metav1.Time` | From when on every pod of the MariaDB trusted the CA certificates of the ControlPlane. Set in `TrustRollout` only, which ends five minutes later. |
 
+### CacheInstanceTLSStatus
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `namespace`, `name` | `string` | The Memcached. |
+| `phase` | `string` | `BridgeRollout`, `WaitingForServices`, `EnforcementRollout`, `WaitingForReturn`, `Enforced`, `ClearTextRollout`, `Disabled` or `Adopted`. The schema has no enum, because later versions may add phases. [reconcileCacheTLS](./controlplane-reconciler.md#reconcilecachetls) describes each. |
+| `since` | `metav1.Time` | When the Memcached entered the phase. |
+
 ### MessagingBusTLSStatus
 
 | Field | Type | Description |
@@ -4069,7 +4111,10 @@ source of truth.
 > MariaDB it owns
 > ([reconcileDatabaseTLS](./controlplane-reconciler.md#reconciledatabasetls)). A
 > `tls` block here overrides the clients, and only `mode: disabled` also reaches
-> the MariaDB. The ControlPlane applies every child on
+> the MariaDB. The `cache` of a child is the declared block too, except for its
+> `tls` and, during a move, its `clusterRef`: both follow the phase of the
+> Memcached ([TLS of a managed cache](#cache-tls-phases)).
+> The ControlPlane applies every child on
 > each pass, and the child's own defaulting webhook runs on that apply. A child
 > of a ControlPlane stored with a `tls` block and no `mode` therefore takes
 > `require` at the first pass after its operator's upgrade, without a write to
@@ -4308,6 +4353,7 @@ short-circuit on the first error.
 | Image tag release floor | `spec.services.keystone.image.tag`, `spec.services.horizon.image.tag` | `field.Invalid` | The tag the reconciler projects into the Keystone or Horizon child parses as a release below `2026.1`, on create or when an update sets or changes it, with the release-floor message above. The projected tag is the override's tag, or `spec.openStackRelease` when the override is unset, so removing an override while `spec.openStackRelease` is below the floor is rejected. The child's webhook applies the same floor to `spec.image.tag`. An update that keeps a below-floor projected tag is admitted with the release-floor warning for that field. A service projected without an override before and after the update, or on create, is left to the `spec.openStackRelease` rule. Enabling a service without an override while `spec.openStackRelease` is below the floor is rejected, because the new child gets that tag. An override without a tag, or a tag that names no release, passes. **Webhook-only.** |
 | Database mutual exclusivity | `spec.infrastructure.database` | `field.Invalid` | Both `clusterRef` and `host` set, or neither (`(clusterRef != nil) == (host != "")`). Defense-in-depth alongside the CEL `XValidation` rule on `commonv1.DatabaseSpec`. |
 | Cache mutual exclusivity | `spec.infrastructure.cache` | `field.Invalid` | Both `clusterRef` and `servers` set, or neither (`(clusterRef != nil) == (len(servers) > 0)`). Defense-in-depth alongside the CEL `XValidation` rule on `commonv1.CacheSpec`. |
+| Cache TLS caBundleSecretRef required | `spec.infrastructure.cache.tls.caBundleSecretRef`, `spec.services.<service>.dedicatedBackingServices.cache.tls.caBundleSecretRef` | `field.Required` | A `tls` block beside `servers` without a CA reference, unless `mode` is `disabled`, or a reference with an empty `name` on either kind of cache. Defense-in-depth alongside the CEL `XValidation` rule on `commonv1.CacheSpec` and the `MinLength` marker. The enum of `tls.mode` is checked by the schema alone. |
 | Messaging mutual exclusivity | `spec.infrastructure.messaging` | `field.Invalid` | The block is present with both `clusterRef` and `secretRef` set, or with neither. Defense-in-depth alongside the CEL `XValidation` rule on `commonv1.MessagingSpec`; a nil block has nothing to validate, since messaging is opt-in. |
 | Messaging brownfield Secret name required | `spec.infrastructure.messaging.secretRef.name` | `field.Required` | A brownfield `secretRef` with an empty `name`. Mirrors the shared `SecretRefSpec` MinLength marker. |
 | API TLS mode | `spec.apiTLS.mode` | `field.NotSupported` | The mode is neither empty, `verify-full` nor `disabled`. Defense-in-depth alongside the `Enum` marker. |
@@ -4536,7 +4582,10 @@ Two families run, with different gating:
   section or key names in any INI block, and empty or non-Python-identifier
   (`[A-Za-z_][A-Za-z0-9_]*`) setting names in the Horizon block. It rejects the
   operator-owned keys the ControlPlane projects itself, and the options that turn off
-  the verification of an API certificate: `[keystone_authtoken] insecure` of Glance,
+  the encryption of a cache connection (`[cache] tls_enabled` and `tls_cafile` of
+  every INI service, `[keystone_authtoken] use_oslo_cache` of every service but
+  Keystone, and Horizon's `CACHES` unless its cache block is in clear text), and
+  those that turn off the verification of an API certificate: `[keystone_authtoken] insecure` of Glance,
   Placement and Barbican, Horizon's `OPENSTACK_SSL_NO_VERIFY`, and the options of
   Neutron, Cinder and Nova named below. The others are Glance's
   `[keystone_authtoken] password`, its six `[import_filtering_opts]` keys
@@ -4565,12 +4614,14 @@ Two families run, with different gating:
   and with backend `Cache` its `SESSION_CACHE_ALIAS` and `CACHES`; without the
   block, `SESSION_ENGINE` is admitted with a warning. Every other operator-owned key is honored but produces an admission
   warning naming the key, its owner, its impact, and the contributing block
-  path(s). One exception runs the other way: on update, a Rejected key of any service
-  but Keystone that the stored ControlPlane already carried with the same value is
-  admitted with a warning instead. An option can become Rejected in a later version of
-  the operator, as the ones that turn off the verification did. Refusing such a key on
+  path(s). One exception runs the other way: on update, a Rejected key that the stored
+  ControlPlane already carried with the same value is admitted with a warning
+  instead, except for Keystone's `[federation] trusted_dashboard`. An option can
+  become Rejected in a later version of the operator, as the ones that turn off the
+  verification or the encryption did. Refusing such a key on
   every update, the finalizer removal on delete included, would leave the ControlPlane
-  with no update to remove it through. A new or changed value is still rejected.
+  with no update to remove it through. A new or changed value is still rejected. The services do not render a stored
+  cache option while their cache serves TLS.
 - **Option catalog** — on every create, and on update **only when a catalog input
   changed**: either INI block, `spec.openStackRelease`, `services.keystone.image`,
   the set of sections `services.neutron.servicePlugins` declares, or a
