@@ -1084,6 +1084,21 @@ test_changes_job_gates_matrix_jobs() {
     assert_contains "the svc_${svc} filter covers the pymemcache helper" \
       "$(path_filters | yq_raw ".svc_${svc}[]" - || true)" "tests/lib/pymemcache.sh"
   done
+  # Both jobs that build a service image compare its option catalog, and a
+  # catalog edited on its own starts the run that does.
+  local job gate
+  for svc in keystone glance placement barbican neutron cinder nova; do
+    for job in build-service-images verify-service-images; do
+      gate=$(yq_raw ".jobs[\"${job}\"].steps[] | select(.name == \"Verify option catalog\") | .if" "$WORKFLOW" || true)
+      assert_contains "${job} verifies the ${svc} option catalog" "$gate" "matrix.service == '${svc}'"
+    done
+    assert_contains "the pull-request trigger names the ${svc} catalogs" \
+      "$pr_paths" "operators/${svc}/api/v1alpha1/catalogs/**"
+    assert_contains "the push trigger names the ${svc} catalogs" \
+      "$push_paths" "operators/${svc}/api/v1alpha1/catalogs/**"
+    assert_contains "the svc_${svc} filter covers the ${svc} catalogs" \
+      "$(path_filters | yq_raw ".svc_${svc}[]" - || true)" "operators/${svc}/api/v1alpha1/catalogs/**"
+  done
   # verify_keystone.sh runs hack/keystone-preflight.py tables, so a change
   # of its RELEASES table runs the Keystone image check on its pull request.
   assert_contains "the pull-request trigger names the Keystone preflight" \

@@ -116,3 +116,16 @@ func TestCinderOptionCatalogForRelease(t *testing.T) {
 		g.Expect(catalog).To(gomega.BeNil(), "release %q must return a nil catalog", rel)
 	}
 }
+
+// TestCinderOptionCatalogs_ListTheCacheTLSOptions pins the options the operator renders
+// while the Memcached of a CR serves TLS. The webhook reports an extraConfig option the
+// catalog lacks as unknown.
+func TestCinderOptionCatalogs_ListTheCacheTLSOptions(t *testing.T) {
+	g := gomega.NewWithT(t)
+
+	g.Expect(optionCatalogs).To(gomega.HaveLen(2))
+	for rel, catalog := range optionCatalogs {
+		g.Expect(catalog.Sections["cache"].Opts).To(gomega.ContainElements("tls_enabled", "tls_cafile"), "release %s", rel)
+		g.Expect(catalog.Sections["keystone_authtoken"].Opts).To(gomega.ContainElement("use_oslo_cache"), "release %s", rel)
+	}
+}

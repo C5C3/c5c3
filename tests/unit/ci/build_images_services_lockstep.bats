@@ -160,7 +160,7 @@ listed() {
 }
 
 # ---------------------------------------------------------------------------
-# Test 4: the option-catalog check is wired for cinder and nova
+# Test 4: the option-catalog check is wired for every service with a catalog
 # ---------------------------------------------------------------------------
 test_catalog_check_is_wired() {
   local service="$1"
@@ -188,7 +188,7 @@ test_catalog_check_is_wired() {
   assert_contains "the svc_${service} filter covers the ${service} catalogs" \
     "$filter" "operators/${service}/api/v1alpha1/catalogs/**"
 }
-for service in cinder nova; do
+for service in keystone glance placement barbican neutron cinder nova; do
   bats_test_function --description "build-images.yaml checks the ${service} option catalog" \
     -- test_catalog_check_is_wired "$service"
 done

@@ -386,6 +386,7 @@
         "service_token_roles_required",
         "service_type",
         "token_cache_time",
+        "use_oslo_cache",
         "www_authenticate_uri"
       ]
     },

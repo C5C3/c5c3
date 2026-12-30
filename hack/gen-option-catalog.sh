@@ -76,14 +76,20 @@ fi
 # ---------------------------------------------------------------------------
 # 3. Map the service to one or more oslo-config-generator config paths, to the
 #    number of sections a complete extraction must yield, and to the namespaces
-#    to drop from the generator config. That floor catches a truncated generator
-#    run, and it is per service because a full run yields very different counts:
-#    keystone registers 44 sections, glance 30 and barbican 22, so 10 is a loose
-#    guard for all three, while placement registers 9 on 2026.1 and 2026.2.
+#    to drop from the generator config or to add to it. That floor catches a
+#    truncated generator run, and it is per service because a full run yields
+#    very different counts: keystone registers 44 sections, glance 31 and
+#    barbican 23 or 24, so 10 is a loose guard for all three, while placement
+#    registers 10 on 2026.1 and 2026.2.
+#    ADD_NAMESPACES lists what the image reads and the upstream generator config
+#    does not name. For glance, placement, barbican and cinder that is
+#    oslo.cache: keystonemiddleware builds the token cache from [cache] with
+#    use_oslo_cache, which the operators render for a Memcached with TLS.
 #    Every service but neutron maps to a single path; neutron unions three
 #    per-process generator files, see its case below.
 # ---------------------------------------------------------------------------
 DROP_NAMESPACES=""
+ADD_NAMESPACES=""
 case "${SERVICE}" in
   keystone)
     GEN_CONFIG_PATHS="config-generator/keystone.conf"
@@ -92,10 +98,12 @@ case "${SERVICE}" in
   glance)
     GEN_CONFIG_PATHS="etc/oslo-config-generator/glance-api.conf"
     MIN_SECTIONS=10
+    ADD_NAMESPACES="oslo.cache"
     ;;
   placement)
     GEN_CONFIG_PATHS="etc/placement/config-generator.conf"
     MIN_SECTIONS=8
+    ADD_NAMESPACES="oslo.cache"
     ;;
   barbican)
     GEN_CONFIG_PATHS="etc/oslo-config-generator/barbican.conf"
@@ -105,6 +113,7 @@ case "${SERVICE}" in
     # generator run. The catalog describes what the shipped image accepts, and a
     # plugin the image cannot load accepts nothing.
     DROP_NAMESPACES="barbican.plugin.secret_store.kmip"
+    ADD_NAMESPACES="oslo.cache"
     ;;
   neutron)
     # neutron splits its options across per-process generator configs. The
@@ -132,6 +141,7 @@ case "${SERVICE}" in
     # same loose floor keystone, glance, barbican and neutron use.
     GEN_CONFIG_PATHS="tools/config/cinder-config-generator.conf"
     MIN_SECTIONS=10
+    ADD_NAMESPACES="oslo.cache"
     ;;
   nova)
     # nova ships a single generator config, etc/nova/nova-config-generator.conf,
@@ -195,11 +205,17 @@ done
 #    are the DROP_NAMESPACES entries: a namespace the image registers but cannot
 #    import aborts the whole generator run. A namespace the image does not
 #    register at all is left in and reaches the stevedore warning path in step 7.
+#    An ADD_NAMESPACES entry follows the upstream ones, unless they name it.
 # ---------------------------------------------------------------------------
 NAMESPACE_LINES="$(grep -E '^[[:space:]]*namespace[[:space:]]*=' "${WORK_DIR}/upstream.conf" | awk '!seen[$0]++' || true)"
 for NAMESPACE in ${DROP_NAMESPACES}; do
   NAMESPACE_LINES="$(printf '%s\n' "${NAMESPACE_LINES}" |
     grep -vE "^[[:space:]]*namespace[[:space:]]*=[[:space:]]*${NAMESPACE}[[:space:]]*$" || true)"
+done
+for NAMESPACE in ${ADD_NAMESPACES}; do
+  if ! grep -qE "^[[:space:]]*namespace[[:space:]]*=[[:space:]]*${NAMESPACE}[[:space:]]*$" <<<"${NAMESPACE_LINES}"; then
+    NAMESPACE_LINES="${NAMESPACE_LINES}"$'\n'"namespace = ${NAMESPACE}"
+  fi
 done
 {
   echo "[DEFAULT]"

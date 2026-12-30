@@ -18,6 +18,8 @@ name: Build Images
       - hack/gen-option-catalog.sh
       - operators/keystone/api/v1alpha1/catalogs/**
       - operators/glance/api/v1alpha1/catalogs/**
+      - operators/placement/api/v1alpha1/catalogs/**
+      - operators/barbican/api/v1alpha1/catalogs/**
       - operators/neutron/api/v1alpha1/catalogs/**
       - operators/cinder/api/v1alpha1/catalogs/**
       - operators/nova/api/v1alpha1/catalogs/**
@@ -75,6 +77,8 @@ name: Build Images
       - hack/keystone-preflight.py
       - operators/keystone/api/v1alpha1/catalogs/**
       - operators/glance/api/v1alpha1/catalogs/**
+      - operators/placement/api/v1alpha1/catalogs/**
+      - operators/barbican/api/v1alpha1/catalogs/**
       - operators/neutron/api/v1alpha1/catalogs/**
       - operators/cinder/api/v1alpha1/catalogs/**
       - operators/nova/api/v1alpha1/catalogs/**
@@ -199,12 +203,14 @@ jobs:
               - 'images/placement/**'
               - 'nix/locks/*/placement/**'
               - 'patches/placement/**'
+              - 'operators/placement/api/v1alpha1/catalogs/**'
               - 'tests/container-images/verify_placement.sh'
               - 'tests/lib/pymemcache.sh'
             svc_barbican:
               - 'images/barbican/**'
               - 'nix/locks/*/barbican/**'
               - 'patches/barbican/**'
+              - 'operators/barbican/api/v1alpha1/catalogs/**'
               - 'tests/container-images/verify_barbican.sh'
               - 'tests/lib/pymemcache.sh'
             svc_neutron:
@@ -1464,7 +1470,7 @@ jobs:
           release: ${{ matrix.release }}
 
       - name: Verify option catalog
-        if: github.event_name == 'pull_request' && (matrix.service == 'keystone' || matrix.service == 'glance' || matrix.service == 'neutron' || matrix.service == 'cinder' || matrix.service == 'nova')
+        if: github.event_name == 'pull_request' && (matrix.service == 'keystone' || matrix.service == 'glance' || matrix.service == 'placement' || matrix.service == 'barbican' || matrix.service == 'neutron' || matrix.service == 'cinder' || matrix.service == 'nova')
         env:
           MATRIX_SERVICE: ${{ matrix.service }}
           MATRIX_RELEASE: ${{ matrix.release }}
@@ -1614,7 +1620,7 @@ jobs:
           bash "tests/container-images/verify_${SERVICE_NAME}.sh" "$IMAGE_REF"
 
       - name: Verify option catalog
-        if: matrix.service == 'keystone' || matrix.service == 'glance' || matrix.service == 'neutron' || matrix.service == 'cinder' || matrix.service == 'nova'
+        if: matrix.service == 'keystone' || matrix.service == 'glance' || matrix.service == 'placement' || matrix.service == 'barbican' || matrix.service == 'neutron' || matrix.service == 'cinder' || matrix.service == 'nova'
         env:
           MATRIX_SERVICE: ${{ matrix.service }}
           MATRIX_RELEASE: ${{ matrix.release }}
