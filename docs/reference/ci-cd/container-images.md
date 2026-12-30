@@ -1131,6 +1131,37 @@ and that one request under `SIMULTANEOUS_SESSIONS = "disconnect"` records the
 get and the set of `user_pk_None_restrict`. The patches need no operator
 configuration. Upstream status: not yet proposed.
 
+**Source patch:**
+`patches/horizon/2026.1/0005-share-one-tls-context-between-all-sessions-of-a-process.patch`
+and its 2026.2 twin
+`patches/horizon/2026.2/0005-share-one-tls-context-between-all-sessions-of-a-process.patch`
+give the `https://` sessions that a Horizon process keeps one TLS context
+(#2150).
+Upstream Horizon builds a session for every request that needs an OpenStack API,
+and each session loads the CA certificates into a TLS context of its own. OpenSSL
+keeps them outside the Python heap, about 0.65 MiB for 119 certificates, and a
+context stays until Python's garbage collector frees its session. Under uWSGI
+with two processes and four threads, 140 logins with two pages each took the
+memory of horizon 25.7.3 from 222 to 443 MiB over `https://`. With the patch it
+went from 214 to 241 MiB, and over `http://` from 216 to 228 MiB. The patches add
+`openstack_auth/tls.py`. Its `SharedContextAdapter` gives a connection the
+context that the process has loaded for the CA file, and the sessions for
+Keystone, Placement, Neutron, Nova and Glance use it. cinderclient, and
+neutronclient in 25.7.3, close each session after one request, so none of their
+contexts stays and the patches leave them alone. The context is cached by
+the path and the modification time of the file, so the next session reads a
+changed file. For `OPENSTACK_SSL_NO_VERIFY`, a client certificate, a CA directory
+or a file that does not load, a session builds its own context as it does
+upstream. An `https://` proxy is verified against the same CA file in a context
+of its own, also as upstream. The patches add
+`openstack_auth/tests/unit/test_tls.py` and one test per client under
+`openstack_dashboard/test/unit/api/`. `test_sessions_share_one_tls_context` in
+`tests/container-images/verify_horizon.sh` keeps three sessions of each client
+open in the built image and asserts that they add no context, that connections
+from four threads leave the shared one unchanged, and that a certificate for
+another host name is refused. The patches need no operator configuration.
+Upstream status: not yet proposed.
+
 **Build and verify:**
 
 ```bash

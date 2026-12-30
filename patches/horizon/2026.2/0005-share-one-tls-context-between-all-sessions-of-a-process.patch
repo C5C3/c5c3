@@ -1,0 +1,581 @@
+SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+SPDX-License-Identifier: Apache-2.0
+
+Share one TLS context between all sessions of a process
+
+Horizon builds a new session for every request that needs an OpenStack
+API: `get_session` (openstack_auth/utils.py), and in
+openstack_dashboard/api/ `keystoneclient` (keystone.py), `make_adapter`
+(placement.py), `networkclient` (neutron.py), `cached_novaclient` and
+`computeclient` (_nova.py) and `glanceclient` (glance.py). Each session
+opens its own connection, and for an https:// URL urllib3 loads the CA
+certificates into a TLS context of that connection. OpenSSL keeps them
+outside the Python heap, about 0.65 MiB for 119 certificates. The sessions
+sit in reference cycles, so a context stays until Python's garbage
+collector frees its session, and the collector does not see how large it
+is. Under uWSGI with two processes and four threads, 140 logins with two
+pages each raised the memory of horizon 25.7.3 from 222 to 443 MiB over
+https://, and from 216 to 228 MiB over http://. Horizon pods with a limit
+of 448 MiB were OOMKilled once the service catalog moved to https://
+(#2150).
+
+The patch adds openstack_auth/tls.py. Its `SharedContextAdapter` gives
+each https:// connection the one context that the process has loaded for
+the CA file, and `share_context` mounts the adapter on a session. The
+functions above pass their session through it. The context is cached by
+the path and the modification time of the CA file, so the next session
+reads a changed file, as it does upstream. The adapter leaves the context
+to requests, as upstream, for `OPENSTACK_SSL_NO_VERIFY`, for a client
+certificate, for a CA directory and for a file that does not load. An
+https:// proxy is verified against the same CA file in a context of its
+own, as upstream. The shared context takes the CA file and the ALPN
+protocols once. urllib3 sets both again for every connection, and OpenSSL
+then frees the protocol list that another thread may be copying.
+cinderclient closes each session after one request, so no context of its
+own stays, and the patch leaves it alone. It adds no setting and needs no
+operator configuration.
+
+Tests: no upstream test pins the adapter of these sessions. The patch
+adds openstack_auth/tests/unit/test_tls.py with 14 tests, and one test
+per function to test_keystone.py, test_placement.py, test_neutron.py,
+test_nova.py and test_glance.py in openstack_dashboard/test/unit/api/.
+The test of a function fails when that function does not call
+`share_context`.
+
+Proof: test_sessions_share_one_tls_context in
+tests/container-images/verify_horizon.sh keeps three https:// sessions of
+each client open in the built image and asserts that they add no TLS
+context, that connections from four threads leave the shared one
+unchanged, and that a certificate for another host name is refused.
+
+The 2026.1 twin carries the same change cut from 25.7.3, which has no
+`computeclient`.
+
+Applies to horizon 27.0.0 (2026.2).
+
+Upstream status: not yet proposed.
+
+diff --git a/openstack_auth/tests/unit/test_tls.py b/openstack_auth/tests/unit/test_tls.py
+new file mode 100644
+index 0000000..9dd53e7
+--- /dev/null
++++ b/openstack_auth/tests/unit/test_tls.py
+@@ -0,0 +1,145 @@
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#    http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
++# implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++import os
++import shutil
++import ssl
++import tempfile
++from unittest import mock
++
++from django import test
++from django.test.utils import override_settings
++import requests
++from urllib3.util import ssl_ as urllib3_ssl
++
++from openstack_auth import tls
++from openstack_auth import utils
++
++URL = 'https://keystone.example/v3'
++
++
++class SharedContextTestCase(test.TestCase):
++
++    def setUp(self):
++        super().setUp()
++        tls._load_context.cache_clear()
++        self.dir = tempfile.mkdtemp()
++        self.addCleanup(shutil.rmtree, self.dir)
++        self.ca_file = os.path.join(self.dir, 'ca.pem')
++        shutil.copyfile(requests.certs.where(), self.ca_file)
++
++    def pool_kwargs(self, verify, cert=None):
++        request = requests.Request('GET', URL).prepare()
++        adapter = tls.SharedContextAdapter()
++        return adapter.build_connection_pool_key_attributes(
++            request, verify, cert)[1]
++
++    def test_adapters_share_one_context(self):
++        first = self.pool_kwargs(self.ca_file)
++        second = self.pool_kwargs(self.ca_file)
++        self.assertIsInstance(first['ssl_context'], ssl.SSLContext)
++        self.assertIs(first['ssl_context'], second['ssl_context'])
++        self.assertEqual('CERT_REQUIRED', first['cert_reqs'])
++        self.assertEqual(ssl.CERT_REQUIRED, first['ssl_context'].verify_mode)
++        self.assertEqual(self.ca_file, first['ca_certs'])
++
++    def test_verify_true_uses_the_bundle_of_requests(self):
++        self.assertIs(
++            self.pool_kwargs(True)['ssl_context'],
++            self.pool_kwargs(requests.certs.where())['ssl_context'])
++
++    def test_changed_ca_file_gets_a_new_context(self):
++        before = self.pool_kwargs(self.ca_file)['ssl_context']
++        mtime_ns = os.stat(self.ca_file).st_mtime_ns + 10 ** 9
++        os.utime(self.ca_file, ns=(mtime_ns, mtime_ns))
++        after = self.pool_kwargs(self.ca_file)['ssl_context']
++        self.assertIsInstance(after, ssl.SSLContext)
++        self.assertIsNot(before, after)
++
++    def test_disabled_verification_gets_no_shared_context(self):
++        kwargs = self.pool_kwargs(False)
++        self.assertNotIn('ssl_context', kwargs)
++        self.assertEqual('CERT_NONE', kwargs['cert_reqs'])
++
++    def test_empty_ca_location_gets_no_shared_context(self):
++        self.assertNotIn('ssl_context', self.pool_kwargs(''))
++
++    def test_client_certificate_gets_no_shared_context(self):
++        kwargs = self.pool_kwargs(self.ca_file, ('client.crt', 'client.key'))
++        self.assertNotIn('ssl_context', kwargs)
++        self.assertEqual(self.ca_file, kwargs['ca_certs'])
++
++    def test_empty_client_certificate_shares_the_context(self):
++        self.assertIs(
++            self.pool_kwargs(self.ca_file)['ssl_context'],
++            self.pool_kwargs(self.ca_file, (None, None))['ssl_context'])
++
++    def test_unusable_ca_location_is_left_to_requests(self):
++        empty = os.path.join(self.dir, 'empty.pem')
++        with open(empty, 'w'):
++            pass
++        missing = os.path.join(self.dir, 'missing.pem')
++        for key, location in (('ca_certs', missing),
++                              ('ca_certs', empty),
++                              ('ca_cert_dir', self.dir)):
++            kwargs = self.pool_kwargs(location)
++            self.assertNotIn('ssl_context', kwargs, location)
++            self.assertEqual(location, kwargs[key])
++
++    def test_missing_ca_file_raises_the_error_of_requests(self):
++        missing = os.path.join(self.dir, 'missing.pem')
++        with override_settings(OPENSTACK_SSL_CACERT=missing):
++            client_session = utils.get_session()
++        with self.assertRaisesRegex(OSError, 'suitable TLS CA certificate'):
++            client_session.get(URL, authenticated=False)
++
++    def test_pool_keeps_the_ca_file_for_an_https_proxy(self):
++        adapter = tls.SharedContextAdapter()
++        request = requests.Request('GET', URL).prepare()
++        for verify, ca_file in ((self.ca_file, self.ca_file),
++                                (True, requests.certs.where())):
++            pool = adapter.get_connection_with_tls_context(request, verify)
++            adapter.cert_verify(pool, URL, verify, None)
++            self.assertEqual(ca_file, pool.ca_certs)
++
++    def test_a_connection_leaves_the_context_unchanged(self):
++        context = self.pool_kwargs(self.ca_file)['ssl_context']
++        with mock.patch.multiple(ssl.SSLContext, wrap_socket=mock.DEFAULT,
++                                 set_alpn_protocols=mock.DEFAULT,
++                                 load_verify_locations=mock.DEFAULT) as calls:
++            urllib3_ssl.ssl_wrap_socket(mock.Mock(), ca_certs=self.ca_file,
++                                        server_hostname='keystone.example',
++                                        ssl_context=context)
++        calls['wrap_socket'].assert_called_once()
++        calls['set_alpn_protocols'].assert_not_called()
++        calls['load_verify_locations'].assert_not_called()
++
++    def test_alpn_protocols_are_set_once(self):
++        with mock.patch.object(ssl.SSLContext, 'set_alpn_protocols') as alpn:
++            context = self.pool_kwargs(self.ca_file)['ssl_context']
++            alpn.assert_called_once_with(urllib3_ssl.ALPN_PROTOCOLS)
++            context.set_alpn_protocols(urllib3_ssl.ALPN_PROTOCOLS)
++            alpn.assert_called_once()
++
++    def test_share_context_covers_https_only(self):
++        client_session = requests.Session()
++        http_adapter = client_session.get_adapter('http://keystone.example')
++        self.assertIs(client_session, tls.share_context(client_session))
++        self.assertIsInstance(client_session.get_adapter(URL),
++                              tls.SharedContextAdapter)
++        self.assertIs(http_adapter,
++                      client_session.get_adapter('http://keystone.example'))
++
++    def test_get_session_shares_the_context(self):
++        self.assertIsInstance(utils.get_session().session.get_adapter(URL),
++                              tls.SharedContextAdapter)
+diff --git a/openstack_auth/tls.py b/openstack_auth/tls.py
+new file mode 100644
+index 0000000..756a9b3
+--- /dev/null
++++ b/openstack_auth/tls.py
+@@ -0,0 +1,79 @@
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#    http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
++# implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++import functools
++import os
++import ssl
++
++from keystoneauth1 import session
++import requests
++from urllib3.util import ssl_ as urllib3_ssl
++
++
++# A process uses one or two CA files. The bound drops the contexts of replaced
++# versions, about 0.65 MiB each.
++@functools.lru_cache(maxsize=4)
++def _load_context(ca_file, mtime_ns):
++    """Load a CA file into a TLS context, once for each version of the file.
++
++    mtime_ns is only part of the cache key: a changed file is loaded again.
++    """
++    context = urllib3_ssl.create_urllib3_context(cert_reqs=ssl.CERT_REQUIRED)
++    context.load_verify_locations(cafile=ca_file)
++    context.set_alpn_protocols(urllib3_ssl.ALPN_PROTOCOLS)
++    # urllib3 sets the same protocols again for every connection. OpenSSL then
++    # frees the list that another thread may be copying for its connection.
++    context.set_alpn_protocols = lambda protocols: None
++    # It also loads the CA file of the connection pool into the context again.
++    context.load_verify_locations = lambda *args, **kwargs: None
++    return context
++
++
++def _shared_context(verify, cert):
++    """Return the context of the process, or None to leave TLS to requests."""
++    # glanceclient passes (None, None) for no client certificate.
++    if not verify or (cert and any(cert)):
++        return None
++    ca_file = requests.certs.where() if verify is True else verify
++    try:
++        return _load_context(ca_file, os.stat(ca_file).st_mtime_ns)
++    except OSError:
++        # A directory, or a file that is missing or broken: requests handles
++        # the first and reports the others.
++        return None
++
++
++class SharedContextAdapter(session.TCPKeepAliveAdapter):
++    """Use one TLS context for all sessions of the process.
++
++    Without it every connection loads the CA certificates into a context of
++    its own, and the context lives until the garbage collector frees the
++    session.
++    """
++
++    def build_connection_pool_key_attributes(self, request, verify, cert=None):
++        host_params, pool_kwargs = (
++            super().build_connection_pool_key_attributes(
++                request, verify, cert))
++        context = _shared_context(verify, cert)
++        if context is not None:
++            # The CA file stays on the pool: urllib3 verifies an https:// proxy
++            # against it, in a context of its own.
++            pool_kwargs['ssl_context'] = context
++        return host_params, pool_kwargs
++
++
++def share_context(client_session):
++    """Let a keystoneauth or requests session use the shared TLS context."""
++    client_session.mount('https://', SharedContextAdapter())
++    return client_session
+diff --git a/openstack_auth/utils.py b/openstack_auth/utils.py
+index c0bf43b..19140d0 100644
+--- a/openstack_auth/utils.py
++++ b/openstack_auth/utils.py
+@@ -27,6 +27,7 @@ from keystoneauth1 import token_endpoint
+ from keystoneclient.v3 import client as client_v3
+ 
+ from openstack_auth import defaults
++from openstack_auth import tls
+ 
+ LOG = logging.getLogger(__name__)
+ 
+@@ -126,7 +127,7 @@ def get_session(**kwargs):
+         verify = False
+ 
+     kwargs.setdefault('timeout', settings.OPENSTACK_REQUEST_TIMEOUT)
+-    return session.Session(verify=verify, **kwargs)
++    return tls.share_context(session.Session(verify=verify, **kwargs))
+ 
+ 
+ def get_keystone_client():
+diff --git a/openstack_dashboard/api/_nova.py b/openstack_dashboard/api/_nova.py
+index e0b7a64..ad1af70 100644
+--- a/openstack_dashboard/api/_nova.py
++++ b/openstack_dashboard/api/_nova.py
+@@ -26,6 +26,7 @@ from novaclient import api_versions
+ from novaclient import client as nova_client
+ import openstack
+ 
++from openstack_auth import tls
+ from openstack_auth import utils as auth_utils
+ 
+ from horizon import exceptions as horizon_exceptions
+@@ -187,6 +188,7 @@ def cached_novaclient(request, version=None):
+                            auth_token=token_id,
+                            endpoint_override=nova_url,
+                            timeout=settings.OPENSTACK_REQUEST_TIMEOUT)
++    tls.share_context(c.client.session)
+     return c
+ 
+ 
+@@ -234,6 +236,7 @@ def computeclient(request, microversion=None):
+         verify=verify,
+         timeout=settings.OPENSTACK_REQUEST_TIMEOUT,
+     )
++    tls.share_context(k_session)
+     conn = openstack.connection.Connection(
+         session=k_session,
+         region_name=request.user.services_region,
+diff --git a/openstack_dashboard/api/glance.py b/openstack_dashboard/api/glance.py
+index 73f2292..2951f7e 100644
+--- a/openstack_dashboard/api/glance.py
++++ b/openstack_dashboard/api/glance.py
+@@ -32,6 +32,7 @@ from django.utils.translation import gettext_lazy as _
+ 
+ from glanceclient.v2 import client
+ 
++from openstack_auth import tls
+ 
+ from horizon import messages
+ from horizon.utils.memoized import memoized
+@@ -124,9 +125,11 @@ def glanceclient(request):
+     if settings.OPENSTACK_REQUEST_TIMEOUT is not None:
+         kwargs['timeout'] = settings.OPENSTACK_REQUEST_TIMEOUT
+ 
+-    return api_version['client'].Client(url, token=request.user.token.id,
+-                                        insecure=insecure, cacert=cacert,
+-                                        **kwargs)
++    glance = api_version['client'].Client(url, token=request.user.token.id,
++                                          insecure=insecure, cacert=cacert,
++                                          **kwargs)
++    tls.share_context(glance.http_client.session)
++    return glance
+ 
+ 
+ # Note: Glance is adding more than just public and private in Newton or later
+diff --git a/openstack_dashboard/api/keystone.py b/openstack_dashboard/api/keystone.py
+index 0f1c73c..dc7b462 100644
+--- a/openstack_dashboard/api/keystone.py
++++ b/openstack_dashboard/api/keystone.py
+@@ -29,6 +29,7 @@ from keystoneauth1 import token_endpoint
+ from keystoneclient import exceptions as keystone_exceptions
+ 
+ from openstack_auth import backend
++from openstack_auth import tls
+ from openstack_auth import utils as auth_utils
+ 
+ from horizon import exceptions
+@@ -190,6 +191,7 @@ def keystoneclient(request, admin=False, force_scoped=None):
+             original_ip=remote_addr,
+             verify=verify,
+             timeout=settings.OPENSTACK_REQUEST_TIMEOUT)
++        tls.share_context(keystone_session)
+         conn = client_version['client'].Client(session=keystone_session,
+                                                debug=settings.DEBUG)
+         setattr(request, cache_attr, conn)
+diff --git a/openstack_dashboard/api/neutron.py b/openstack_dashboard/api/neutron.py
+index 9b84670..ba1ff37 100644
+--- a/openstack_dashboard/api/neutron.py
++++ b/openstack_dashboard/api/neutron.py
+@@ -36,6 +36,7 @@ import openstack
+ from openstack import exceptions as sdk_exceptions
+ import requests
+ 
++from openstack_auth import tls
+ from openstack_auth import utils as auth_utils
+ 
+ from horizon import exceptions
+@@ -995,6 +996,7 @@ def networkclient(request):
+         # cert=('/path/to/devstack-cert.crt', '/path/to/devstack-cert.key')
+         # For this new horizon cfg option should be added.
+     )
++    tls.share_context(k_session)
+     c = openstack.connection.Connection(
+         session=k_session,
+         region_name=request.user.services_region,
+diff --git a/openstack_dashboard/api/placement.py b/openstack_dashboard/api/placement.py
+index aac20db..66c9145 100644
+--- a/openstack_dashboard/api/placement.py
++++ b/openstack_dashboard/api/placement.py
+@@ -15,6 +15,8 @@ from keystoneauth1 import adapter
+ from keystoneauth1 import identity
+ from keystoneauth1 import session
+ 
++from openstack_auth import tls
++
+ from openstack_dashboard.api import base
+ 
+ from horizon.utils.memoized import memoized
+@@ -48,8 +50,9 @@ def make_adapter(request):
+     elif settings.OPENSTACK_SSL_CACERT:
+         verify = settings.OPENSTACK_SSL_CACERT
+     return Adapter(
+-        session.Session(auth=auth, verify=verify,
+-                        timeout=settings.OPENSTACK_REQUEST_TIMEOUT),
++        tls.share_context(
++            session.Session(auth=auth, verify=verify,
++                            timeout=settings.OPENSTACK_REQUEST_TIMEOUT)),
+         api_version="placement 1.14",
+     )
+ 
+diff --git a/openstack_dashboard/test/unit/api/test_glance.py b/openstack_dashboard/test/unit/api/test_glance.py
+index e2bb2d5..dac63a1 100644
+--- a/openstack_dashboard/test/unit/api/test_glance.py
++++ b/openstack_dashboard/test/unit/api/test_glance.py
+@@ -21,6 +21,8 @@ from unittest import mock
+ from django.conf import settings
+ from django.test.utils import override_settings
+ 
++from openstack_auth import tls
++
+ from openstack_dashboard import api
+ from openstack_dashboard.api import base
+ from openstack_dashboard.test import helpers as test
+@@ -423,3 +425,14 @@ class GlanceClientTimeoutTests(test.APIMockTestCase):
+         api.glance.glanceclient(self.request)
+         client = mock_version.return_value['client'].Client
+         self.assertNotIn('timeout', client.call_args.kwargs)
++
++
++class GlanceClientTLSContextTests(test.APIMockTestCase):
++
++    @mock.patch.object(api.glance.VERSIONS, 'get_active_version')
++    def test_glanceclient_shares_the_tls_context(self, mock_version):
++        api.glance.glanceclient(self.request)
++        client = mock_version.return_value['client'].Client
++        mount = client.return_value.http_client.session.mount
++        self.assertIsInstance(mount.call_args.args[1],
++                              tls.SharedContextAdapter)
+diff --git a/openstack_dashboard/test/unit/api/test_keystone.py b/openstack_dashboard/test/unit/api/test_keystone.py
+index 5e9426f..b50ad68 100644
+--- a/openstack_dashboard/test/unit/api/test_keystone.py
++++ b/openstack_dashboard/test/unit/api/test_keystone.py
+@@ -22,6 +22,8 @@ from unittest import mock
+ from django.test.utils import override_settings
+ from keystoneclient.v3 import credentials
+ 
++from openstack_auth import tls
++
+ from openstack_dashboard import api
+ from openstack_dashboard import policy
+ from openstack_dashboard.test import helpers as test
+@@ -278,3 +280,13 @@ class KeystoneClientTimeoutTests(test.APIMockTestCase):
+     def test_keystoneclient_without_a_request_timeout(self, mock_session):
+         api.keystone.keystoneclient(self.request)
+         self.assertIsNone(mock_session.call_args.kwargs['timeout'])
++
++
++class KeystoneClientTLSContextTests(test.APIMockTestCase):
++
++    @mock.patch.object(api.keystone.session, 'Session')
++    def test_keystoneclient_shares_the_tls_context(self, mock_session):
++        api.keystone.keystoneclient(self.request)
++        mount = mock_session.return_value.mount
++        self.assertIsInstance(mount.call_args.args[1],
++                              tls.SharedContextAdapter)
+diff --git a/openstack_dashboard/test/unit/api/test_neutron.py b/openstack_dashboard/test/unit/api/test_neutron.py
+index ac202b3..376f2ad 100644
+--- a/openstack_dashboard/test/unit/api/test_neutron.py
++++ b/openstack_dashboard/test/unit/api/test_neutron.py
+@@ -24,6 +24,8 @@ from oslo_utils import uuidutils
+ 
+ from django.test.utils import override_settings
+ 
++from openstack_auth import tls
++
+ from openstack_dashboard import api
+ from openstack_dashboard import policy
+ from openstack_dashboard.test import helpers as test
+@@ -2799,3 +2801,15 @@ class NeutronClientTimeoutTests(test.APIMockTestCase):
+                                                      mock_connection):
+         api.neutron.networkclient(self.request)
+         self.assertIsNone(mock_session.call_args.kwargs['timeout'])
++
++
++class NeutronClientTLSContextTests(test.APIMockTestCase):
++
++    @mock.patch('openstack.connection.Connection')
++    @mock.patch.object(api.neutron.session, 'Session')
++    def test_networkclient_shares_the_tls_context(self, mock_session,
++                                                  mock_connection):
++        api.neutron.networkclient(self.request)
++        mount = mock_session.return_value.mount
++        self.assertIsInstance(mount.call_args.args[1],
++                              tls.SharedContextAdapter)
+diff --git a/openstack_dashboard/test/unit/api/test_nova.py b/openstack_dashboard/test/unit/api/test_nova.py
+index 6d4cc5b..3346962 100644
+--- a/openstack_dashboard/test/unit/api/test_nova.py
++++ b/openstack_dashboard/test/unit/api/test_nova.py
+@@ -34,6 +34,8 @@ from openstack.compute.v2 import keypair as keypair_resource
+ from openstack.compute.v2 import service as service_resource
+ from openstack.test import fakes
+ 
++from openstack_auth import tls
++
+ from horizon import exceptions as horizon_exceptions
+ from openstack_dashboard import api
+ from openstack_dashboard.test import helpers as test
+@@ -1195,3 +1197,22 @@ class NovaClientTimeoutTests(test.APIMockTestCase):
+                                                      mock_connection):
+         api._nova.computeclient(self.request)
+         self.assertIsNone(mock_session.call_args.kwargs['timeout'])
++
++
++class NovaClientTLSContextTests(test.APIMockTestCase):
++
++    @mock.patch.object(api._nova.nova_client, 'Client')
++    def test_novaclient_shares_the_tls_context(self, mock_client):
++        api._nova.novaclient(self.request, version='2.1')
++        mount = mock_client.return_value.client.session.mount
++        self.assertIsInstance(mount.call_args.args[1],
++                              tls.SharedContextAdapter)
++
++    @mock.patch('openstack.connection.Connection')
++    @mock.patch.object(api._nova.session, 'Session')
++    def test_computeclient_shares_the_tls_context(self, mock_session,
++                                                  mock_connection):
++        api._nova.computeclient(self.request)
++        mount = mock_session.return_value.mount
++        self.assertIsInstance(mount.call_args.args[1],
++                              tls.SharedContextAdapter)
+diff --git a/openstack_dashboard/test/unit/api/test_placement.py b/openstack_dashboard/test/unit/api/test_placement.py
+index 585dfd2..f92cc25 100644
+--- a/openstack_dashboard/test/unit/api/test_placement.py
++++ b/openstack_dashboard/test/unit/api/test_placement.py
+@@ -14,6 +14,8 @@ from unittest import mock
+ 
+ from django.test.utils import override_settings
+ 
++from openstack_auth import tls
++
+ from openstack_dashboard import api
+ from openstack_dashboard.test import helpers as test
+ 
+@@ -30,3 +32,13 @@ class PlacementAdapterTimeoutTests(test.APIMockTestCase):
+     def test_make_adapter_without_a_request_timeout(self, mock_session):
+         api.placement.make_adapter(self.request)
+         self.assertIsNone(mock_session.call_args.kwargs['timeout'])
++
++
++class PlacementAdapterTLSContextTests(test.APIMockTestCase):
++
++    @mock.patch.object(api.placement.session, 'Session')
++    def test_make_adapter_shares_the_tls_context(self, mock_session):
++        api.placement.make_adapter(self.request)
++        mount = mock_session.return_value.mount
++        self.assertIsInstance(mount.call_args.args[1],
++                              tls.SharedContextAdapter)
