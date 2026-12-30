@@ -124,6 +124,10 @@ of the Secrets it issues. The types `ca` and `vault` do. An ACME issuer does not
 A `selfSigned` issuer has no CA: each certificate it issues verifies against
 itself only. The ControlPlane reports both as `IssuerHasNoCA`.
 
+The certificate of a Memcached carries DNS names and no common name. An issuer that demands
+a common name, as a `vault` role does by default, refuses the request, and the Memcached
+never gets its Secret. Allow certificates without one there.
+
 Name the issuer and wait until the status shows it:
 
 ```bash
@@ -167,6 +171,20 @@ It accepts no clear text in between. The phases are in the status:
 ```bash
 kubectl get controlplane controlplane -n openstack -o json | jq .status.databaseTLS
 ```
+
+The services read the CA of a Memcached once, when a process starts. The operator
+therefore writes the new issuer into a Memcached only after every service runs with both CA
+certificates, which it hands out in the Secret `openstack-memcached-cache-trust`. The pods
+of the Memcached then restart one after the other. `CacheTLSReady` names the services this
+waits for:
+
+```bash
+kubectl get controlplane controlplane -n openstack \
+  -o jsonpath='{.status.conditions[?(@.type=="CacheTLSReady")].message}{"\n"}'
+```
+
+When a cache block names a bundle of its own in `tls.caBundleSecretRef`, add the new CA
+certificate to that Secret first. Until it holds both, the operator hands out its own.
 
 The RabbitMQ needs no restart. Its nodes and the services read the changed files again
 for new connections, about two minutes after the change, and open connections stay.
@@ -369,6 +387,8 @@ changes.
   connections to the MariaDB and the phases of a change
 - [Operator upgrade: message bus TLS](./day-2-operations.md#operator-upgrade-message-bus-tls):
   how an existing RabbitMQ gets its certificates
+- [Operator upgrade: cache TLS](./day-2-operations.md#operator-upgrade-cache-tls): how an
+  existing Memcached gets its certificate
 - [Operator upgrade: API TLS](./day-2-operations.md#operator-upgrade-api-tls): how the
   APIs of an existing ControlPlane move to HTTPS
 - [The certificate authority on a target cluster](../reference/target-clusters.md#the-certificate-authority-on-a-target-cluster)

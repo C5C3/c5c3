@@ -48,6 +48,10 @@ the examples below resolve on the target: `openstack-db`,
 `openstack-memcached`, `openbao-tenant-store`, `keystone-db`, `keystone-admin`.
 :::
 
+A target cluster that you built yourself needs cert-manager and the memcached-operator in
+version v0.11.0 or later. The Memcached there gets its certificate from an issuer on the
+target, and an older version of the operator has no field for the issuer.
+
 1. **The Keystone image on the target cluster.** The placed workload runs there,
    so that is where its image has to be:
 

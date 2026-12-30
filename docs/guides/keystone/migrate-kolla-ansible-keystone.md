@@ -696,9 +696,11 @@ the source its write access back. The message of `DatabaseMoveReady` says
 Set `cutover` to `Hold`, and the operator copies the database anew.
 
 Before the cutover, check with `helm list -A` that the charts keystone-operator
-and c5c3-operator come from the same CobaltCore OpenStack release. An older
-keystone-operator rejects the switch after the source is frozen. Keystone then
-refuses writes until you upgrade that chart, and there is no way back any more.
+and c5c3-operator come from the same CobaltCore OpenStack release. The operator
+freezes the source once the Keystone resource reports `CacheTLSReady`, and an older
+keystone-operator does not report it. `DatabaseMoveReady` then stays at
+`FreezeInProgress`, and its message says that the source is not frozen. Upgrade that
+chart, and the cutover goes on.
 
 The next patch starts the cutover. The operator takes the write access of
 Keystone's account on the source, waits until the managed MariaDB has every
@@ -763,6 +765,12 @@ until kubectl -n brownfield-kolla get controlplane controlplane-kolla -o json |
   sleep 5
 done
 ```
+
+The ControlPlane creates `kolla-memcached` with TLS, so Keystone moves to an encrypted
+cache in this one step, and `status.cacheTLS` of the ControlPlane shows the phase
+`Enforced`. If the cache block of step 4 has a `tls` block for the former servers, set
+`tls: null` in the same patch. A `caBundleSecretRef` that stays has to hold the CA
+certificate of the ControlPlane, and `mode: disabled` creates the Memcached in clear text.
 
 Keystone then uses nothing of Kolla-Ansible but its load balancer.
 
