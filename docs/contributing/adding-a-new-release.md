@@ -102,6 +102,14 @@ Three more per-release inputs live elsewhere in the tree:
   the client that every service image reports its errors with;
   `tests/container-images/verify_release_config.sh` Test 10 fails when a
   release lacks it.
+
+  Do not copy a line that raises a pin `upper-constraints.txt` has itself, as
+  `keystonemiddleware===` does, without a look at the new release. Such a line
+  moves only if the constraints of the new release pin an older version than
+  the line. Otherwise the copy brings the older version back. The inventory
+  script prints `[INFO]` for such a package while the new file has no line for
+  it, and `tests/container-images/verify_release_config.sh` Test 11 fails when a
+  line is not newer than the pin it replaces.
 - **`patches/<svc>/<version>/`**. Downstream source patches (cinder and
   glance carry some today). `hack/nix-lock.sh` lists them in the lock's
   `sources.json`, and `nix/lib/python-env.nix` applies them as derivation

@@ -272,8 +272,11 @@ for v in ${VERSIONS}; do
   done
 
   header "Constraint overrides (overrides/${v}/constraints.txt)"
+  # ${v} takes its lines over from the release before it. The oldest release
+  # has none and is held against the newest one.
+  prev="${template:-${NEWEST_EXISTING}}"
   uc="releases/${v}/upper-constraints.txt"
-  [[ -f "${uc}" ]] || uc="releases/${NEWEST_EXISTING}/upper-constraints.txt"
+  [[ -f "${uc}" ]] || uc="releases/${prev}/upper-constraints.txt"
   ov="overrides/${v}/constraints.txt"
   found_pin=0
   for svc in ${SERVICES}; do
@@ -286,10 +289,18 @@ for v in ${VERSIONS}; do
   if [[ "${found_pin}" -eq 0 ]]; then
     printf '  [INFO] no service is pinned in %s — no strip line needed\n' "${uc}"
   fi
-  prev_ov="overrides/${NEWEST_EXISTING}/constraints.txt"
-  if [[ "${v}" != "${NEWEST_EXISTING}" && -f "${prev_ov}" ]]; then
+  prev_ov="overrides/${prev}/constraints.txt"
+  if [[ "${v}" != "${prev}" && -f "${prev_ov}" ]]; then
     for pkg in $(grep -E '^[A-Za-z0-9_.-]+===' "${prev_ov}" | sed 's/===.*//'); do
-      check "${ov} pins ${pkg} (as ${prev_ov} does)" grep -qE "^${pkg}===" "${ov}"
+      # When the constraints pin the package as well, the line of ${prev_ov}
+      # raises that pin, and a copy of it could bring an older version back.
+      if [[ -f "${uc}" ]] && grep -qE "^${pkg}===" "${uc}" \
+        && ! grep -qsE "^${pkg}===" "${ov}"; then
+        printf '  [INFO] %s needs a line for %s (as %s has) only if releases/%s/upper-constraints.txt pins an older version\n' \
+          "${ov}" "${pkg}" "${prev_ov}" "${v}"
+      else
+        check "${ov} pins ${pkg} (as ${prev_ov} does)" grep -qE "^${pkg}===" "${ov}"
+      fi
     done
   fi
 

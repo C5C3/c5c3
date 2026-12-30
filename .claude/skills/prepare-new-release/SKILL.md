@@ -39,7 +39,7 @@ with option catalogs. Every hand-maintained row applies once per service.
 | Version validity | `release.ParseRelease`, eight CRD `Pattern` markers, the ControlPlane webhook regexp all accept `YYYY.[12]` | **yes** for the next cadence release (a `YYYY.3` changes all of them) |
 | Release config files | `releases/<version>/{source-refs,test-refs,extra-packages}.yaml`, `upper-constraints.txt`, `test-excludes/` | **no** — created by hand |
 | Option catalogs | `operators/<op>/api/v1alpha1/catalogs/<version>.json` via `hack/gen-option-catalog.sh <op> <version>` (needs the built image) | **no** — the verifier (Test 8) and build-images `--check` fail without them |
-| Constraint overrides | `overrides/<version>/constraints.txt` (`-horizon` strip, `lhafile===` and `sentry-sdk===` pins) via `scripts/apply-constraint-overrides.sh` | **no** — carried over per release |
+| Constraint overrides | `overrides/<version>/constraints.txt` (`-horizon` strip, `lhafile===` and `sentry-sdk===` pins, raised pins such as `keystonemiddleware===`) via `scripts/apply-constraint-overrides.sh` | **no** — carried over per release, a raised pin only if it is newer than the release's own |
 | Service patches | `patches/<svc>/<version>/*.patch` (cinder, glance today) | **no** — a missing dir builds the service unpatched, silently |
 | Tempest config | `tests/tempest/<svc>-<slug>/` for every service in `ALL_TEMPEST_SERVICES` of `hack/ci-generate-tempest-matrix.sh` (keystone, glance, barbican, neutron, cinder, nova) — the generator **hard-fails the whole pipeline** when any one is missing | **no** — six multi-CR directories |
 | Per-release e2e variant | `tests/e2e/<svc>/basic-deployment-<slug>/` for each of the eight services | **no** — hand-cloned, hard-coded names and image refs |
@@ -103,7 +103,13 @@ Copy `releases/<newest>/` as the template and adjust:
   upper-constraints, `lhafile===` pins the glance import plugin's
   reader (`tests/container-images/verify_glance.sh` Test 11), and
   `sentry-sdk===` pins the error reporting client of every service image
-  (`tests/container-images/verify_release_config.sh` Test 10).
+  (`tests/container-images/verify_release_config.sh` Test 10). A line that
+  raises a pin upper-constraints has itself, such as `keystonemiddleware===`,
+  moves to the new release only if that release's constraints pin an older
+  version than the line; otherwise the copy brings an older version back. The
+  inventory marks such a package `[INFO]` while the new file has no line for
+  it, and `verify_release_config.sh` Test 11 fails when a line is not newer
+  than the pin it replaces.
 - **`patches/<svc>/<version>/`** — re-triage every patch of the newest
   release against the new upstream tag: carry it over (it must still
   apply, and `test-service-images` runs the upstream unit suite against
