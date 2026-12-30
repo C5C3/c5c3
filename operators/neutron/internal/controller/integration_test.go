@@ -838,3 +838,34 @@ func TestIntegration_ListenerTLS_WalksToHTTPSAndBack(t *testing.T) {
 		},
 	}.Run(t, ctx)
 }
+
+// TestIntegration_CacheTLS_FollowsTheMemcached gives the Memcached of a running
+// Neutron TLS. The pods keep their clear-text connection until the CR says that it
+// wants TLS and the Memcached serves it.
+func TestIntegration_CacheTLS_FollowsTheMemcached(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+
+	c, ctx, _ := setupEnvTestWithController(t)
+	ns := createTestNamespace(t, ctx, c)
+	createNeutronPrerequisites(t, ctx, c, ns)
+	publishCentral(t, ctx, c, c, integrationCentralName, ns, nil)
+	g.Expect(c.Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "external-bus", Namespace: ns},
+		Data:       map[string][]byte{commonv1.DefaultTransportURLSecretKey: []byte("rabbit://neutron:pw@bus.example.com:5672/")},
+	})).To(Succeed(), "create the transport-URL Secret")
+	g.Expect(c.Create(ctx, commontestutil.CacheTLSServer(ns, "memcached", false))).To(Succeed(), "create the Memcached")
+	neutron := integrationNeutronCR("neutron", ns, integrationCentralName, ns, nil)
+	neutron.Spec.Database.ClusterRef = nil
+	neutron.Spec.Database.Host = "db.example.com"
+	neutron.Spec.Messaging = commonv1.MessagingSpec{SecretRef: &commonv1.SecretRefSpec{Name: "external-bus"}}
+	neutron.Spec.Cache = commonv1.CacheSpec{
+		Backend: commonv1.DefaultCacheBackend, ClusterRef: &corev1.LocalObjectReference{Name: "memcached"},
+		TLS: &commonv1.CacheTLSSpec{Mode: commonv1.CacheTLSModeDisabled},
+	}
+	g.Expect(c.Create(ctx, neutron)).To(Succeed(), "create Neutron CR")
+
+	commontestutil.ExpectCacheTLSFollowsMemcached(t, ctx, commontestutil.CacheTLSFollow{
+		Client: c, CR: neutron, Memcached: "memcached", Deployment: "neutron",
+	})
+}

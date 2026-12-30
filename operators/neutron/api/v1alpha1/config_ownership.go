@@ -13,8 +13,9 @@ import "github.com/c5c3/cobaltcore/internal/common/config"
 // Two rules govern what belongs in either of them:
 //
 //   - The registry is static. A conditionally rendered key — the
-//     [keystone_authtoken] region_name / memcached_servers pair, which
-//     keystoneauth.Section emits only for a CR that configures them, the
+//     [keystone_authtoken] region_name / memcached_servers / use_oslo_cache
+//     keys, which keystoneauth.Section emits only for a CR that configures them,
+//     the [cache] section, which is rendered only for a cache with TLS, the
 //     [DEFAULT] default_log_levels / log_config_append pair, which the renderer
 //     emits only for a CR that sets spec.logging.perLoggerLevels or selects the
 //     json format, or the [DEFAULT] nova_metadata_* pair the agent renders only
@@ -102,6 +103,18 @@ var OwnedConfigKeys = []config.OwnedKey{
 	// inert at runtime. It is Rejected for the same reason transport_url is.
 	{Section: "keystone_authtoken", Key: "password", Rejected: true, OwnedBy: "spec.serviceUser.secretRef", Impact: "the middleware password is env-injected via OS_KEYSTONE_AUTHTOKEN__PASSWORD; a file override is ignored at runtime and copies credential material into the rendered config Secret"},
 	{Section: "keystone_authtoken", Key: "insecure", Rejected: true, OwnedBy: "spec.trustBundleSecretRef", Impact: "true turns off the verification of the Keystone certificate, so any server on the way to it can answer in its place"},
+	{Section: "keystone_authtoken", Key: "use_oslo_cache", Rejected: true, OwnedBy: "spec.cache.tls", Impact: "the middleware reaches a Memcached with TLS only through the [cache] section, so false drops the token cache every process shares"},
+
+	// [cache] is rendered only while status.cacheTLS is enabled: the token cache
+	// of the middleware then takes its connection from here. The two TLS keys are
+	// Rejected, because an override turns off the encryption or the verification
+	// of the cache. The renderer drops them from a CR that was stored with them.
+	{Section: "cache", Key: "enabled", OwnedBy: "spec.cache", Impact: "with the cache off every request re-validates its token against Keystone"},
+	{Section: "cache", Key: "backend", OwnedBy: "spec.cache.backend"},
+	{Section: "cache", Key: "memcache_servers", OwnedBy: "spec.cache"},
+	{Section: "cache", Key: "socket_timeout", OwnedBy: "operator-computed", Impact: "every request thread waits out the timeout while Memcached does not answer, so a longer one stalls more requests during a Memcached outage"},
+	{Section: "cache", Key: "tls_enabled", Rejected: true, OwnedBy: "spec.cache.tls", Impact: "it follows the TLS of the Memcached, so an override either drops the encryption or fails every call to the cache"},
+	{Section: "cache", Key: "tls_cafile", Rejected: true, OwnedBy: "spec.cache.tls", Impact: "the operator mounts the CA bundle at this path; another path trusts a certificate authority the cache block does not name"},
 
 	// [nova] — the account the port notifier posts os-server-external-events
 	// with, rendered by keystoneauth.ClientSection while spec.nova is set and

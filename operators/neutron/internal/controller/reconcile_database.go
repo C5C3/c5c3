@@ -15,6 +15,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
@@ -445,6 +446,7 @@ func neutronJobSetParams(neutron *neutronv1alpha1.Neutron, configMapName string)
 		extraVolumes = append(extraVolumes, caVol)
 		extraMounts = append(extraMounts, caMount)
 	}
+	extraVolumes, extraMounts = cache.AppendCAVolume(extraVolumes, extraMounts, neutron.Status.CacheTLS)
 
 	return database.JobSetParams{
 		InstanceName:    neutron.Name,

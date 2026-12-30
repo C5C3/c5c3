@@ -693,6 +693,12 @@ type NeutronStatus struct {
 	// +optional
 	MessagingTLS *commonv1.MessagingTLSStatus `json:"messagingTLS,omitempty"`
 
+	// CacheTLS is the TLS the operator resolved for spec.cache, from the Memcached
+	// that clusterRef names or from the tls block of a servers list. The cache options
+	// of neutron.conf and every pod that mounts them follow it.
+	// +optional
+	CacheTLS *commonv1.CacheTLSStatus `json:"cacheTLS,omitempty"`
+
 	// TLS reports what the running pods serve. It is empty until every pod takes
 	// HTTPS, says Accept while a pod may still take HTTP, and Refuse once all of
 	// them refuse it.

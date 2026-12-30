@@ -55,14 +55,14 @@ import (
 	ovnv1alpha1 "github.com/c5c3/cobaltcore/operators/ovn/api/v1alpha1"
 )
 
-// NeutronSecretNameIndexKey is the field-indexer key under which Neutron CRs are
-// indexed by the union of their referenced Secret names
-// (spec.database.secretRef.name, spec.serviceUser.secretRef.name,
-// spec.messaging.secretRef.name, spec.messaging.tls.caBundleSecretRef.name,
-// spec.nova.serviceUser.secretRef.name, spec.trustBundleSecretRef.name and
-// spec.errorTracking.dsnSecretRef.name). Used by setupWithOptions to register the
-// indexer and by the Secret watch mapper to perform an O(1) reverse lookup instead of
-// an unfiltered List of all Neutron CRs in the namespace.
+// NeutronSecretNameIndexKey is the field-indexer key under which Neutron CRs are indexed by
+// the union of their referenced Secret names (spec.database.secretRef.name,
+// spec.serviceUser.secretRef.name, spec.messaging.secretRef.name,
+// spec.messaging.tls.caBundleSecretRef.name, spec.nova.serviceUser.secretRef.name,
+// spec.trustBundleSecretRef.name, spec.errorTracking.dsnSecretRef.name,
+// spec.cache.tls.caBundleSecretRef.name and status.cacheTLS.caBundleSecretName). Used by
+// setupWithOptions to register the indexer and by the Secret watch mapper to perform an O(1)
+// reverse lookup instead of an unfiltered List of all Neutron CRs in the namespace.
 // #nosec G101 -- field-indexer key (a JSONPath-like field selector), not a credential.
 const NeutronSecretNameIndexKey = "spec.secretRefs.name"
 
@@ -74,17 +74,17 @@ const NeutronSecretNameIndexKey = "spec.secretRefs.name"
 // plane, so a bare name would collide across namespaces.
 const NeutronOVNCentralRefIndexKey = "spec.ovn.centralRef"
 
-// neutronSecretNameExtractor is the controller-runtime IndexerFunc registered
-// under NeutronSecretNameIndexKey. It returns the deduplicated, non-empty union
-// of Secret names a Neutron CR references, so the field indexer can resolve a
-// Secret event to the referencing CR(s) without listing every Neutron in the
-// namespace. spec.messaging.secretRef is nil in managed mode, where the transport
-// URL is derived from a RabbitmqCluster instead of read from a Secret, and
-// spec.nova is nil while the port notifications are off. The notifier Secret
-// carries no Neutron owner reference, so without its entry here a rotated
-// notifier password would reach neither the digest nor the pods. The DSN Secret
-// of spec.errorTracking is listed for the same reason. The CA bundle a messaging
-// block names is optional.
+// neutronSecretNameExtractor is the controller-runtime IndexerFunc registered under
+// NeutronSecretNameIndexKey. It returns the deduplicated, non-empty union of Secret names a
+// Neutron CR references, so the field indexer can resolve a Secret event to the referencing
+// CR(s) without listing every Neutron in the namespace. spec.messaging.secretRef is nil in
+// managed mode, where the transport URL is derived from a RabbitmqCluster instead of read
+// from a Secret, and spec.nova is nil while the port notifications are off. The notifier
+// Secret carries no Neutron owner reference, so without its entry here a rotated notifier
+// password would reach neither the digest nor the pods. The DSN Secret of
+// spec.errorTracking is listed for the same reason. The CA bundles a messaging block and a
+// cache block name are optional, and so is the CA of the Memcached that status.cacheTLS
+// holds.
 func neutronSecretNameExtractor(obj client.Object) []string {
 	neutron, ok := obj.(*neutronv1alpha1.Neutron)
 	if !ok {
@@ -112,6 +112,7 @@ func neutronSecretNameExtractor(obj client.Object) []string {
 	if neutron.Spec.ErrorTracking != nil {
 		referenced = append(referenced, neutron.Spec.ErrorTracking.DSNSecretRef.Name)
 	}
+	referenced = append(referenced, cache.CASecretNames(&neutron.Spec.Cache, neutron.Status.CacheTLS)...)
 
 	names := make([]string, 0, len(referenced))
 	for _, name := range referenced {
@@ -178,6 +179,7 @@ var subConditionTypes = []string{
 	conditionTypeOVNEndpointsReady,
 	"DatabaseReady",
 	conditionTypeDatabaseTLSReady,
+	cache.ConditionTypeCacheTLSReady,
 	"DeploymentReady",
 	conditionTypeWorkersReady,
 	conditionTypeNeutronAPIReady,
@@ -581,6 +583,12 @@ func (r *NeutronReconciler) pipelineSteps(children client.Client, neutron *neutr
 		{Name: "OVNClientSecret", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
 			ovnClientDigest, res, err = r.reconcileOVNClientSecret(ctx, children, neutron, ovn)
 			return res, err
+		}},
+		// reconcileCacheTLS resolves how the token cache connects to Memcached
+		// into status.cacheTLS. Config and every later step render from that status; a
+		// cache that is not ready for the connection stops the pipeline here.
+		{Name: "CacheTLS", Fn: func(ctx context.Context) (ctrl.Result, error) {
+			return r.reconcileCacheTLS(ctx, children, neutron)
 		}},
 		// reconcileConfig renders neutron.conf and ml2_conf.ini into an immutable
 		// ConfigMap. It runs behind both OVN steps because the [ovn] section is

@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
@@ -301,7 +302,7 @@ func buildNeutronDeployment(neutron *neutronv1alpha1.Neutron,
 		Labels:         componentLabels(neutron, naming.ComponentAPI),
 		SelectorLabels: apiSelectorLabels(neutron),
 		Annotations:    map[string]string{deployment.SQLConnectionCapAnnotation: neutronConnectionCapSizing(neutron)},
-		PodAnnotations: trust.PodAnnotations(neutronPodAnnotations(dsnDigest, authtokenDigest, transportDigest, ovnClientDigest, novaNotifierDigest)),
+		PodAnnotations: cache.CAHashAnnotations(trust.PodAnnotations(neutronPodAnnotations(dsnDigest, authtokenDigest, transportDigest, ovnClientDigest, novaNotifierDigest)), neutron.Status.CacheTLS),
 		Deployment:     &neutron.Spec.Deployment,
 		Autoscaling:    neutron.Spec.Autoscaling,
 		DefaultMemory:  neutronAPIMemory(neutron),
@@ -469,14 +470,14 @@ func neutronPodAnnotations(
 	return annotations
 }
 
-// neutronWorkloadVolumes returns the volumes and the matching container mounts
-// every Neutron workload carries: the rendered config, the OVN client identity
-// the mechanism driver presents to both databases, the writable state directory
-// [DEFAULT] state_path names, and the two TLS projections: the database files while
-// status.databaseTLS is enabled, the broker CA bundle while status.messagingTLS is
-// enabled. The API Deployment, the two worker Deployments, and the ovn-db-sync CronJob
-// share it, so the file layout a pod sees is the layout the rendered config
-// describes, whichever workload reads it.
+// neutronWorkloadVolumes returns the volumes and the matching container mounts every
+// Neutron workload carries: the rendered config, the OVN client identity the mechanism
+// driver presents to both databases, the writable state directory [DEFAULT] state_path
+// names, and the three TLS projections: the database files while status.databaseTLS is
+// enabled, the broker CA bundle while status.messagingTLS is enabled, the CA bundle of the
+// cache while status.cacheTLS is. The API Deployment, the two worker Deployments, and the
+// ovn-db-sync CronJob share it, so the file layout a pod sees is the layout the rendered
+// config describes, whichever workload reads it.
 func neutronWorkloadVolumes(neutron *neutronv1alpha1.Neutron, configMapName string) ([]corev1.Volume, []corev1.VolumeMount) {
 	configVol, configMount := configVolumeAndMount(configMapName)
 	ovnVol, ovnMount := ovnTLSVolumeAndMount(neutron)
@@ -495,7 +496,7 @@ func neutronWorkloadVolumes(neutron *neutronv1alpha1.Neutron, configMapName stri
 		volumes = append(volumes, caVol)
 		mounts = append(mounts, caMount)
 	}
-	return volumes, mounts
+	return cache.AppendCAVolume(volumes, mounts, neutron.Status.CacheTLS)
 }
 
 // configVolumeAndMount projects the rendered config ConfigMap read-only as the
