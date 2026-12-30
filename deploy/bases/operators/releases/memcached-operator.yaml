@@ -17,7 +17,9 @@ spec:
   chart:
     spec:
       chart: memcached-operator
-      version: ">=0.5.0 <1.0.0"
+      # 0.11.0 is the first release that requests the certificate of a Memcached
+      # from the issuer in spec.security.tls.issuerRef.
+      version: ">=0.11.0 <1.0.0"
       sourceRef:
         kind: HelmRepository
         name: c5c3-charts

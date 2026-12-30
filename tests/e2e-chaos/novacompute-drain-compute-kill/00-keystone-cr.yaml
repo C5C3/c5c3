@@ -20,6 +20,12 @@ metadata:
 spec:
   replicas: 1
   image: memcached:1.6
+  security:
+    tls:
+      enabled: true
+      issuerRef:
+        kind: ClusterIssuer
+        name: openstack-cache-ca-issuer
 ---
 # Keystone CR fixture for novacompute-drain-compute-kill (2026.1 release).
 #

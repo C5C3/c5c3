@@ -9,6 +9,10 @@
 # owns its namespace (00-namespace.yaml, enforce: restricted) — the same
 # mechanism as tests/e2e/keystone/pod-security-restricted/.
 #
+# openstack-memcached refuses clear text, and a cache named by its servers takes
+# the CA from a Secret of the CR's own namespace. The Step 1 script copies it
+# there as openstack-memcached-ca (tests/e2e/lib/copy-cache-ca.sh).
+#
 # The zero-PSS-violation event scan is the regression net: the parent
 # controller emits a FailedCreate event with the violation listed verbatim
 # when PSS rejects a Pod, so a future builder change that drops
@@ -57,6 +61,7 @@ spec:
           bao_exec bao kv put -mount=kv-v2 "bootstrap/${TENANT_NS}/pss/secret-key" \
             secret-key="${SECRET_KEY}" >/dev/null
           ../../../../deploy/bases/shared-openbao/bootstrap/setup-eso-tenant.sh "${TENANT_NS}"
+          ../../lib/copy-cache-ca.sh "${TENANT_NS}"
     - apply:
         file: 01-externalsecret.yaml
     - assert:

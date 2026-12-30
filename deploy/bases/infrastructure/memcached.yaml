@@ -5,6 +5,11 @@
 # Memcached cluster for OpenStack session caching and token caching.
 # The memcached-operator manages this CR and provisions a 3-replica Memcached
 # cluster with stable DNS-based service discovery for operator consumers.
+#
+# The Memcached serves TLS and refuses clear text. memcached-operator requests its
+# certificate from the CA of deploy/bases/tls/cache-ca-issuer.yaml and writes it to
+# the Secret openstack-memcached-tls. A service CR that names the Memcached in
+# spec.cache.clusterRef derives the TLS of its connection from this block.
 ---
 apiVersion: memcached.c5c3.io/v1beta1
 kind: Memcached
@@ -14,3 +19,9 @@ metadata:
 spec:
   replicas: 3
   image: memcached:1.6
+  security:
+    tls:
+      enabled: true
+      issuerRef:
+        kind: ClusterIssuer
+        name: openstack-cache-ca-issuer

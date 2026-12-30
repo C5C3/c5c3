@@ -16,6 +16,12 @@ metadata:
 spec:
   replicas: 1
   image: memcached:1.6
+  security:
+    tls:
+      enabled: true
+      issuerRef:
+        kind: ClusterIssuer
+        name: openstack-cache-ca-issuer
 ---
 # The fresh Keystone, applied while the ESO controller is at zero. Its two
 # credential Secrets come from 01-externalsecrets.yaml, so it has nothing to

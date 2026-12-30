@@ -4077,6 +4077,8 @@ main() {
   # The messaging-ca-issuer manifest does the same for the brokers that no
   # ControlPlane owns: the shared-rabbitmq of WITH_MESSAGING=true and those of
   # the e2e suites.
+  # The cache-ca-issuer manifest does the same for openstack-memcached and for
+  # the Memcacheds of the e2e suites.
   # The openbao-ca-issuer manifest creates the
   # OpenBao trust-domain CA keypair Secret and the "openbao-ca-issuer"
   # ClusterIssuer that signs openbao-tls and all openbao client certs
@@ -4088,12 +4090,13 @@ main() {
   #     every CA-issuer manifest (their CA Certificates are signed by it).
   #   - openbao-ca-issuer must exist before openbao-tls-cert.yaml (which
   #     references it via issuerRef).
-  log "Phase 2: Applying TLS prerequisites (ClusterIssuer + OpenBao CA + OpenBao TLS Certificate + DB and messaging CA issuers)..."
+  log "Phase 2: Applying TLS prerequisites (ClusterIssuer + OpenBao CA + OpenBao TLS Certificate + DB, messaging and cache CA issuers)..."
   kubectl apply -f "${REPO_ROOT}/deploy/bases/tls/cluster-issuer.yaml"
   kubectl apply -f "${REPO_ROOT}/deploy/bases/tls/openbao-ca-issuer.yaml"
   kubectl apply -f "${REPO_ROOT}/deploy/bases/tls/openbao-tls-cert.yaml"
   kubectl apply -f "${REPO_ROOT}/deploy/bases/tls/db-ca-issuer.yaml"
   kubectl apply -f "${REPO_ROOT}/deploy/bases/tls/messaging-ca-issuer.yaml"
+  kubectl apply -f "${REPO_ROOT}/deploy/bases/tls/cache-ca-issuer.yaml"
 
   # Phase 3: Wait for remaining HelmReleases now that OpenBao can mount its TLS secret.
   # envoy-gateway is kind-only (deploy/bases/devstack/base/envoy-gateway.yaml) and provides

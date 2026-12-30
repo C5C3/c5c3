@@ -161,6 +161,8 @@ pinned_dizzy() {
     "$(yq -r '.spec.cache.clusterRef.name' <<<"$keystone")"
   assert_eq "which the side brings" "keystone-pressure-patched-cache" \
     "$(yq -r '.metadata.name' <<<"$memcached")"
+  assert_eq "which serves TLS, as the Keystone derives" "true openstack-cache-ca-issuer" \
+    "$(yq -r '.spec.security.tls | (.enabled | tostring) + " " + .issuerRef.name' <<<"$memcached")"
   assert_eq "bootstrapped from the stack's admin Secret" "keystone-admin" \
     "$(yq -r '.spec.bootstrap.adminPasswordSecretRef.name' <<<"$keystone")"
 }

@@ -51,6 +51,10 @@ spec:
     backend: dogpile.cache.pymemcache
     servers:
     - "openstack-memcached.openstack.svc:11211"
+    tls:
+      mode: verify-full
+      caBundleSecretRef:
+        name: openstack-memcached-ca
   keystoneEndpoint: http://keystone.openstack.svc.cluster.local:5000/v3
   serviceUser:
     username: admin

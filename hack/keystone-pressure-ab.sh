@@ -314,6 +314,12 @@ metadata:
 spec:
   replicas: 1
   image: memcached:1.6
+  security:
+    tls:
+      enabled: true
+      issuerRef:
+        kind: ClusterIssuer
+        name: openstack-cache-ca-issuer
 ---
 apiVersion: keystone.openstack.c5c3.io/v1alpha1
 kind: Keystone

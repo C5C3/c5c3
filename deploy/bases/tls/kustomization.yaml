@@ -8,3 +8,4 @@ resources:
 - db-ca-issuer.yaml
 - ovn-ca-issuer.yaml
 - messaging-ca-issuer.yaml
+- cache-ca-issuer.yaml
