@@ -614,7 +614,11 @@ func (r *ControlPlaneReconciler) reconcileNova(ctx context.Context, cp *c5c3v1al
 		nv.Spec.Database.CredentialsMode = mode
 	}
 
-	nv.Spec.Cache = *cache.DeepCopy()
+	childCache, err := r.childCache(ctx, cp, cp.NovaNamespace(), cache)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	nv.Spec.Cache = *childCache
 
 	// The shared bus reaches the child as a BROWNFIELD secretRef naming the Secret
 	// reconcileServiceMessaging wrote beside it: the nova operator resolves

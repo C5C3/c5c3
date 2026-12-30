@@ -1230,6 +1230,10 @@ func mariaDBSecurityMatches(m *mariadbv1alpha1.MariaDB, galeraEnabled bool) bool
 // read-only and never has ownership claimed. It is also unstructured, which
 // apply.EnsureObject's typed-struct path does not cover.
 //
+// A new CR gets the spec.security.tls of the phase status.cacheTLS records. While the
+// ControlPlane has no certificate authority for it, nothing is created and the error is a
+// *certificateAuthorityWait. On an existing CR only reconcileCacheTLS changes that key.
+//
 // sizing is the cache sizing of the ControlPlane's effective sizing. It
 // supplies the replica count cache leaves unset, and spec.resources, which is
 // removed when the sizing sets none. The Memcached CRD has no node selector,
@@ -1277,7 +1281,8 @@ func (r *ControlPlaneReconciler) ensureMemcached(
 			return serr
 		}
 		// Only the two security subtrees are written; any other spec.security
-		// key (sasl, tls, networkPolicy) stays as it is.
+		// key (sasl, networkPolicy) stays as it is. reconcileCacheTLS writes the tls key of
+		// an existing instance.
 		security := restrictedMemcachedSecurity()
 		for _, field := range slices.Sorted(maps.Keys(security)) {
 			if serr := unstructured.SetNestedField(u.Object, security[field], "spec", "security", field); serr != nil {
@@ -1287,6 +1292,10 @@ func (r *ControlPlaneReconciler) ensureMemcached(
 		return applyMemcachedAvailability(u, av)
 	}
 
+	// An instance without a recorded phase takes what its block asks for.
+	phase := recordedCacheTLS(cp, key).Phase
+	servesTLS := cachePhases[phase].instanceTLS || phase == "" && !cache.TLS.IsDisabled()
+
 	u := commoncache.NewMemcached()
 	err := c.Get(ctx, key, u)
 	switch {
@@ -1295,6 +1304,11 @@ func (r *ControlPlaneReconciler) ensureMemcached(
 		u.SetNamespace(key.Namespace)
 		if perr := project(u); perr != nil {
 			return false, perr
+		}
+		if servesTLS {
+			if terr := r.prepareMemcachedTLS(ctx, c, cp, u); terr != nil {
+				return false, terr
+			}
 		}
 		if serr := claimChildOwnership(c, cp, u, r.Scheme); serr != nil {
 			return false, fmt.Errorf("claiming ownership of Memcached %q: %w", key.Name, serr)
@@ -1345,6 +1359,9 @@ func (r *ControlPlaneReconciler) ensureMemcached(
 				}
 			}
 		}
+	}
+	if problem := memcachedIssuerProblem(u); problem != "" && isControlPlaneChild(u, cp) {
+		return false, errors.New(problem)
 	}
 
 	return unstructuredReady(u), nil

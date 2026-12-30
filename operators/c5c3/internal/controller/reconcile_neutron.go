@@ -368,7 +368,11 @@ func (r *ControlPlaneReconciler) reconcileNeutron(ctx context.Context, cp *c5c3v
 		}
 	}
 
-	nn.Spec.Cache = *cache.DeepCopy()
+	childCache, err := r.childCache(ctx, cp, cp.NeutronNamespace(), cache)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	nn.Spec.Cache = *childCache
 
 	// The Keystone endpoint is derived top-down from the ControlPlane rather than
 	// read from the Keystone child's status: no machine consumer reads status

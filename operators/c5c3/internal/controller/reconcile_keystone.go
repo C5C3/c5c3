@@ -353,8 +353,11 @@ func (r *ControlPlaneReconciler) reconcileKeystone(ctx context.Context, cp *c5c3
 		}
 	}
 
-	// DeepCopy for the same reason as Database above (#476).
-	keystone.Spec.Cache = *cache.DeepCopy()
+	childCache, err := r.childCache(ctx, cp, cp.KeystoneNamespace(), cache)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	keystone.Spec.Cache = *childCache
 
 	// in managed mode the operator OWNS the admin password —
 	// reconcileAdminPassword projects it from OpenBao into a per-ControlPlane
