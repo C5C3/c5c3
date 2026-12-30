@@ -64,6 +64,11 @@ type apiServiceChild struct {
 	conditions *[]metav1.Condition
 	spec       **commonv1.ListenerTLSSpec
 	status     **commonv1.ListenerTLSStatus
+	// cache, cacheStatus and targetCluster point at spec.cache, status.cacheTLS and
+	// spec.targetClusterRef of object.
+	cache         *commonv1.CacheSpec
+	cacheStatus   **commonv1.CacheTLSStatus
+	targetCluster **commonv1.TargetClusterRefSpec
 	// endpoints returns the service URLs in the spec of object.
 	endpoints func() []string
 	// missing is true for a declared service without a resource.
@@ -87,36 +92,43 @@ func apiServiceChildren(cp *c5c3v1alpha1.ControlPlane) []apiServiceChild {
 		{
 			service: keystoneServiceKey, declared: services.Keystone != nil,
 			key: key(cp.KeystoneNamespace(), keystoneName(cp)), object: keystone, conditions: &keystone.Status.Conditions,
+			cache: &keystone.Spec.Cache, cacheStatus: &keystone.Status.CacheTLS, targetCluster: &keystone.Spec.TargetClusterRef,
 			spec: &keystone.Spec.TLS, status: &keystone.Status.TLS, endpoints: func() []string { return nil },
 		},
 		{
 			service: horizonServiceKey, declared: services.Horizon != nil,
 			key: key(cp.HorizonNamespace(), horizonName(cp)), object: horizon, conditions: &horizon.Status.Conditions,
+			cache: &horizon.Spec.Cache, cacheStatus: &horizon.Status.CacheTLS, targetCluster: &horizon.Spec.TargetClusterRef,
 			spec: &horizon.Spec.TLS, status: &horizon.Status.TLS, endpoints: one(&horizon.Spec.KeystoneEndpoint),
 		},
 		{
 			service: glanceServiceKey, declared: services.Glance != nil,
 			key: key(cp.GlanceNamespace(), glanceName(cp)), object: glance, conditions: &glance.Status.Conditions,
+			cache: &glance.Spec.Cache, cacheStatus: &glance.Status.CacheTLS, targetCluster: &glance.Spec.TargetClusterRef,
 			spec: &glance.Spec.TLS, status: &glance.Status.TLS, endpoints: one(&glance.Spec.KeystoneEndpoint),
 		},
 		{
 			service: placementServiceKey, declared: services.Placement != nil,
 			key: key(cp.PlacementNamespace(), placementName(cp)), object: placement, conditions: &placement.Status.Conditions,
+			cache: &placement.Spec.Cache, cacheStatus: &placement.Status.CacheTLS, targetCluster: &placement.Spec.TargetClusterRef,
 			spec: &placement.Spec.TLS, status: &placement.Status.TLS, endpoints: one(&placement.Spec.KeystoneEndpoint),
 		},
 		{
 			service: barbicanServiceKey, declared: services.Barbican != nil,
 			key: key(cp.BarbicanNamespace(), barbicanName(cp)), object: barbican, conditions: &barbican.Status.Conditions,
+			cache: &barbican.Spec.Cache, cacheStatus: &barbican.Status.CacheTLS, targetCluster: &barbican.Spec.TargetClusterRef,
 			spec: &barbican.Spec.TLS, status: &barbican.Status.TLS, endpoints: one(&barbican.Spec.KeystoneEndpoint),
 		},
 		{
 			service: neutronServiceKey, declared: services.Neutron != nil,
 			key: key(cp.NeutronNamespace(), neutronName(cp)), object: neutron, conditions: &neutron.Status.Conditions,
+			cache: &neutron.Spec.Cache, cacheStatus: &neutron.Status.CacheTLS, targetCluster: &neutron.Spec.TargetClusterRef,
 			spec: &neutron.Spec.TLS, status: &neutron.Status.TLS, endpoints: one(&neutron.Spec.KeystoneEndpoint),
 		},
 		{
 			service: cinderServiceKey, declared: services.Cinder != nil,
 			key: key(cp.CinderNamespace(), cinderName(cp)), object: cinder, conditions: &cinder.Status.Conditions,
+			cache: &cinder.Spec.Cache, cacheStatus: &cinder.Status.CacheTLS, targetCluster: &cinder.Spec.TargetClusterRef,
 			spec: &cinder.Spec.TLS, status: &cinder.Status.TLS,
 			endpoints: func() []string {
 				endpoints := []string{cinder.Spec.KeystoneEndpoint, cinder.Spec.GlanceEndpoint}
@@ -129,9 +141,19 @@ func apiServiceChildren(cp *c5c3v1alpha1.ControlPlane) []apiServiceChild {
 		{
 			service: novaServiceKey, declared: services.Nova != nil,
 			key: key(cp.NovaNamespace(), novaName(cp)), object: nova, conditions: &nova.Status.Conditions,
+			cache: &nova.Spec.Cache, cacheStatus: &nova.Status.CacheTLS, targetCluster: &nova.Spec.TargetClusterRef,
 			spec: &nova.Spec.TLS, status: &nova.Status.TLS, endpoints: one(&nova.Spec.KeystoneEndpoint),
 		},
 	}
+}
+
+// describe names child for a condition, together with what is wrong with it.
+func (c *apiServiceChild) describe(what string) string {
+	if !c.declared {
+		what += fmt.Sprintf("; it is kept although spec.services.%s is unset, so declare the service again "+
+			"or delete the resource", c.service)
+	}
+	return fmt.Sprintf("%s %s %s", c.service, c.key, what)
 }
 
 // readAPIServiceChildren reads the resources of the declared services and those of the
@@ -139,8 +161,30 @@ func apiServiceChildren(cp *c5c3v1alpha1.ControlPlane) []apiServiceChild {
 func (r *ControlPlaneReconciler) readAPIServiceChildren(
 	ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
 ) ([]apiServiceChild, error) {
+	return r.readServiceChildren(ctx, cp, apiServiceChildren(cp))
+}
+
+// readAPIServiceChildrenIn is readAPIServiceChildren for one namespace. The spec does not
+// name the namespace of a dropped service any more, so each of them is looked for there.
+func (r *ControlPlaneReconciler) readAPIServiceChildrenIn(
+	ctx context.Context, cp *c5c3v1alpha1.ControlPlane, namespace string,
+) ([]apiServiceChild, error) {
+	children := slices.DeleteFunc(apiServiceChildren(cp), func(child apiServiceChild) bool {
+		return child.declared && child.key.Namespace != namespace
+	})
+	for i := range children {
+		children[i].key.Namespace = namespace
+	}
+	return r.readServiceChildren(ctx, cp, children)
+}
+
+// readServiceChildren reads children and returns the declared ones and those of the others
+// the ControlPlane owns.
+func (r *ControlPlaneReconciler) readServiceChildren(
+	ctx context.Context, cp *c5c3v1alpha1.ControlPlane, children []apiServiceChild,
+) ([]apiServiceChild, error) {
 	var found []apiServiceChild
-	for _, child := range apiServiceChildren(cp) {
+	for _, child := range children {
 		err := r.Get(ctx, child.key, child.object)
 		// A cluster without the operator of a service serves no CRD for it.
 		child.missing = apierrors.IsNotFound(err) || !child.declared && meta.IsNoMatchError(err)
@@ -177,11 +221,7 @@ func (g *apiTLSGate) childProblems(problem func(*apiServiceChild) string) []stri
 			listener.Status == metav1.ConditionFalse {
 			what += " (" + listener.Message + ")"
 		}
-		if !child.declared {
-			what += fmt.Sprintf("; it is kept although spec.services.%s is unset, so declare the service again "+
-				"or delete the resource", child.service)
-		}
-		found = append(found, fmt.Sprintf("%s %s %s", child.service, child.key, what))
+		found = append(found, child.describe(what))
 	}
 	return found
 }

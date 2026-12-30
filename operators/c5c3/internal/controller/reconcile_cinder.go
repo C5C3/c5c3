@@ -579,7 +579,11 @@ func (r *ControlPlaneReconciler) reconcileCinder(ctx context.Context, cp *c5c3v1
 		}
 	}
 
-	cn.Spec.Cache = *cache.DeepCopy()
+	childCache, err := r.childCache(ctx, cp, cp.CinderNamespace(), cache)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	cn.Spec.Cache = *childCache
 
 	// The Keystone endpoint is derived top-down from the ControlPlane rather than
 	// read from the Keystone child's status: no machine consumer reads status

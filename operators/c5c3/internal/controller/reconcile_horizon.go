@@ -219,6 +219,11 @@ func (r *ControlPlaneReconciler) reconcileHorizon(ctx context.Context, cp *c5c3v
 		hzAPI = sizing.Horizon.API
 	}
 
+	childCache, err := r.childCache(ctx, cp, cp.HorizonNamespace(), cache)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
 	// This projection is deliberately read-modify-write (controllerutil.
 	// CreateOrUpdate) rather than the shared Server-Side Apply ProjectChild: the
 	// mutate closure READS the fetched child's spec.websso/spec.multiDomain and
@@ -242,11 +247,8 @@ func (r *ControlPlaneReconciler) reconcileHorizon(ctx context.Context, cp *c5c3v
 
 		// Point the dashboard at the SAME Memcached the ControlPlane provisioned for
 		// it — its dedicated instance when it opted into one, the shared one
-		// otherwise. DeepCopy (over a plain struct copy) is required because
-		// CacheSpec carries a pointer ClusterRef and a Servers slice — a
-		// shallow copy would alias cp.Spec (same rationale as the Keystone
-		// projection).
-		horizon.Spec.Cache = *cache.DeepCopy()
+		// otherwise. The closure runs again after a conflict, so it takes a copy.
+		horizon.Spec.Cache = *childCache.DeepCopy()
 
 		// The shared CacheSpec.Backend is overloaded: infrastructure.cache.backend
 		// carries the oslo.cache dogpile path Keystone consumes

@@ -285,7 +285,11 @@ func (r *ControlPlaneReconciler) reconcilePlacement(ctx context.Context, cp *c5c
 		}
 	}
 
-	pl.Spec.Cache = *cache.DeepCopy()
+	childCache, err := r.childCache(ctx, cp, cp.PlacementNamespace(), cache)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	pl.Spec.Cache = *childCache
 
 	// The Keystone endpoint is derived top-down from the ControlPlane rather than
 	// read from the Keystone child's status — no machine consumer reads status

@@ -831,6 +831,12 @@ func (r *ControlPlaneReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		{Name: "CertificateAuthority", Fn: func(ctx context.Context) (ctrl.Result, error) {
 			return r.reconcileCertificateAuthority(ctx, &cp)
 		}},
+		// Infrastructure creates the Memcacheds and the services connect to them, both in
+		// the way of the recorded phase, so an empty status.cacheTLS is filled here. CacheTLS
+		// moves the phases on after the pipeline.
+		{Fn: func(ctx context.Context) (ctrl.Result, error) {
+			return ctrl.Result{}, r.ensureCacheTLSPhases(ctx, &cp)
+		}},
 		{Name: "Infrastructure", Fn: func(ctx context.Context) (ctrl.Result, error) {
 			return r.reconcileInfrastructure(ctx, &cp)
 		}},

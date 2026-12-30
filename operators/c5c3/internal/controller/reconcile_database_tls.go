@@ -875,13 +875,7 @@ func (s *instanceTLSStep) namedCABundleProblem(ctx context.Context, published st
 	if err != nil {
 		return "", err
 	}
-	missing := s.anchors.missingIn(bundle, s.now)
-	if missing == 0 {
-		return "", nil
-	}
-	return fmt.Sprintf("%s.tls.caBundleSecretRef names Secret %s, which lacks %d of the %d CA certificates of the ControlPlane; "+
-		"remove caBundleSecretRef or add them to key %s",
-		s.instance.declaredAt, key, missing, len(s.anchors), database.TLSCAFileName), nil
+	return s.anchors.namedBundleProblem(s.instance.declaredAt, key, database.TLSCAFileName, bundle, s.now), nil
 }
 
 // databasePods lists the pods of the instance. The pods of backup and other Jobs carry

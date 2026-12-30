@@ -4739,6 +4739,7 @@ func TestEnsureMemcached_RestrictedSecurity(t *testing.T) {
 		g := NewGomegaWithT(t)
 		s := infraTestScheme(t)
 		cp := managedInfraControlPlane()
+		cp.Spec.Infrastructure.Cache.TLS = &commonv1.CacheTLSSpec{Mode: commonv1.CacheTLSModeDisabled}
 		c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 		r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
@@ -5162,4 +5163,116 @@ func TestEnsureRabbitMQ_Sizing(t *testing.T) {
 		replicas, _, _ := unstructured.NestedInt64(getBus(g, c, cp).Object, "spec", "replicas")
 		g.Expect(replicas).To(Equal(int64(3)))
 	})
+}
+
+// TestEnsureMemcached_CreatesWithTheTLSOfItsPhase pins spec.security.tls of a new instance:
+// that of the recorded phase, and without one that of its cache block. The trust Secret of
+// the services stands before an instance with TLS does.
+func TestEnsureMemcached_CreatesWithTheTLSOfItsPhase(t *testing.T) {
+	disabled := &commonv1.CacheTLSSpec{Mode: commonv1.CacheTLSModeDisabled}
+	for name, tc := range map[string]struct {
+		phase c5c3v1alpha1.CacheTLSPhase
+		tls   *commonv1.CacheTLSSpec
+		want  bool
+	}{
+		"no phase":                     {want: true},
+		"no phase, disabled":           {tls: disabled},
+		"Enforced":                     {phase: c5c3v1alpha1.CacheTLSPhaseEnforced, want: true},
+		"Disabled":                     {phase: c5c3v1alpha1.CacheTLSPhaseDisabled, tls: disabled},
+		"BridgeRollout":                {phase: c5c3v1alpha1.CacheTLSPhaseBridgeRollout},
+		"EnforcementRollout, disabled": {phase: c5c3v1alpha1.CacheTLSPhaseEnforcementRollout, tls: disabled, want: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			s := infraTestScheme(t)
+			cp := managedInfraControlPlane()
+			cp.Spec.Infrastructure.Cache.TLS = tc.tls
+			if tc.phase != "" {
+				recordCacheTLS(cp, c5c3v1alpha1.CacheInstanceTLSStatus{Namespace: "default", Name: "openstack-memcached", Phase: tc.phase})
+			}
+			c := infraClientBuilder(t, s, cp).WithObjects(cp).WithInterceptorFuncs(interceptor.Funcs{
+				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					if obj.GetObjectKind().GroupVersionKind() == cache.MemcachedGVK && tc.want {
+						g.Expect(getOwnedSecret(t, c, cp, "openstack-memcached-cache-trust").Data).To(HaveKey("ca.crt"))
+					}
+					return c.Create(ctx, obj, opts...)
+				},
+			}).Build()
+			r := &ControlPlaneReconciler{Client: c, Scheme: s}
+
+			_, err := r.ensureMemcached(t.Context(), c, cp, &cp.Spec.Infrastructure.Cache, nil, cp.Namespace)
+			g.Expect(err).NotTo(HaveOccurred())
+			live, _, _ := getMemcached(g, c, "default")
+			tls, found, err := unstructured.NestedMap(live.Object, "spec", "security", "tls")
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(found).To(Equal(tc.want))
+			if tc.want {
+				g.Expect(tls).To(Equal(map[string]any{
+					"enabled":   true,
+					"issuerRef": map[string]any{"group": "cert-manager.io", "kind": "Issuer", "name": "cp-internal-ca"},
+				}))
+			}
+		})
+	}
+}
+
+// TestEnsureMemcached_LeavesTheTLSOfAnInstanceAlone pins that a later pass writes the
+// replicas of an instance and keeps its spec.security.tls, whatever the phase asks for.
+func TestEnsureMemcached_LeavesTheTLSOfAnInstanceAlone(t *testing.T) {
+	theirs := map[string]any{"enabled": true, "certificateSecretRef": map[string]any{"name": "other"}}
+	for name, tls := range map[string]map[string]any{"none": nil, "another certificate": theirs} {
+		for _, phase := range []c5c3v1alpha1.CacheTLSPhase{c5c3v1alpha1.CacheTLSPhaseEnforced, c5c3v1alpha1.CacheTLSPhaseClearTextRollout} {
+			t.Run(name+", "+string(phase), func(t *testing.T) {
+				g := NewGomegaWithT(t)
+				s := infraTestScheme(t)
+				cp := managedInfraControlPlane()
+				recordCacheTLS(cp, c5c3v1alpha1.CacheInstanceTLSStatus{Namespace: "default", Name: "openstack-memcached", Phase: phase})
+				owned := seedMemcached("default", nil, ptr.To(int64(1)))
+				g.Expect(controllerutil.SetControllerReference(cp, owned, s)).To(Succeed())
+				if tls != nil {
+					g.Expect(unstructured.SetNestedMap(owned.Object, tls, "spec", "security", "tls")).To(Succeed())
+				}
+				c := infraClientBuilder(t, s, cp).WithObjects(cp, owned).Build()
+				r := &ControlPlaneReconciler{Client: c, Scheme: s}
+
+				_, err := r.ensureMemcached(t.Context(), c, cp, &cp.Spec.Infrastructure.Cache, nil, cp.Namespace)
+				g.Expect(err).NotTo(HaveOccurred())
+				live, replicas, _ := getMemcached(g, c, "default")
+				g.Expect(replicas).To(Equal(int64(3)))
+				kept, _, err := unstructured.NestedMap(live.Object, "spec", "security", "tls")
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(kept).To(Equal(tls))
+			})
+		}
+	}
+}
+
+// TestReconcileInfrastructure_MemcachedWaitsForTheCertificateAuthority pins that neither
+// the Memcached nor its trust Secret is created without a CA, and that an instance in clear
+// text needs none.
+func TestReconcileInfrastructure_MemcachedWaitsForTheCertificateAuthority(t *testing.T) {
+	g := NewGomegaWithT(t)
+	s := infraTestScheme(t)
+	cp := managedInfraControlPlane()
+	cp.Spec.Infrastructure.Database = commonv1.DatabaseSpec{Host: "mariadb.example.com"}
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+	r := &ControlPlaneReconciler{Client: c, Scheme: s}
+
+	result, err := r.reconcileInfrastructure(t.Context(), cp)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(result.RequeueAfter).To(Equal(infraRequeueAfter))
+	cond := conditions.GetCondition(cp.Status.Conditions, conditionTypeInfrastructureReady)
+	g.Expect([]string{string(cond.Status), cond.Reason}).To(Equal([]string{"False", conditionReasonWaitingForCertificateAuthority}))
+	g.Expect(cond.Message).To(Equal(`Memcached "openstack-memcached" in namespace "default" (spec.infrastructure.cache) is not created: ` +
+		"waiting for the certificate authority of the ControlPlane (CertificateAuthorityReady)"))
+	key := client.ObjectKey{Namespace: "default", Name: "openstack-memcached"}
+	g.Expect(readMemcached(t.Context(), c, key)).To(BeNil())
+	secrets := &corev1.SecretList{}
+	g.Expect(c.List(t.Context(), secrets)).To(Succeed())
+	g.Expect(secrets.Items).To(BeEmpty())
+
+	cp.Spec.Infrastructure.Cache.TLS = &commonv1.CacheTLSSpec{Mode: commonv1.CacheTLSModeDisabled}
+	_, err = r.reconcileInfrastructure(t.Context(), cp)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(readMemcached(t.Context(), c, key)).NotTo(BeNil())
 }

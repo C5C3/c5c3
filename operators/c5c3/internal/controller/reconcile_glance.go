@@ -312,7 +312,11 @@ func (r *ControlPlaneReconciler) reconcileGlance(ctx context.Context, cp *c5c3v1
 		}
 	}
 
-	glance.Spec.Cache = *cache.DeepCopy()
+	childCache, err := r.childCache(ctx, cp, cp.GlanceNamespace(), cache)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	glance.Spec.Cache = *childCache
 
 	// The Keystone endpoint is derived top-down from the ControlPlane rather than
 	// read from the Keystone child's status — no machine consumer reads status
