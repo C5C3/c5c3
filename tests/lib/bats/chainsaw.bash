@@ -10,7 +10,8 @@
 #   load '../../lib/bats/chainsaw'
 #
 # Loaded by glance_gateway_large_upload_suite, the five custom_image_*suite
-# files and operator_networkpolicy_paths under tests/unit/ci/.
+# files, operator_networkpolicy_paths and c5c3_keystone_user_probe under
+# tests/unit/ci/.
 #
 # Each takes the path of a chainsaw-test.yaml and reads its documents of kind
 # Test with mikefarah yq, so a caller runs require_mikefarah_yq first. Their
