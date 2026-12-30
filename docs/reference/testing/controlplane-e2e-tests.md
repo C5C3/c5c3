@@ -778,7 +778,9 @@ in one consolidated script:
     - the inventory, the endpoint rows and the admin password hash equal the
       baseline, the admin password works at both Keystones, and an EC2
       credential created through the adopted Keystone carries the null-key
-      hash and is listed by the fixture (10f);
+      hash and is listed by the fixture. The request log of the adopted
+      Keystone shows each of the seven inventory lists with status 200 and the
+      creation of the credential with 201 (10f);
     - after `keystone-manage fernet_rotate` on the fixture and an update of the
       import Secret, a token the fixture issues afterwards works at the
       adopted Keystone within 180 s (10g);
@@ -787,9 +789,20 @@ in one consolidated script:
       EC2 credentials stay readable with an unchanged key hash, the Job
       `keystone-adopted-admin-password` completes with `BootstrapReady`
       `AdminPasswordApplied` and leaves the admin password hash unchanged,
-      and a patch back to `Paused` is rejected (10h);
+      and a patch back to `Paused` is rejected. The request log of the adopted
+      Keystone shows the list of the seeded EC2 credentials with status 200
+      (10h);
     - deleting `keystone-adopted` leaves the inventory at the baseline, and the
       fixture still issues tokens (10i).
+
+    The `openstack` client logs in at `OS_AUTH_URL` and takes the address of
+    every later request from the service catalog. The catalog is in the shared
+    database and names the fixture, so the fixture would answer for the adopted
+    Keystone. The inventory lists and the EC2 requests for the adopted Keystone
+    therefore carry a token it issued, and its address as a fixed endpoint.
+    After each of these requests `assert_served` (`served-requests.sh`) reads
+    the log of its API pods for up to 30 s and ends the suite when the request
+    line is missing.
 
     The block prints its start time, its end time and its duration; its budget
     is 12 minutes.
@@ -828,7 +841,8 @@ in one consolidated script:
       child reports `BootstrapSkipped`, every K-ORC CR keeps its UID,
       management policy and OpenStack id, each Keystone accepts the other's
       tokens, and the inventory read through the managed Keystone equals the
-      baseline (11c);
+      baseline. The request log of the managed Keystone's API pods shows each
+      of the seven inventory lists with status 200 (11c);
     - the Services `keystone` and `keystone-internal` reach the managed
       Keystone's pods beside the fixture's pod, and a background loop keeps
       their EndpointSlices on the Ready pods until the load of Block 12 stops
@@ -2222,7 +2236,8 @@ tests/e2e/c5c3/
 │   ├── 14-controlplane-takeover-managed.yaml   The switch to Managed (11c)
 │   ├── 15-takeover-load-pod.yaml       load.py against the Service keystone (Block 11)
 │   ├── 16-keystoneservice-takeover.yaml  Registration kept across the takeover (Block 11)
-│   └── 17-dbmove-load-pod.yaml         load.py with the write stream during the move (Block 12)
+│   ├── 17-dbmove-load-pod.yaml         load.py with the write stream during the move (Block 12)
+│   └── served-requests.sh              Requests to a fixed endpoint and the check of the API pods' log, sourced for the 128 KiB argument cap
 ├── full-controlplane-keystone/
 │   ├── chainsaw-test.yaml              Full chain, link by link
 │   ├── 00-controlplane-cr.yaml         ControlPlane CR (controlplane-keystone)
