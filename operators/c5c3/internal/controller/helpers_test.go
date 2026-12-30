@@ -653,11 +653,11 @@ func TestEffectiveBackingServices(t *testing.T) {
 			}
 
 			var gotHZCache string
-			if cache := effectiveHorizonCache(tc.cp); cache != nil {
+			if cache := tc.cp.EffectiveHorizonCache(); cache != nil {
 				gotHZCache = clusterRefName(cache.ClusterRef)
 			}
 			if gotHZCache != tc.wantHorizonCache {
-				t.Errorf("effectiveHorizonCache() = %q, want %q", gotHZCache, tc.wantHorizonCache)
+				t.Errorf("EffectiveHorizonCache() = %q, want %q", gotHZCache, tc.wantHorizonCache)
 			}
 
 			var gotNTDB string

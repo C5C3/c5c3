@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 
 	. "github.com/onsi/gomega"
@@ -1457,6 +1458,14 @@ func TestControlPlaneExtraConfigCatalogInputsChanged_Nova(t *testing.T) {
 	}
 }
 
+// The options that take a connection to a Memcached off TLS. The six services with a
+// token cache refuse all three, Keystone the two of [cache].
+var (
+	tokenCacheOption = testutil.RejectedOption{Section: "keystone_authtoken", Key: "use_oslo_cache", Value: "false", Owner: "spec.cache.tls"}
+	cacheTLSOption   = testutil.RejectedOption{Section: "cache", Key: "tls_enabled", Value: "false", Owner: "spec.cache.tls"}
+	cacheCAOption    = testutil.RejectedOption{Section: "cache", Key: "tls_cafile", Value: "/tmp/ca.crt", Owner: "spec.cache.tls"}
+)
+
 // The ControlPlane refuses what its children refuse, and keeps a value that is stored.
 func TestControlPlaneValidate_RefusesOptionsThatSkipVerification(t *testing.T) {
 	for _, tc := range []struct {
@@ -1470,6 +1479,7 @@ func TestControlPlaneValidate_RefusesOptionsThatSkipVerification(t *testing.T) {
 			extraConfig: func(cp *ControlPlane) *map[string]map[string]string { return &cp.Spec.Services.Glance.ExtraConfig },
 			options: []testutil.RejectedOption{
 				{Section: "keystone_authtoken", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+				tokenCacheOption, cacheTLSOption, cacheCAOption,
 			},
 		},
 		{
@@ -1477,6 +1487,7 @@ func TestControlPlaneValidate_RefusesOptionsThatSkipVerification(t *testing.T) {
 			extraConfig: func(cp *ControlPlane) *map[string]map[string]string { return &cp.Spec.Services.Placement.ExtraConfig },
 			options: []testutil.RejectedOption{
 				{Section: "keystone_authtoken", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+				tokenCacheOption, cacheTLSOption, cacheCAOption,
 			},
 		},
 		{
@@ -1484,6 +1495,7 @@ func TestControlPlaneValidate_RefusesOptionsThatSkipVerification(t *testing.T) {
 			extraConfig: func(cp *ControlPlane) *map[string]map[string]string { return &cp.Spec.Services.Barbican.ExtraConfig },
 			options: []testutil.RejectedOption{
 				{Section: "keystone_authtoken", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+				tokenCacheOption, cacheTLSOption, cacheCAOption,
 			},
 		},
 		{
@@ -1491,6 +1503,7 @@ func TestControlPlaneValidate_RefusesOptionsThatSkipVerification(t *testing.T) {
 			extraConfig: func(cp *ControlPlane) *map[string]map[string]string { return &cp.Spec.Services.Neutron.ExtraConfig },
 			options: []testutil.RejectedOption{
 				{Section: "keystone_authtoken", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+				tokenCacheOption, cacheTLSOption, cacheCAOption,
 				{Section: "nova", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
 				{Section: "placement", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
 			},
@@ -1500,6 +1513,7 @@ func TestControlPlaneValidate_RefusesOptionsThatSkipVerification(t *testing.T) {
 			extraConfig: func(cp *ControlPlane) *map[string]map[string]string { return &cp.Spec.Services.Cinder.ExtraConfig },
 			options: []testutil.RejectedOption{
 				{Section: "keystone_authtoken", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+				tokenCacheOption, cacheTLSOption, cacheCAOption,
 				{Section: "service_user", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
 				{Section: "nova", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
 				{Section: "DEFAULT", Key: "glance_api_insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
@@ -1511,6 +1525,7 @@ func TestControlPlaneValidate_RefusesOptionsThatSkipVerification(t *testing.T) {
 			extraConfig: func(cp *ControlPlane) *map[string]map[string]string { return &cp.Spec.Services.Nova.ExtraConfig },
 			options: []testutil.RejectedOption{
 				{Section: "keystone_authtoken", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+				tokenCacheOption, cacheTLSOption, cacheCAOption,
 				{Section: "service_user", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
 				{Section: "placement", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
 				{Section: "neutron", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
@@ -1559,4 +1574,130 @@ func TestControlPlaneValidate_RefusesOptionsThatSkipVerification(t *testing.T) {
 		_, err = (&ControlPlaneWebhook{}).ValidateUpdate(t.Context(), stored, added)
 		g.Expect(err).To(MatchError(ContainSubstring("spec.globalExtraConfig[keystone_authtoken][insecure]: Forbidden")))
 	})
+}
+
+// TestControlPlaneValidate_RefusesKeystoneCacheTLSOptions covers both blocks the
+// Keystone child's configuration is merged from. Whether the ControlPlane derives a
+// dashboard endpoint decides about [federation] trusted_dashboard alone.
+func TestControlPlaneValidate_RefusesKeystoneCacheTLSOptions(t *testing.T) {
+	withoutDashboard := validControlPlane
+	withDashboard := func() *ControlPlane {
+		cp := validControlPlane()
+		cp.Spec.Services.Horizon = &ServiceHorizonSpec{PublicEndpoint: "https://horizon.example.com"}
+		return cp
+	}
+	for _, tc := range []struct {
+		name, path string
+		fixture    func() *ControlPlane
+		set        func(cp *ControlPlane, extraConfig map[string]map[string]string)
+	}{
+		{
+			name: "globalExtraConfig without a dashboard", path: "spec.globalExtraConfig", fixture: withoutDashboard,
+			set: func(cp *ControlPlane, extraConfig map[string]map[string]string) {
+				cp.Spec.GlobalExtraConfig = extraConfig
+			},
+		},
+		{
+			name: "globalExtraConfig with a dashboard", path: "spec.globalExtraConfig", fixture: withDashboard,
+			set: func(cp *ControlPlane, extraConfig map[string]map[string]string) {
+				cp.Spec.GlobalExtraConfig = extraConfig
+			},
+		},
+		{
+			name: "keystone without a dashboard", path: "spec.services.keystone.extraConfig", fixture: withoutDashboard,
+			set: func(cp *ControlPlane, extraConfig map[string]map[string]string) {
+				cp.Spec.Services.Keystone.ExtraConfig = extraConfig
+			},
+		},
+		{
+			name: "keystone with a dashboard", path: "spec.services.keystone.extraConfig", fixture: withDashboard,
+			set: func(cp *ControlPlane, extraConfig map[string]map[string]string) {
+				cp.Spec.Services.Keystone.ExtraConfig = extraConfig
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testutil.ExpectRejectedOptions(t, &ControlPlaneWebhook{}, tc.path,
+				func(section, key, value string) *ControlPlane {
+					cp := tc.fixture()
+					tc.set(cp, map[string]map[string]string{section: {key: value}})
+					return cp
+				}, cacheTLSOption, cacheCAOption)
+		})
+	}
+
+	t.Run("a stored value beside trusted_dashboard", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		stored := withDashboard()
+		stored.Spec.Services.Keystone.ExtraConfig = map[string]map[string]string{
+			"cache":      {"tls_enabled": "true"},
+			"federation": {"trusted_dashboard": "https://other.example.com/auth/websso/"},
+		}
+		warnings, err := (&ControlPlaneWebhook{}).ValidateUpdate(t.Context(), stored, stored.DeepCopy())
+		g.Expect(err).To(MatchError(And(
+			ContainSubstring("spec.services.keystone.extraConfig[federation][trusted_dashboard]: Forbidden"),
+			Not(ContainSubstring("tls_enabled")))))
+		g.Expect(warnings).To(ContainElement(ContainSubstring("tls_enabled is managed via spec.cache.tls")))
+	})
+}
+
+// TestControlPlaneValidate_HorizonCachesFollowsTheCacheBlock asserts that a CACHES in
+// services.horizon.extraConfig is judged against the cache block Horizon gets: its own
+// one where it declares one, the shared one otherwise.
+func TestControlPlaneValidate_HorizonCachesFollowsTheCacheBlock(t *testing.T) {
+	const path = "spec.services.horizon.extraConfig[CACHES]"
+	managed := commonv1.CacheSpec{
+		Backend: DefaultCacheBackend, ClusterRef: &corev1.LocalObjectReference{Name: "a-memcached"},
+	}
+	clearText := *managed.DeepCopy()
+	clearText.TLS = &commonv1.CacheTLSSpec{Mode: commonv1.CacheTLSModeDisabled}
+	caches := func(value string) map[string]apiextensionsv1.JSON {
+		return map[string]apiextensionsv1.JSON{horizonv1alpha1.SettingCaches: {Raw: []byte(value)}}
+	}
+	controlPlane := func(shared commonv1.CacheSpec, dedicated *commonv1.CacheSpec, value string) *ControlPlane {
+		cp := validControlPlane()
+		cp.Spec.Infrastructure.Cache = shared
+		cp.Spec.Services.Horizon = &ServiceHorizonSpec{ExtraConfig: caches(value)}
+		if dedicated != nil {
+			dedicated = dedicated.DeepCopy()
+			dedicated.ClusterRef.Name = "horizon-memcached"
+			cp.Spec.Services.Horizon.DedicatedBackingServices = &HorizonDedicatedBackingServicesSpec{Cache: dedicated}
+		}
+		return cp
+	}
+	w := &ControlPlaneWebhook{}
+
+	for _, tc := range []struct {
+		name      string
+		shared    commonv1.CacheSpec
+		dedicated *commonv1.CacheSpec
+		refused   bool
+	}{
+		{name: "a shared cache that can serve TLS", shared: managed, refused: true},
+		{name: "a shared cache in clear text", shared: clearText},
+		{name: "a cache of its own that can serve TLS", shared: clearText, dedicated: &managed, refused: true},
+		{name: "a cache of its own in clear text", shared: managed, dedicated: &clearText},
+		{name: "servers without tls", shared: commonv1.CacheSpec{Backend: DefaultCacheBackend, Servers: []string{"mc:11211"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			stored := controlPlane(tc.shared, tc.dedicated, `{"default": {}}`)
+
+			warnings, err := w.ValidateCreate(t.Context(), stored)
+			if !tc.refused {
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(warnings).To(ContainElement(ContainSubstring("CACHES overrides an operator-owned Django setting")))
+				return
+			}
+			g.Expect(err).To(MatchError(ContainSubstring(path + ": Forbidden: CACHES is managed via spec.cache")))
+
+			warnings, err = w.ValidateUpdate(t.Context(), stored, stored.DeepCopy())
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(warnings).To(ContainElement(ContainSubstring("CACHES is managed via spec.cache and is no longer accepted")))
+			g.Expect(warnings).NotTo(ContainElement(ContainSubstring("the override is honored")))
+
+			_, err = w.ValidateUpdate(t.Context(), stored, controlPlane(tc.shared, tc.dedicated, `{"default": {"TIMEOUT": 1}}`))
+			g.Expect(err).To(MatchError(ContainSubstring(path + ": Forbidden")))
+		})
+	}
 }

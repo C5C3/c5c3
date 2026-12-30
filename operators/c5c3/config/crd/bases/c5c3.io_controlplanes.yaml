@@ -14935,6 +14935,42 @@ spec:
                 - phase
                 - since
                 type: object
+              cacheTLS:
+                description: |-
+                  CacheTLS reports how far each managed Memcached of the ControlPlane has come
+                  on the way to serving TLS, one entry per Memcached. It is empty without a
+                  managed cache.
+                items:
+                  description: CacheInstanceTLSStatus reports the TLS state of one
+                    managed Memcached.
+                  properties:
+                    name:
+                      description: Name is the name of the Memcached.
+                      type: string
+                    namespace:
+                      description: Namespace is the namespace of the Memcached.
+                      type: string
+                    phase:
+                      description: |-
+                        Phase is the step the Memcached is at: BridgeRollout, WaitingForServices,
+                        EnforcementRollout, WaitingForReturn, Enforced, ClearTextRollout, Disabled
+                        or Adopted. Later versions may add phases.
+                      type: string
+                    since:
+                      description: Since is the time the Memcached entered the phase.
+                      format: date-time
+                      type: string
+                  required:
+                  - name
+                  - namespace
+                  - phase
+                  - since
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - namespace
+                - name
+                x-kubernetes-list-type: map
               catalog:
                 description: |-
                   Catalog reports the observed state of the identity catalog imports of an
