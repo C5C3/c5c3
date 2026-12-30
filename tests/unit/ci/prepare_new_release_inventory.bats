@@ -210,6 +210,55 @@ check_patches() {
     "$(section 'Constraint overrides')"
 }
 
+# stage_raised_pin: 2026.1 raises a pin that its constraints have.
+stage_raised_pin() {
+  echo 'keystonemiddleware===12.0.0' >>releases/2026.1/upper-constraints.txt
+  echo 'keystonemiddleware===12.1.1' >>overrides/2026.1/constraints.txt
+}
+
+# check_raised_pin_note: the inventory of 2026.2 without an override file, and
+# with no constraints of its own, asks for no copy of the raised pin.
+check_raised_pin_note() {
+  inventory 2026.2
+  assert_eq "the script exits 0" 0 "$status"
+  assert_eq "the raised pin is a note, the other lines are open" \
+    "  [TODO] overrides/2026.2/constraints.txt strips the keystone pin releases/2026.1/upper-constraints.txt carries (-keystone, scripts/apply-constraint-overrides.sh)
+  [TODO] overrides/2026.2/constraints.txt pins lhafile (as overrides/2026.1/constraints.txt does)
+  [INFO] overrides/2026.2/constraints.txt needs a line for keystonemiddleware (as overrides/2026.1/constraints.txt has) only if releases/2026.2/upper-constraints.txt pins an older version" \
+    "$(section 'Constraint overrides')"
+}
+
+@test "a raised pin gets a note that names the constraints of the new release" {
+  stage_raised_pin
+  check_raised_pin_note
+  # The first files of the release do not change the section.
+  mkdir releases/2026.2
+  check_raised_pin_note
+}
+
+@test "a release that exists is held against the one before it" {
+  stage_raised_pin
+  mkdir releases/2026.2 overrides/2026.2
+  printf '%s\n' 'keystone===30.0.0' 'keystonemiddleware===13.0.1' >releases/2026.2/upper-constraints.txt
+  printf '%s\n' '-keystone' 'lhafile===0.4.0' >overrides/2026.2/constraints.txt
+  inventory 2026.2
+  assert_eq "the script exits 0" 0 "$status"
+  assert_eq "the raised pin without a line is a note" \
+    "  [DONE] overrides/2026.2/constraints.txt strips the keystone pin releases/2026.2/upper-constraints.txt carries (-keystone, scripts/apply-constraint-overrides.sh)
+  [DONE] overrides/2026.2/constraints.txt pins lhafile (as overrides/2026.1/constraints.txt does)
+  [INFO] overrides/2026.2/constraints.txt needs a line for keystonemiddleware (as overrides/2026.1/constraints.txt has) only if releases/2026.2/upper-constraints.txt pins an older version" \
+    "$(section 'Constraint overrides')"
+
+  echo 'keystonemiddleware===13.0.3' >>overrides/2026.2/constraints.txt
+  inventory 2026.2
+  assert_contains "with a line it is done" "$(section 'Constraint overrides')" \
+    "  [DONE] overrides/2026.2/constraints.txt pins keystonemiddleware (as overrides/2026.1/constraints.txt does)"
+  inventory 2026.1
+  assert_contains "the oldest release is held against the newest" \
+    "$(section 'Constraint overrides')" \
+    "  [DONE] overrides/2026.1/constraints.txt pins keystonemiddleware (as overrides/2026.2/constraints.txt does)"
+}
+
 @test "a release whose own constraints pin no service needs no strip line" {
   mkdir releases/2026.2
   mv releases/2026.1/upper-constraints.txt releases/2026.2/
