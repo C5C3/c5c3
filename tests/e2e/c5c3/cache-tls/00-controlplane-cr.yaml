@@ -1,0 +1,75 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# ControlPlane fixture for the cache-tls E2E test.
+#
+# Keystone and Horizon use the shared Memcached, and Placement has one of its
+# own. tls.mode disabled on both makes the operator create them the way versions
+# before the cache TLS work did, in clear text. The suite removes the two tls
+# blocks and follows the instances from there.
+#
+# One replica of each Memcached is enough: during the move every instance has a
+# second one beside it, its bridge, and all four share the one kind node.
+# Horizon keeps its sessions in the cache, so a login shows whether the
+# dashboard reaches it. Placement runs two pods, so a token that one of them has
+# checked is in the cache for the other.
+#
+# The CR carries no metadata.namespace: chainsaw runs the suite in an ephemeral
+# namespace, because the webhook admits one ControlPlane per namespace. The test
+# creates the Secret with the Django SECRET_KEY.
+apiVersion: c5c3.io/v1alpha1
+kind: ControlPlane
+metadata:
+  name: cp
+spec:
+  openStackRelease: "2026.1"
+  region: RegionOne
+  infrastructure:
+    database:
+      clusterRef:
+        name: openstack-db
+      database: keystone
+      secretRef:
+        name: keystone-db
+    cache:
+      clusterRef:
+        name: openstack-memcached
+      backend: dogpile.cache.pymemcache
+      replicas: 1
+      tls:
+        mode: disabled
+  services:
+    keystone: {}
+    horizon:
+      secretKeyRef:
+        name: horizon-secret-key
+        key: secret-key
+      session:
+        backend: Cache
+    placement:
+      dedicatedBackingServices:
+        cache:
+          clusterRef:
+            name: cp-placement-memcached
+          backend: dogpile.cache.pymemcache
+          replicas: 1
+          tls:
+            mode: disabled
+  sizing:
+    profile: Minimal
+    placement:
+      api:
+        replicas: 2
+  korc:
+    adminCredential:
+      cloudCredentialsRef:
+        cloudName: admin
+        secretName: k-orc-clouds-yaml
+      passwordSecretRef:
+        name: keystone-admin
+        key: password
+      applicationCredential:
+        restricted: true
+        rotation:
+          mode: PasswordDriven
