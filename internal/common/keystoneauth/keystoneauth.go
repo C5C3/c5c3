@@ -91,6 +91,12 @@ type SectionParams struct {
 	// caches validated tokens in, already joined by the caller. It is optional:
 	// when empty the memcached_servers option is omitted.
 	MemcachedServers string
+	// UseOsloCache makes the middleware cache validated tokens in the oslo.cache
+	// region that the [cache] section of the same file describes. That region can
+	// speak TLS and the middleware's own client cannot, so Section leaves
+	// memcached_servers out. An image whose keystonemiddleware does not know the
+	// option ignores it and caches in the process.
+	UseOsloCache bool
 }
 
 // Section returns the key/value map for the [keystone_authtoken] INI section.
@@ -98,7 +104,8 @@ type SectionParams struct {
 // ValidationTimeoutSeconds; the remaining always-present keys are taken from p.
 // The optional region_name and memcached_servers keys are emitted only
 // when their SectionParams fields are non-empty, so an unset field falls back to
-// oslo.config's compiled-in default rather than an empty override.
+// oslo.config's compiled-in default rather than an empty override. With
+// p.UseOsloCache the map holds use_oslo_cache in place of memcached_servers.
 //
 // The map never contains a password key: the password arrives exclusively
 // through the PasswordEnvVar env override, keeping the secret out of the
@@ -117,7 +124,10 @@ func Section(p SectionParams) map[string]string {
 	if p.RegionName != "" {
 		section["region_name"] = p.RegionName
 	}
-	if p.MemcachedServers != "" {
+	switch {
+	case p.UseOsloCache:
+		section["use_oslo_cache"] = "true"
+	case p.MemcachedServers != "":
 		section["memcached_servers"] = p.MemcachedServers
 	}
 	return section
