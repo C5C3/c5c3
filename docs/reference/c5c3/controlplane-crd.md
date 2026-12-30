@@ -1028,7 +1028,8 @@ spec changes, reported on [`DatabaseMoveReady`](#databasemoveready):
    source. `reconcileDatabaseMove` runs the prerequisites check and, for
    `Replication`, the seed and the channel check. `DatabaseMoveReady` turns
    `True/ReadyForCutover`.
-3. **Cut over.** `cutover: Proceed` freezes the source. `Replication` checks
+3. **Cut over.** `cutover: Proceed` freezes the source once the Keystone child
+   reports `CacheTLSReady`. `Replication` checks
    the channel, waits for the target to catch up, compares its rows with the
    source and removes the channel; `DumpRestore` copies the frozen database. The reconciler then records
    `status.adoption.databaseMove.switchedAt`, where going back ends.
@@ -1047,10 +1048,12 @@ spec changes, reported on [`DatabaseMoveReady`](#databasemoveready):
 
 **Roll both charts first.** The switch needs a keystone-operator that admits
 `spec.database.clusterRef` on an adopted Keystone and writes
-`status.adoptedDatabaseRoute`. A keystone-operator chart older than the
-c5c3-operator chart rejects the switch after the source froze, so roll the two
-charts together before `cutover: Proceed`. An upgrade that changes the
-certificates of the target restarts it. A cutover waits with
+`status.adoptedDatabaseRoute`. Roll the two charts together before
+`cutover: Proceed`. The cutover waits with `FreezeInProgress` until the Keystone
+child reports `CacheTLSReady` at its current generation, because its operator does
+not switch the database before that. An older keystone-operator does not report
+the condition, and the source is not frozen while it runs. An upgrade that
+changes the certificates of the target restarts it. A cutover waits with
 `WaitingForTargetDatabase` until that has ended, and freezes the source after it.
 
 A declare of a `Replication` move reads like this:
@@ -5105,11 +5108,11 @@ func (w *ControlPlaneWebhook) ValidateDelete(_ context.Context, _ *ControlPlane)
 
 ## Status Conditions
 
-The ControlPlane status is driven by twenty-seven sub-reconcilers, one condition
+The ControlPlane status is driven by twenty-eight sub-reconcilers, one condition
 type each. An aggregate `Ready` condition over twenty-four of them comes on top:
 [`DatabaseTLSReady`](#databasetlsready),
-[`MessagingTLSReady`](#messagingtlsready) and [`APITLSReady`](#apitlsready) do not
-count into it. The
+[`MessagingTLSReady`](#messagingtlsready), [`APITLSReady`](#apitlsready) and
+[`CacheTLSReady`](#cachetlsready) do not count into it. The
 condition-type constants in `controlplane_controller.go` (`subConditionTypes`
 for the aggregate) are the single source of truth; call sites reference the
 constants rather than inline literals.
@@ -5135,7 +5138,7 @@ for [`AdoptionReady`](#adoptionready) or
 [Reconciliation Flow](./controlplane-reconciler.md#reconciliation-flow) lists
 every step with its gate and its requeue interval.
 
-![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another: SizingReady, NamespacesReady, CertificateAuthorityReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. A step that requeues or fails ends the prefix and skips the tail group. CertificateAuthorityReady comes before every step that projects a child, because each child names the trust bundle it distributes. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the sixteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady, the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and, on an adopting ControlPlane in Managed mode, AdoptionReady. Each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate. DatabaseMoveReady has no condition gate and reads the Keystone child itself. DatabaseTLSReady, MessagingTLSReady and APITLSReady belong to neither group: their steps run one after the other on every pass after both groups, wait for CertificateAuthorityReady, and do not count into Ready. With a NovaCompute, MessagingTLSReady also waits for NovaReady.](../../diagrams/controlplane-gate-graph.svg)
+![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another: SizingReady, NamespacesReady, CertificateAuthorityReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. A step that requeues or fails ends the prefix and skips the tail group. CertificateAuthorityReady comes before every step that projects a child, because each child names the trust bundle it distributes. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the sixteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady, the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and, on an adopting ControlPlane in Managed mode, AdoptionReady. Each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate. DatabaseMoveReady has no condition gate and reads the Keystone child itself. DatabaseTLSReady, MessagingTLSReady, APITLSReady and CacheTLSReady belong to neither group: their steps run one after the other on every pass after both groups, wait for CertificateAuthorityReady, and do not count into Ready. With a NovaCompute, MessagingTLSReady also waits for NovaReady.](../../diagrams/controlplane-gate-graph.svg)
 
 In call order the condition types are `SizingReady`, `NamespacesReady`,
 `CertificateAuthorityReady`, `InfrastructureReady`, `ESOTenantStoreReady`,
@@ -5144,7 +5147,7 @@ In call order the condition types are `SizingReady`, `NamespacesReady`,
 `CatalogReady`, `GlanceReady`, `PlacementReady`, `BarbicanReady`, `OVNReady`,
 `NeutronReady`, `CinderReady`, `NovaReady`, `ServiceAccountsReady`,
 `RegistrationTenantStoresReady`, `NamespaceAssignmentsReady`, `DatabaseTLSReady`,
-`MessagingTLSReady` and `APITLSReady`.
+`MessagingTLSReady`, `APITLSReady` and `CacheTLSReady`.
 
 `SizingReady` runs first because every later stage projects its children from
 the resolved sizing: a `SizingProfile` that cannot be read stops the pass before
@@ -5777,7 +5780,7 @@ names the Jobs and the requeue intervals.
 | `False` | `SeedFailed` | The seed failed. The message names the Job. |
 | `False` | `ReplicationNotHealthy` | `Replication`: the channel check failed. The `FAIL:` line in the log of its Job names the cause: the channel itself, a source that gives no current position, or a target that did not reach that position within 30 s. The last two are what a source node that left its Galera cluster causes. No freeze runs from this state. When it stays with a healthy source, go back before the switch and declare the move again, which repeats the seed. |
 | `True` | `ReadyForCutover` | The move waits for `cutover: Proceed`. For `Replication` the channel check runs again every 5 minutes. |
-| `False` | `FreezeInProgress` | The source is frozen, or after a return to `Hold` unfrozen, or a freeze undone at `Hold` ends before a new one. |
+| `False` | `FreezeInProgress` | The source is frozen, or after a return to `Hold` unfrozen, or a freeze undone at `Hold` ends before a new one. Before the freeze also while the Keystone child does not report `CacheTLSReady` at its current generation; the message then says that the source is not frozen. |
 | `False` | `CatchUpInProgress` | `Replication`: the target catches up, its rows are compared with the source and the channel is removed. `DumpRestore`: the frozen source is copied. |
 | `False` | `CutoverFailed` | A cutover Job failed. The source is unfrozen, and no cutover Job runs until `cutover` was `Hold`. |
 | `False` | `SwitchingKeystone` | `switchedAt` is set, and the Keystone child is not `Ready` on the target yet. |
@@ -5871,6 +5874,30 @@ aggregate `Ready` does not include this condition.
 The message says what the phase waits for. A rollout that has not finished after 30
 minutes adds the time it started. In `CertificateRollout` it also adds that an image
 built without TLS exits on the option `--https`.
+
+### CacheTLSReady
+
+Set by `reconcileCacheTLS` on every pass, also when the blocking prefix ended it. The
+aggregate `Ready` does not include this condition.
+
+| Status | Reason | When |
+| --- | --- | --- |
+| `True` | `NoManagedCache` | The ControlPlane owns no Memcached: External mode, `servers`, no `spec.infrastructure`, or only Memcacheds it adopted. |
+| `True` | `Enforced` | Every Memcached serves TLS with a certificate of the ControlPlane's issuer, and every service verifies it. With several Memcacheds in different phases, the first one the ControlPlane owns gives the reason. |
+| `True` | `Disabled` | `tls.mode` of the cache block is `disabled`, and the Memcached serves clear text. |
+| `False` | `BridgeRollout` | The bridge starts: a second Memcached that serves TLS. The services stay on the first one. The phase also holds while a service has a `backend` that cannot speak TLS, or while another Memcached has the name of the bridge. The message names the way out. |
+| `False` | `WaitingForServices` | The services change to the bridge. The message names each one that does not use it yet. |
+| `False` | `EnforcementRollout` | The first Memcached changes to TLS while no service uses it. |
+| `False` | `WaitingForReturn` | The services change back to the first Memcached, with TLS. |
+| `False` | `ClearTextRollout` | `tls.mode` became `disabled`. The Memcached loses its certificate, and the services connect in clear text. |
+| `False` | `WaitingForCertificateAuthority` | `CertificateAuthorityReady` is not `True` at the current generation. |
+| `False` | `TargetClusterUnavailable` | The cluster of a Memcached has no client. The recorded phase stays. |
+| `False` | `WaitingForCache` | A Memcached has arrived, but it is not `Ready`, its certificate does not verify, or a service reports a problem with it. The message quotes the service. |
+| `False` | `CacheTLSError` | A Kubernetes request failed. The pass returns the error, and the recorded phase stays. |
+
+The message names every Memcached with its phase and what the phase waits for. A phase
+that has not finished after 30 minutes adds the time it started and where to look.
+[reconcileCacheTLS](./controlplane-reconciler.md#reconcilecachetls) describes each phase.
 
 ### Ready (aggregate)
 

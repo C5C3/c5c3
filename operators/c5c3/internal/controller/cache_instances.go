@@ -144,6 +144,10 @@ var cachePhases = map[c5c3v1alpha1.CacheTLSPhase]cachePhase{
 // servicesTLS reports whether the services connect with TLS.
 func (p cachePhase) servicesTLS() bool { return p.instanceTLS || p.onBridge }
 
+// usesTLS reports whether the instance or its bridge serves TLS, so that somebody needs
+// the trust Secret.
+func (p cachePhase) usesTLS() bool { return p.instanceTLS || p.bridge }
+
 // recordedCacheTLS returns what status.cacheTLS holds for the instance, and the zero value
 // when it holds nothing.
 func recordedCacheTLS(cp *c5c3v1alpha1.ControlPlane, instance types.NamespacedName) c5c3v1alpha1.CacheInstanceTLSStatus {

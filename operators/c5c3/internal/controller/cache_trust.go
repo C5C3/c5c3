@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/c5c3/cobaltcore/internal/common/cache"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
 )
@@ -92,8 +93,11 @@ func (a databaseTrustAnchors) namedBundleProblem(
 }
 
 // prepareMemcachedTLS writes the trust Secret of memcached, which does not exist yet, and
-// makes it request its certificate from the issuer of cp. While the ControlPlane has no
-// certificate authority it returns a *certificateAuthorityWait and writes nothing.
+// makes it request its certificate from the issuer of cp. A certificate Secret that an
+// earlier Memcached of this name left behind goes first when its certificate does not lead to
+// the CA of cp, because cert-manager keeps one that names the same issuer. The function
+// returns a *certificateAuthorityWait while the ControlPlane has no certificate authority and
+// while such a Secret cannot go yet.
 func (r *ControlPlaneReconciler) prepareMemcachedTLS(
 	ctx context.Context, c client.Client, cp *c5c3v1alpha1.ControlPlane, memcached *unstructured.Unstructured,
 ) error {
@@ -102,8 +106,37 @@ func (r *ControlPlaneReconciler) prepareMemcachedTLS(
 	if err != nil {
 		return err
 	}
-	if err := r.ensureCacheTrust(ctx, c, cp, client.ObjectKeyFromObject(memcached), anchors); err != nil {
+	instance := client.ObjectKeyFromObject(memcached)
+	if err := r.deleteForeignMemcachedCertificate(ctx, c, instance, anchors); err != nil {
+		return err
+	}
+	if err := r.ensureCacheTrust(ctx, c, cp, instance, anchors); err != nil {
 		return err
 	}
 	return setMemcachedTLS(memcached, controlPlaneMemcachedTLS(cp))
+}
+
+// deleteForeignMemcachedCertificate deletes the certificate Secret of instance unless its
+// certificate leads to one of the anchors. It returns a *certificateAuthorityWait while
+// something keeps the Secret.
+func (r *ControlPlaneReconciler) deleteForeignMemcachedCertificate(
+	ctx context.Context, c client.Client, instance types.NamespacedName, anchors databaseTrustAnchors,
+) error {
+	chain, err := readSecretKey(ctx, c, client.ObjectKey{
+		Namespace: instance.Namespace, Name: cache.CertificateName(instance.Name),
+	}, corev1.TLSCertKey)
+	if err != nil {
+		return err
+	}
+	if _, trusted := anchors.verify(chain, orderClockNow(r.Now)); trusted {
+		return nil
+	}
+	left, err := r.deleteMemcachedCertificate(ctx, c, instance)
+	if err != nil {
+		return err
+	}
+	if left != "" {
+		return waitOnCertificateAuthority(conditionReasonCertificatePending, "%s", left)
+	}
+	return nil
 }

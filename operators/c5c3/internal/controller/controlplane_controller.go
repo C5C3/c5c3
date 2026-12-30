@@ -160,7 +160,11 @@ const (
 	// conditionTypeAPITLSReady reports the TLS state of the service APIs. It is not in
 	// subConditionTypes, for the same reason.
 	conditionTypeAPITLSReady = "APITLSReady"
-	conditionTypeReady       = "Ready"
+
+	// conditionTypeCacheTLSReady reports the TLS state of the Memcacheds. It is not in
+	// subConditionTypes either.
+	conditionTypeCacheTLSReady = "CacheTLSReady"
+	conditionTypeReady         = "Ready"
 )
 
 // controlPlaneORCFinalizer blocks the ControlPlane CR from leaving etcd until
@@ -798,8 +802,8 @@ func (r *ControlPlaneReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	// produces, because the tenant-store trio depends on cert-manager and OpenBao
 	// alone.
 	//
-	// DatabaseTLS, MessagingTLS and APITLS follow both phases, outside the pipeline: see
-	// their calls below.
+	// DatabaseTLS, MessagingTLS, APITLS and CacheTLS follow both phases, outside the
+	// pipeline: see their calls below.
 	//
 	// Either phase's outcome funnels through updateStatus, so conditions and
 	// the requeue/error are persisted by construction on every exit path. Every
@@ -1001,13 +1005,14 @@ func (r *ControlPlaneReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		}},
 	}
 
-	// DatabaseTLS, MessagingTLS and APITLS run on every pass, also on one the pipeline ended
-	// early. A member of the tail group would never run on a new ControlPlane whose
-	// OpenBao connection lacks the CA of its MariaDB: DBCredentials, in the prefix,
-	// waits for the credential that only a connection with the CA can issue. A bus
+	// DatabaseTLS, MessagingTLS, APITLS and CacheTLS run on every pass, also on one
+	// the pipeline ended early. A member of the tail group would never run on a new
+	// ControlPlane whose OpenBao connection lacks the CA of its MariaDB: DBCredentials, in
+	// the prefix, waits for the credential that only a connection with the CA can issue. A bus
 	// whose nodes do not come back from a restart ends every pass in the prefix, where
 	// Infrastructure waits for it, and MessagingTLS has to take the change back. APITLS
-	// takes a phase back in the same way when a service does not come up with it.
+	// takes a phase back in the same way when a service does not come up with it, and
+	// CacheTLS when a Memcached does not.
 	//
 	// The unnamed step behind the pipeline runs on every pass too, because Nova is
 	// behind Keystone, and the broker login of the compute clusters must not stay valid
@@ -1028,6 +1033,9 @@ func (r *ControlPlaneReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		}},
 		{Name: "APITLS", Fn: func(ctx context.Context) (ctrl.Result, error) {
 			return r.reconcileAPITLS(ctx, &cp)
+		}},
+		{Name: "CacheTLS", Fn: func(ctx context.Context) (ctrl.Result, error) {
+			return r.reconcileCacheTLS(ctx, &cp)
 		}},
 	})
 	return r.updateStatus(ctx, &cp, statusBefore, result, err)
