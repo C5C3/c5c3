@@ -58,25 +58,24 @@ import (
 // (GlanceReconciler.SetupWithManager, next commit) run before the backend
 // controller starts.
 
-// GlanceSecretNameIndexKey is the field-indexer key under which Glance CRs are
-// indexed by the union of their referenced Secret names
-// (spec.serviceUser.secretRef.name, spec.database.secretRef.name,
-// spec.trustBundleSecretRef.name and spec.errorTracking.dsnSecretRef.name). Used
-// by SetupWithManager to register the indexer and by secretToGlanceMapper to
-// perform an O(1) reverse lookup instead of an unfiltered List of all Glance CRs
-// in the namespace.
+// GlanceSecretNameIndexKey is the field-indexer key under which Glance CRs are indexed by
+// the union of their referenced Secret names (spec.serviceUser.secretRef.name,
+// spec.database.secretRef.name, spec.trustBundleSecretRef.name,
+// spec.errorTracking.dsnSecretRef.name, spec.cache.tls.caBundleSecretRef.name and
+// status.cacheTLS.caBundleSecretName). Used by SetupWithManager to register the indexer and
+// by secretToGlanceMapper to perform an O(1) reverse lookup instead of an unfiltered List of
+// all Glance CRs in the namespace.
 // #nosec G101 -- field-indexer key (a JSONPath-like field selector), not a credential.
 const GlanceSecretNameIndexKey = "spec.secretRefs.name"
 
-// glanceSecretNameExtractor is the controller-runtime IndexerFunc registered
-// under GlanceSecretNameIndexKey. It returns the deduplicated, non-empty union
-// of Secret names referenced by a Glance CR — currently
-// spec.serviceUser.secretRef.name, spec.database.secretRef.name,
-// spec.trustBundleSecretRef.name and spec.errorTracking.dsnSecretRef.name — so
-// the field indexer can resolve a Secret event to the referencing CR(s) without
-// listing every Glance in the namespace.
-// It mirrors keystone's extractor for the database block
-// (spec.database.secretRef.name only).
+// glanceSecretNameExtractor is the controller-runtime IndexerFunc registered under
+// GlanceSecretNameIndexKey. It returns the deduplicated, non-empty union of Secret names
+// referenced by a Glance CR — currently spec.serviceUser.secretRef.name,
+// spec.database.secretRef.name, spec.trustBundleSecretRef.name,
+// spec.errorTracking.dsnSecretRef.name and the CA of the cache in spec.cache.tls and
+// status.cacheTLS — so the field indexer can resolve a Secret event to the referencing
+// CR(s) without listing every Glance in the namespace. It mirrors keystone's extractor for
+// the database block (spec.database.secretRef.name only).
 func glanceSecretNameExtractor(obj client.Object) []string {
 	g, ok := obj.(*glancev1alpha1.Glance)
 	if !ok {
@@ -91,6 +90,7 @@ func glanceSecretNameExtractor(obj client.Object) []string {
 	if g.Spec.ErrorTracking != nil {
 		referenced = append(referenced, g.Spec.ErrorTracking.DSNSecretRef.Name)
 	}
+	referenced = append(referenced, cache.CASecretNames(&g.Spec.Cache, g.Status.CacheTLS)...)
 
 	names := make([]string, 0, len(referenced))
 	for _, name := range referenced {
@@ -182,6 +182,7 @@ var subConditionTypes = []string{
 	"BackendsReady",
 	"DatabaseReady",
 	conditionTypeDatabaseTLSReady,
+	cache.ConditionTypeCacheTLSReady,
 	"DeploymentReady",
 	conditionTypeGlanceAPIReady,
 	"HPAReady",
@@ -517,6 +518,17 @@ func (r *GlanceReconciler) reconcileService(ctx context.Context, children client
 		{Name: "Backends", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
 			res, projection, err = r.reconcileBackends(ctx, children, glance)
 			return res, err
+		}},
+		// reconcileCacheTLS resolves how the token cache connects to Memcached
+		// into status.cacheTLS. Config and every later step render from that status; a
+		// cache that is not ready for the connection stops the pipeline here.
+		{Name: "CacheTLS", Fn: func(ctx context.Context) (ctrl.Result, error) {
+			// Config keeps the last configuration while the backends are invalid, so the
+			// pods keep the CA which that configuration names.
+			if !projection.valid && glance.Status.CacheTLS != nil {
+				return ctrl.Result{}, nil
+			}
+			return r.reconcileCacheTLS(ctx, children, glance)
 		}},
 		// reconcileConfig renders glance-api.conf into an immutable ConfigMap. On
 		// an invalid projection it returns the live Deployment's last-good artefact

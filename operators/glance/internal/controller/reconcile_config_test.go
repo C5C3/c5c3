@@ -1096,8 +1096,13 @@ func TestOperatorDefaults_RegistryDriftGuard(t *testing.T) {
 	render := func(release string) map[string]map[string]string {
 		glance := glanceForConfig()
 		atRelease(glance, release)
-		// glanceForConfig already sets Region=RegionOne (emits region_name) and
-		// Cache.Servers (emits memcached_servers).
+		// glanceForConfig already sets Region=RegionOne (emits region_name).
+		// Turn the TLS of the cache on, so [cache] renders and
+		// [keystone_authtoken] use_oslo_cache takes the place of
+		// memcached_servers.
+		glance.Status.CacheTLS = &commonv1.CacheTLSStatus{
+			Enabled: true, CABundleSecretName: "memcached-ca", CABundleSecretKey: "ca.crt",
+		}
 		// Add json logging with per-logger levels and debug so
 		// log_config_append, default_log_levels, and debug all render.
 		glance.Spec.Logging = &glancev1alpha1.LoggingSpec{
@@ -1158,6 +1163,8 @@ func TestOperatorDefaults_RegistryDriftGuard(t *testing.T) {
 	reverseExtras := map[[2]string]struct{}{
 		{"keystone_authtoken", "insecure"}: {},
 		{"keystone_authtoken", "password"}: {},
+		// Rendered only for a cache in clear text, in place of use_oslo_cache.
+		{"keystone_authtoken", "memcached_servers"}: {},
 	}
 	for _, o := range glancev1alpha1.OwnedConfigKeys {
 		if _, ok := defaults[o.Section][o.Key]; ok {

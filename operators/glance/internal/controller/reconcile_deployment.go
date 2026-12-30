@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
@@ -351,7 +352,7 @@ func buildGlanceDeployment(glance *glancev1alpha1.Glance, art configArtifacts, d
 		Labels:         labels,
 		SelectorLabels: selector,
 		Annotations:    map[string]string{deployment.SQLConnectionCapAnnotation: glanceConnectionCapSizing(glance)},
-		PodAnnotations: trust.PodAnnotations(glancePodAnnotations(dsnDigest, authtokenDigest)),
+		PodAnnotations: cache.CAHashAnnotations(trust.PodAnnotations(glancePodAnnotations(dsnDigest, authtokenDigest)), glance.Status.CacheTLS),
 		Deployment:     &glance.Spec.Deployment,
 		Autoscaling:    glance.Spec.Autoscaling,
 		DefaultMemory:  glanceAPIMemory(glance),
@@ -469,6 +470,8 @@ func buildGlanceDeployment(glance *glancev1alpha1.Glance, art configArtifacts, d
 		)
 	}
 
+	pod := &deploy.Spec.Template.Spec
+	pod.Volumes, pod.Containers[0].VolumeMounts = cache.AppendCAVolume(pod.Volumes, pod.Containers[0].VolumeMounts, glance.Status.CacheTLS)
 	// Mount the per-replica image cache and run its maintenance loop when
 	// spec.imageCache opts in. The emptyDir gets its own Quantity, never the CR's
 	// pointer — the same aliasing rule the scratch volumes above follow.
@@ -624,6 +627,11 @@ func cacheMaintenanceContainer(glance *glancev1alpha1.Glance, imageCache *glance
 		glanceConfigDir,
 	)
 
+	// The CLIs open no cache connection, but the config they load names the CA file.
+	_, mounts := cache.AppendCAVolume(nil, []corev1.VolumeMount{
+		{Name: configVolumeName, MountPath: glanceConfigDir, ReadOnly: true},
+		{Name: imageCacheVolumeName, MountPath: glanceImageCachePath},
+	}, glance.Status.CacheTLS)
 	return corev1.Container{
 		Name:            "cache-maintenance",
 		Image:           glance.Spec.Image.Reference(),
@@ -632,10 +640,7 @@ func cacheMaintenanceContainer(glance *glancev1alpha1.Glance, imageCache *glance
 		Env:             errortracking.EnvVars(glance.Spec.ErrorTracking),
 		SecurityContext: deployment.RestrictedSecurityContext(),
 		Resources:       commonv1.WithSidecarResourceDefaults(imageCache.MaintenanceResources),
-		VolumeMounts: []corev1.VolumeMount{
-			{Name: configVolumeName, MountPath: glanceConfigDir, ReadOnly: true},
-			{Name: imageCacheVolumeName, MountPath: glanceImageCachePath},
-		},
+		VolumeMounts:    mounts,
 	}
 }
 

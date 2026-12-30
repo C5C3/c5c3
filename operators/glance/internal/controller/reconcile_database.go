@@ -15,6 +15,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
@@ -278,6 +279,7 @@ func glanceJobSetParams(glance *glancev1alpha1.Glance, configMapName string) dat
 		extraVolumes = append(extraVolumes, tlsVol)
 		extraMounts = append(extraMounts, tlsMount)
 	}
+	extraVolumes, extraMounts = cache.AppendCAVolume(extraVolumes, extraMounts, glance.Status.CacheTLS)
 	return database.JobSetParams{
 		InstanceName:    glance.Name,
 		Namespace:       glance.Namespace,
