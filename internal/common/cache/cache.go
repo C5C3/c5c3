@@ -35,7 +35,7 @@ import (
 var MemcachedGVK = schema.GroupVersionKind{Group: "memcached.c5c3.io", Version: "v1beta1", Kind: "Memcached"}
 
 // SocketTimeout is the [cache] socket_timeout, in seconds, of every
-// oslo.cache section an operator renders (Keystone and Nova). The service
+// oslo.cache section OsloSection returns. The service
 // images patch dogpile.cache so that oslo.cache hands it to pymemcache as the
 // connect and read timeout of each cache call
 // (nix/lib/patches/dogpile-cache-1.5.0-pymemcache-timeouts.patch). dogpile
@@ -67,7 +67,8 @@ func NewMemcached() *unstructured.Unstructured {
 // is none to use. A spec without ClusterRef issues no read. A missing
 // Memcached, a cluster that does not serve the kind, and an absent or empty
 // list all return nil without an error, so the caller renders the Service
-// name and never waits for its cache. Any other read error, a list that is not
+// name. ReconcileTLS has stopped a CR on a missing Memcached before that, unless
+// its block sets tls.mode to disabled. Any other read error, a list that is not
 // a list of strings, and an entry that is not a "<dns-name>:<port>" pair are
 // errors: the list is written by another controller and reaches an INI file
 // verbatim. The entries are sorted because keystonemiddleware's pool picks a

@@ -64,6 +64,22 @@ func TestSection(t *testing.T) {
 			absent: []string{"region_name", "memcached_servers"},
 		},
 		{
+			name:   "the oslo.cache region replaces the middleware's servers",
+			params: SectionParams{MemcachedServers: "mc-0:11211", UseOsloCache: true},
+			want: map[string]string{
+				"auth_type":            "password",
+				"auth_url":             "",
+				"www_authenticate_uri": "",
+				"username":             "",
+				"project_name":         "",
+				"user_domain_name":     "",
+				"project_domain_name":  "",
+				"http_connect_timeout": "10",
+				"use_oslo_cache":       "true",
+			},
+			absent: []string{"memcached_servers"},
+		},
+		{
 			name:   "zero value still renders the validation bound",
 			params: SectionParams{},
 			want: map[string]string{

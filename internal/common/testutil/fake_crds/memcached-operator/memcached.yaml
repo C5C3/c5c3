@@ -38,6 +38,10 @@ spec:
                 highAvailability:
                   type: object
                   x-kubernetes-preserve-unknown-fields: true
+                # security carries the TLS block and the security contexts.
+                security:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
             status:
               type: object
               properties:
