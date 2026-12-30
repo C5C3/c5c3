@@ -325,6 +325,9 @@ spec:
             (conditions[?type == 'APITLSReady']):
             - status: "True"
     - script:
+        # run-pod.sh gives the pod of the probe 300 seconds from its creation. The
+        # default of 5m would end the step before the script names the phase.
+        timeout: 7m
         shell: bash
         content: ../e2e/c5c3/probe-api-tls.sh "$NAMESPACE" controlplane-sso refused keystone:5000 horizon:8080
     catch:

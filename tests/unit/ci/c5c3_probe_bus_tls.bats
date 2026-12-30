@@ -12,10 +12,12 @@
 #     broker pod as well fails;
 #   - a listener on 5671 that speaks no AMQP 0-9-1 and a management API that
 #     answers without credentials fail;
+#   - a pod that does not end fails, also when its log holds the line of a pass;
 #   - a wrong argument exits 2 and calls nothing.
 #
 # kubectl is a fake. Its `kubectl run` starts the program for the pod with the
-# python3 of the host, and a broker on loopback answers in place of the bus.
+# python3 of the host and keeps the output and the status for the calls that
+# read the pod. A broker on loopback answers in place of the bus.
 # The tests skip without python3 or openssl.
 #
 # Usage: bin/bats tests/unit/ci/c5c3_probe_bus_tls.bats
@@ -43,15 +45,23 @@ setup() {
     --out "$(base64 <"$BATS_FILE_TMPDIR/ca.crt")"
   stub_on kubectl 'get pod bus-server-0 -n openstack -o jsonpath={.status.podIP}' --out-raw "$POD_ADDRESS"
   # The program sees the --env of the pod and no other variable of the host.
-  stub_on kubectl 'run bus-tls-probe-* -n openstack * --command -- python3 - *' --exec '
+  stub_on kubectl 'run bus-tls-probe-* -n openstack * --command -- python3 -c *' --exec '
 while [ "$1" != -- ]; do
   [ "$1" != --env ] || pod_env="$2"
   shift
 done
 shift 2
-exec env -i PATH="$PATH" "$pod_env" BROKER_CERTIFICATE="$BROKER_CERTIFICATE" \
+pod_phase=Succeeded
+env -i PATH="$PATH" "$pod_env" BROKER_CERTIFICATE="$BROKER_CERTIFICATE" \
   BROKER_CLEAR_TEXT="$BROKER_CLEAR_TEXT" BROKER_GREETING="$BROKER_GREETING" \
-  BROKER_API_STATUS="$BROKER_API_STATUS" python3 "$BATS_FILE_TMPDIR/broker.py" "$@"'
+  BROKER_API_STATUS="$BROKER_API_STATUS" python3 "$BATS_FILE_TMPDIR/broker.py" "$@" \
+  >"$STUB_DIR/state/log" 2>&1
+pod_status=$?
+[ "$pod_status" = 0 ] || pod_phase=Failed
+echo "$pod_phase $pod_status" >"$STUB_DIR/state/status"'
+  stub_on kubectl 'get pod bus-tls-probe-* -n openstack *' --exec 'cat "$STUB_DIR/state/status"'
+  stub_on kubectl 'logs bus-tls-probe-* -n openstack' --exec 'cat "$STUB_DIR/state/log"'
+  stub_on kubectl 'delete pod bus-tls-probe-* -n openstack *'
 
   # What the broker serves unless a test says otherwise.
   export BROKER_CERTIFICATE="$BATS_FILE_TMPDIR/bus.pem"
@@ -92,7 +102,8 @@ issue() {
 
 # write_broker <file> — write the program that stands in for the Python of the
 # pod. It serves the ports of a broker on free ports of loopback, sends the
-# connections to the bus and to its pod there, and runs the program on stdin.
+# connections to the bus and to its pod there, and runs the program that
+# follows -c.
 write_broker() {
   cat >"$1" <<'PY'
 import os
@@ -101,7 +112,8 @@ import ssl
 import sys
 import threading
 
-name, address = sys.argv[2:4]
+program = sys.argv[2]
+name, address = sys.argv[3:5]
 greeting = os.environ["BROKER_GREETING"].encode()
 status = os.environ["BROKER_API_STATUS"].encode()
 tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -150,8 +162,8 @@ for port in (5671, 15671, 5672, 15672):
         closed.append(listener)
 
 socket.create_connection = connect_to_broker
-sys.argv = sys.argv[1:]
-exec(compile(sys.stdin.read(), "probe", "exec"), {"__name__": "__main__"})
+sys.argv = sys.argv[1:2] + sys.argv[3:]
+exec(compile(program, "probe", "exec"), {"__name__": "__main__"})
 PY
 }
 
@@ -224,6 +236,14 @@ assert_probe_fails() {
 @test "a management API that answers without credentials fails" {
   BROKER_API_STATUS=200
   assert_probe_fails refused "15671 answers 200"
+}
+
+@test "a pod that does not end fails although its log holds the line of a pass" {
+  stub_on kubectl 'get pod bus-tls-probe-* -n openstack *' --out 'Pending '
+  stub_on sleep '*'
+  stub_clock 100
+  assert_probe_fails refused "did not end within 300 seconds (phase Pending)"
+  assert_line "BUS-TLS-OK"
 }
 
 @test "a wrong argument exits 2 and calls nothing" {
