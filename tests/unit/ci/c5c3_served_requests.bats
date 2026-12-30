@@ -14,18 +14,18 @@
 #     user or project, and passes on the output and the status of the client
 #
 # Each test sources the file the way the main script of chainsaw-test.yaml
-# does it, behind that script's own osc_fence_extract, with a kubectl fake.
-# The clock moves 15 s with each look, so assert_served reads the log twice
-# before its 30 s are over. The fake of kubectl run executes the program meant
-# for the pod, which then calls a fake openstack.
+# does it, in the directory of the suite, with a kubectl fake. The clock moves
+# 15 s with each look, so assert_served reads the log twice before its 30 s
+# are over. osc_endpoint_capture calls the real run-pod.sh. The fake of
+# kubectl run executes the program meant for the pod, which then calls a fake
+# openstack.
 #
 # Usage: bin/bats tests/unit/ci/c5c3_served_requests.bats
 
 load '../../lib/bats/common'
 load '../../lib/bats/stubs'
 
-LIB="$PROJECT_ROOT/tests/e2e/c5c3/external-keystone/served-requests.sh"
-SUITE="$PROJECT_ROOT/tests/e2e/c5c3/external-keystone/chainsaw-test.yaml"
+SUITE="$PROJECT_ROOT/tests/e2e/c5c3/external-keystone"
 URL=http://keystone-adopted.brownfield-adopted.svc.cluster.local:5000/v3
 SINCE=2026-12-30T10:00:00Z
 ASSERT_USERS="assert_served keystone-adopted brownfield-adopted $SINCE 'GET /v3/users' 200"
@@ -40,8 +40,6 @@ POST /v3/auth/tokens => generated 3120 bytes in 310 msecs (HTTP/1.1 201)'
 setup() {
   stub_clock 15
   stub_on sleep '*'
-  FENCE="$(sed -n '/^ *osc_fence_extract() {$/,/^ *}$/p' "$SUITE")"
-  assert_not_empty "the suite defines osc_fence_extract" "$FENCE"
 }
 
 teardown() {
@@ -53,13 +51,13 @@ teardown() {
 # Sources the file the way the main script of chainsaw-test.yaml does and runs
 # the code. The last line shows whether the step went on after it.
 run_step() {
+  cd "$SUITE" || return
   run --separate-stderr with_stubs bash -c "set -euo pipefail
 
 AUTH_URL=$URL
 FIX_NS=brownfield-keystone
 IMG=ghcr.io/c5c3/tempest:2026.1
-$FENCE
-. '$LIB'
+. ./served-requests.sh
 $1
 echo 'the step goes on'"
 }
@@ -122,12 +120,19 @@ the step goes on" "$output"
 }
 
 # run_in_pod
-# Lets the kubectl fake run the program behind --, as the pod does.
+# Lets the kubectl fake run the program behind --, as the pod does, and answer
+# run-pod.sh with the log and the exit status of that program.
 run_in_pod() {
-  stub_on kubectl 'run osce-*' --exec '
+  stub_on kubectl 'run osce-* -n brownfield-keystone *' --exec '
 while [ "$1" != -- ]; do shift; done
 shift
-"$@"'
+pod_phase=Succeeded pod_status=0
+"$@" >"$STUB_DIR/state/log" 2>&1 || pod_status=$?
+[ "$pod_status" = 0 ] || pod_phase=Failed
+echo "$pod_phase $pod_status" >"$STUB_DIR/state/status"'
+  stub_on kubectl 'get pod osce-* -n brownfield-keystone *' --exec 'cat "$STUB_DIR/state/status"'
+  stub_on kubectl 'logs osce-* -n brownfield-keystone' --exec 'cat "$STUB_DIR/state/log"'
+  stub_on kubectl 'delete pod osce-* -n brownfield-keystone *'
 }
 
 @test "the client gets a token and a fixed endpoint, and no user or project" {
@@ -153,8 +158,9 @@ OS_TOKEN=t0ken" "$(stub_calls kubectl | grep -oE '\-\-env [^ ]+' | sed 's/^--env
 osc_endpoint_capture t0ken ec2 credentials list || rc=$?
 echo "the capture returned ${rc}"'
   assert_eq "its caller goes on" 0 "$status"
-  assert_eq "it returns 3 and prints the output of the client without its stderr" \
-    "half a row
-the capture returned 3
+  assert_eq "it returns 3 and prints no value" \
+    "the capture returned 3
 the step goes on" "$output"
+  assert_eq "the output of the client, without its stderr, goes to stderr" \
+    'half a row' "$stderr"
 }

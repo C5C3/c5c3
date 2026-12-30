@@ -38,13 +38,23 @@
 #     the arguments of its load pod against the fixture's Service keystone;
 #   - the load pod of the database move (17-dbmove-load-pod.yaml, #1950) is
 #     the takeover load pod with its own name and label and --write-stream,
-#     and Block 12 waits for its four READY lines.
+#     and Block 12 waits for its four READY lines;
+#   - the suite's client pods run through run-pod.sh alone (#2145). The
+#     *_capture helpers print the client's stdout without its stderr.
+#     assert_rejected passes for a credential that Keystone rejects and for no
+#     other failure, and capture_inventory writes one sorted file per resource
+#     or ends the suite.
 #
-# The checks read the files with mikefarah yq; nothing here runs a cluster.
+# The checks read the files with mikefarah yq; nothing here runs a cluster. The
+# functions come out of the suite's script and run on the host. The client
+# helpers and capture_inventory call the real run-pod.sh with a fake kubectl,
+# whose `kubectl run` runs the command of the pod with a fake openstack.
 #
 # Usage: bin/bats tests/unit/ci/external_keystone_fixture.bats
 
 load '../../lib/bats/common'
+load '../../lib/bats/stubs'
+load '../../lib/bats/chainsaw'
 
 SUITE="$PROJECT_ROOT/tests/e2e/c5c3/external-keystone"
 FIXTURE="$SUITE/00-fixture-keystone.yaml"
@@ -62,6 +72,11 @@ KOLLA_SEED_JOB="$PROJECT_ROOT/tests/e2e-brownfield-kolla/00-seed-job.yaml"
 
 setup() {
   require_tool yq
+}
+
+teardown() {
+  soft assert_eq "every call met an answer" '' "$(stub_unmatched)"
+  common_teardown
 }
 
 # ---------------------------------------------------------------------------
@@ -187,6 +202,41 @@ load_args() {
 # command, as JSON.
 pod_rest() {
   yq -N -o json 'select(.kind == "Pod") | del(.metadata.name, .metadata.labels, .spec.containers[0].command)' "$1"
+}
+
+# in_suite <functions> <function> [<argument>...] calls a function of the
+# suite's script as the script does: with the same options and in the directory
+# of the suite. The first argument names every function the call needs.
+in_suite() {
+  local script name body functions=''
+  script="$(suite_script "$SUITE/chainsaw-test.yaml" 1 try)"
+  for name in $1; do
+    body="$(sed -n "/^$name() {/,/^}/p" <<<"$script")"
+    [ -n "$body" ] || fail "the suite has no function $name"
+    functions="$functions$body"$'\n'
+  done
+  shift
+  cd "$SUITE" || return
+  with_stubs env FIX_NS=fixture IMG=img AUTH_URL=http://keystone BOOTSTRAP_ADMIN_PW=pw \
+    bash -c "set -euo pipefail; $functions"'"$@"' in_suite "$@"
+}
+
+# stub_client_pod declares the pod of a client: a kubectl that runs its command
+# and an openstack that issues a token, lists one row per resource and warns on
+# stderr.
+stub_client_pod() {
+  stub_on kubectl 'run * -n fixture *' --exec '
+while [ "$1" != -- ]; do shift; done
+shift
+pod_phase=Succeeded pod_status=0
+"$@" >"$STUB_DIR/state/log" 2>&1 || pod_status=$?
+[ "$pod_status" = 0 ] || pod_phase=Failed
+echo "$pod_phase $pod_status" >"$STUB_DIR/state/status"'
+  stub_on kubectl 'get pod * -n fixture *' --exec 'cat "$STUB_DIR/state/status"'
+  stub_on kubectl 'logs * -n fixture' --exec 'cat "$STUB_DIR/state/log"'
+  stub_on kubectl 'delete pod * -n fixture *'
+  stub_on openstack 'token issue -f value -c id' --out 'gAAAA' --err 'a warning of the client'
+  stub_on openstack '* list -f value' --out 'id-1 one row' --err 'a warning of the client'
 }
 
 # ---------------------------------------------------------------------------
@@ -430,4 +480,112 @@ binlog_format=ROW" "$(grep -xE 'log_bin=mysql-bin|binlog_format=ROW' <<<"$cnf")"
   yq '(select(.kind == "Pod") | .spec.volumes[0].configMap.name) = "dbmove-load"' "$DBMOVE_LOAD" >"$copy"
   soft assert_eq "a copy that reads another ConfigMap fails the comparison" "differ" \
     "$([ "$(pod_rest "$copy")" = "$(pod_rest "$TAKEOVER_LOAD")" ] && echo equal || echo differ)"
+}
+
+@test "the suite runs its client pods through run-pod.sh alone" {
+  require_mikefarah_yq
+  local script
+  script="$(suite_script "$SUITE/chainsaw-test.yaml" 1 try)"
+  assert_contains "the suite calls run-pod.sh" "$script" '../run-pod.sh '
+  assert_not_contains "the suite has no kubectl run" "$script" 'kubectl run'
+  assert_not_contains "the file it sources has no kubectl run" \
+    "$(cat "$SUITE/served-requests.sh")" 'kubectl run'
+}
+
+@test "the capture helpers print the client's stdout alone and pass on its status" {
+  require_mikefarah_yq
+  local helper
+  stub_client_pod
+  for helper in osc_admin_capture 'osc_user_capture nova heimdall pw' 'osc_token_capture gAAAA'; do
+    stub_on openstack 'token issue' --out 'the-id' --err 'a warning of the client'
+    # shellcheck disable=SC2086 # the words are the helper and its identity
+    run in_suite "${helper%% *}" $helper token issue
+    soft assert_eq "$helper, a client that succeeds: the status" 0 "$status"
+    soft assert_eq "$helper, a client that succeeds: the output" 'the-id' "$output"
+
+    stub_on openstack 'token issue' --err 'Unauthorized (HTTP 401)' --rc 1
+    # shellcheck disable=SC2086 # the words are the helper and its identity
+    run in_suite "${helper%% *}" $helper token issue
+    soft assert_eq "$helper, a client that fails: the status" 1 "$status"
+    soft assert_eq "$helper, a client that fails: the output" '' "$output"
+  done
+}
+
+@test "osc_user and osc_appcred hand the client's error to assert_rejected" {
+  require_mikefarah_yq
+  local helper
+  stub_client_pod
+  stub_on openstack 'token issue' --err 'Unauthorized (HTTP 401)' --rc 1
+  for helper in 'osc_user nova heimdall pw' 'osc_appcred 0123 s3cret'; do
+    # shellcheck disable=SC2086 # the words are the helper and its identity
+    run in_suite "assert_rejected ${helper%% *}" assert_rejected 'the old credential' $helper token issue
+    soft assert_eq "$helper: the status" 0 "$status"
+    soft assert_eq "$helper: the message" 'OK: the old credential is rejected (client rc=1)' "$output"
+  done
+}
+
+@test "assert_rejected passes for a credential that Keystone rejects" {
+  require_mikefarah_yq
+  local answer
+  for answer in 'Unauthorized (HTTP 401)' 'The request you have made requires authentication.' \
+    'Could not find Application Credential: 0123.'; do
+    run in_suite assert_rejected assert_rejected 'the old password' sh -c 'echo "$0" >&2; exit 1' "$answer"
+    soft assert_eq "'$answer': the status" 0 "$status"
+    soft assert_eq "'$answer': the message" 'OK: the old password is rejected (client rc=1)' "$output"
+  done
+}
+
+@test "assert_rejected fails for every other outcome, each with a message of its own" {
+  require_mikefarah_yq
+  run in_suite assert_rejected assert_rejected 'the old password' echo gAAAA-token
+  soft assert_eq "a credential that works: the status" 1 "$status"
+  soft assert_eq "a credential that works: the message, without the token" \
+    'ERROR: the old password still authenticates' "$output"
+
+  run in_suite assert_rejected assert_rejected 'the old password' \
+    sh -c 'echo "Unable to establish connection to http://keystone" >&2; exit 1'
+  soft assert_eq "a Keystone that is not reached: the status" 1 "$status"
+  soft assert_eq "a Keystone that is not reached: the message" \
+    'ERROR: the probe of the old password failed without a rejection (rc=1): Unable to establish connection to http://keystone' "$output"
+
+  # The log of a pod that did not end can hold a rejection of an earlier try.
+  run in_suite assert_rejected assert_rejected 'the old password' \
+    sh -c 'echo "(HTTP 401) (phase Running)" >&2; exit 125'
+  soft assert_eq "a pod without a verdict: the status" 1 "$status"
+  soft assert_eq "a pod without a verdict: the message" \
+    'ERROR: the probe of the old password gave no verdict: (HTTP 401) (phase Running)' "$output"
+}
+
+@test "capture_inventory writes one sorted file per resource, without the ids" {
+  require_mikefarah_yq
+  local prefix="$BATS_TEST_TMPDIR/A1" resource
+  stub_client_pod
+  stub_on openstack 'user list -f value' --out $'id-3 bob\nid-1 nova\nid-2 Zoe'
+  stub_on openstack 'region list -f value' --out $'RegionTwo None\nRegionOne None'
+  stub_on openstack 'project list -f value'
+  run in_suite capture_inventory capture_inventory "$prefix"
+  assert_eq "the capture exits 0" 0 "$status"
+  for resource in service endpoint domain role; do
+    soft assert_eq "the $resource file" 'one row' "$(cat "$prefix.$resource")"
+  done
+  soft assert_eq "the user file is sorted by byte" $'Zoe\nbob\nnova' "$(cat "$prefix.user")"
+  soft assert_eq "a region keeps its first column" $'RegionOne None\nRegionTwo None' "$(cat "$prefix.region")"
+  assert_file_exists "$prefix.project"
+  assert_eq "a resource without rows gives an empty file" '' "$(cat "$prefix.project")"
+}
+
+@test "capture_inventory ends the suite when its pod fails or its log is empty" {
+  require_mikefarah_yq
+  local prefix="$BATS_TEST_TMPDIR/A1"
+  stub_client_pod
+  stub_on openstack 'domain list -f value' --rc 1
+  run in_suite capture_inventory capture_inventory "$prefix"
+  assert_eq "a list that fails: the status" 1 "$status"
+  assert_line "ERROR: inventory capture $prefix did not complete"
+
+  stub_on openstack '* list -f value'
+  stub_on kubectl 'logs inv-* -n fixture'
+  run in_suite capture_inventory capture_inventory "$prefix"
+  assert_eq "an empty log: the status" 1 "$status"
+  assert_eq "an empty log: the message" "ERROR: inventory capture $prefix did not complete" "$output"
 }

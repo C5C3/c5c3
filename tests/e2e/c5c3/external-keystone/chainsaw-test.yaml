@@ -420,12 +420,17 @@ spec:
             case "$ev" in *ORCTeardownComplete*) teardown_ok=1;; esac
           }
 
+          # Every client runs in a pod of its own through run-pod.sh, which prints
+          # the log of the pod once the pod has ended and exits 125 without a
+          # verdict. A pod log holds stdout and stderr in one stream, so the
+          # *_capture helpers drop the client's stderr inside the pod. The other
+          # helpers keep it, and it names the cause of a failure.
+          #
           # osc_admin runs `openstack $@` against the fixture as its bootstrap admin
           # (a project-scoped admin, admitted by Keystone's default policy through
-          # rule:admin_required). Prints the client's stdout.
+          # rule:admin_required).
           osc_admin() {
-            kubectl run "osc-$(date +%s%N)" -n "${FIX_NS}" --rm -i --restart=Never \
-              --image="${IMG}" --image-pull-policy=IfNotPresent \
+            ../run-pod.sh osc "${FIX_NS}" --image="${IMG}" \
               --env OS_AUTH_URL="${AUTH_URL}" --env OS_IDENTITY_API_VERSION=3 \
               --env OS_USERNAME=admin --env OS_USER_DOMAIN_NAME=Default \
               --env OS_PROJECT_NAME=admin --env OS_PROJECT_DOMAIN_NAME=Default \
@@ -435,8 +440,7 @@ spec:
           # osc_user runs `openstack $@` as an arbitrary password identity.
           osc_user() { # <user> <user-domain> <password> <args...>
             local u="$1" d="$2" pw="$3"; shift 3
-            kubectl run "oscu-$(date +%s%N)" -n "${FIX_NS}" --rm -i --restart=Never \
-              --image="${IMG}" --image-pull-policy=IfNotPresent \
+            ../run-pod.sh oscu "${FIX_NS}" --image="${IMG}" \
               --env OS_AUTH_URL="${AUTH_URL}" --env OS_IDENTITY_API_VERSION=3 \
               --env OS_USERNAME="$u" --env OS_USER_DOMAIN_NAME="$d" \
               --env "OS_PASSWORD=${pw}" \
@@ -445,66 +449,47 @@ spec:
           # osc_appcred runs `openstack $@` with an application-credential identity.
           osc_appcred() { # <ac-id> <ac-secret> <args...>
             local id="$1" secret="$2"; shift 2
-            kubectl run "oscac-$(date +%s%N)" -n "${FIX_NS}" --rm -i --restart=Never \
-              --image="${IMG}" --image-pull-policy=IfNotPresent \
+            ../run-pod.sh oscac "${FIX_NS}" --image="${IMG}" \
               --env OS_AUTH_URL="${AUTH_URL}" --env OS_IDENTITY_API_VERSION=3 \
               --env OS_AUTH_TYPE=v3applicationcredential \
               --env OS_APPLICATION_CREDENTIAL_ID="$id" \
               --env OS_APPLICATION_CREDENTIAL_SECRET="$secret" \
               --command -- openstack "$@"
           }
-          # CAPTURE HAZARD: the stdout of `kubectl run --rm -i` is NOT just the
-          # client's stdout — the --rm deletion notice is printed to the same
-          # stream, and when the attach loses the race to a fast container
-          # kubectl replays the pod log afterwards, so the client's output can
-          # arrive incomplete once or in full twice. The plain helpers above are
-          # therefore action-only (exit code and grep are safe; captured values
-          # are not). Value captures go through the *_capture variants below:
-          # the client's stdout is fenced inside the pod (client stderr dropped
-          # in-pod, as every capture site already did), the LAST complete fenced
-          # block wins (the log replay is always complete; a partial attach copy
-          # never carries the opening fence), and the client's exit status
-          # travels in-band on the closing fence.
-          osc_fence_extract() {
-            awk '/^@@OSC@@$/ {body=1; buf=""; next}
-                 /^@@OSC_RC=[0-9]+@@$/ {if (body) {rc=$0; gsub(/[^0-9]/,"",rc); out=buf; done=1}; body=0; next}
-                 body {buf = buf $0 "\n"}
-                 END {if (!done) exit 125; printf "%s", out; exit rc}'
-          }
           osc_admin_capture() {
-            kubectl run "osc-$(date +%s%N)" -n "${FIX_NS}" --rm -i --restart=Never \
-              --image="${IMG}" --image-pull-policy=IfNotPresent \
+            ../run-pod.sh osc "${FIX_NS}" --image="${IMG}" \
               --env OS_AUTH_URL="${AUTH_URL}" --env OS_IDENTITY_API_VERSION=3 \
               --env OS_USERNAME=admin --env OS_USER_DOMAIN_NAME=Default \
               --env OS_PROJECT_NAME=admin --env OS_PROJECT_DOMAIN_NAME=Default \
               --env "OS_PASSWORD=${BOOTSTRAP_ADMIN_PW}" \
-              --command -- /bin/sh -c 'echo "@@OSC@@"; openstack "$@" 2>/dev/null; echo "@@OSC_RC=$?@@"' osc "$@" \
-              2>/dev/null | osc_fence_extract
+              --command -- /bin/sh -c 'openstack "$@" 2>/dev/null' osc "$@"
           }
           osc_user_capture() { # <user> <user-domain> <password> <args...>
             local u="$1" d="$2" pw="$3"; shift 3
-            kubectl run "oscu-$(date +%s%N)" -n "${FIX_NS}" --rm -i --restart=Never \
-              --image="${IMG}" --image-pull-policy=IfNotPresent \
+            ../run-pod.sh oscu "${FIX_NS}" --image="${IMG}" \
               --env OS_AUTH_URL="${AUTH_URL}" --env OS_IDENTITY_API_VERSION=3 \
               --env OS_USERNAME="$u" --env OS_USER_DOMAIN_NAME="$d" \
               --env "OS_PASSWORD=${pw}" \
-              --command -- /bin/sh -c 'echo "@@OSC@@"; openstack "$@" 2>/dev/null; echo "@@OSC_RC=$?@@"' osc "$@" \
-              2>/dev/null | osc_fence_extract
+              --command -- /bin/sh -c 'openstack "$@" 2>/dev/null' osc "$@"
           }
-          # osc_user_probe is osc_user_capture with the client's stderr folded INTO
-          # the fenced body rather than dropped in-pod. Its one caller is the
-          # post-rotation revocation probe, which has to tell a rejected credential
-          # apart from a Keystone it could not reach — `openstack` reports both on
-          # stderr and exits 1 either way, so the exit status alone cannot.
-          osc_user_probe() { # <user> <user-domain> <password> <args...>
-            local u="$1" d="$2" pw="$3"; shift 3
-            kubectl run "oscp-$(date +%s%N)" -n "${FIX_NS}" --rm -i --restart=Never \
-              --image="${IMG}" --image-pull-policy=IfNotPresent \
-              --env OS_AUTH_URL="${AUTH_URL}" --env OS_IDENTITY_API_VERSION=3 \
-              --env OS_USERNAME="$u" --env OS_USER_DOMAIN_NAME="$d" \
-              --env "OS_PASSWORD=${pw}" \
-              --command -- /bin/sh -c 'echo "@@OSC@@"; openstack "$@" 2>&1; echo "@@OSC_RC=$?@@"' osc "$@" \
-              2>/dev/null | osc_fence_extract
+          # assert_rejected passes only when the helper fails because Keystone
+          # rejects its credential. The status alone does not decide: the client
+          # also exits 1 when it cannot reach Keystone. Two texts cover a 401,
+          # because "(HTTP 401)" is a detail of the client's formatting. The third
+          # is Keystone's 404 for an application credential that is deleted. The
+          # output of a client that succeeds is a token, so it is not printed.
+          assert_rejected() { # <what> <helper> <args...>
+            local what="$1" out rc=0; shift
+            out="$("$@" 2>&1)" || rc=$?
+            case "${rc}" in
+              0) echo "ERROR: ${what} still authenticates"; exit 1 ;;
+              125) echo "ERROR: the probe of ${what} gave no verdict: ${out}"; exit 1 ;;
+            esac
+            case "${out}" in
+              *"HTTP 401"*|*"requires authentication"*|*"Could not find Application Credential"*)
+                echo "OK: ${what} is rejected (client rc=${rc})" ;;
+              *) echo "ERROR: the probe of ${what} failed without a rejection (rc=${rc}): ${out}"; exit 1 ;;
+            esac
           }
           # capture_inventory snapshots the external catalog + identity into per-
           # resource, id-stripped, C-sorted files under <prefix>.<resource>, so a
@@ -515,9 +500,8 @@ spec:
           # The client hands project and domain names to every auth type, and
           # admin_token rejects them, so the pod unsets those three after the login.
           capture_inventory() { # <prefix>
-            local prefix="$1" raw out r
-            raw="$(kubectl run "inv-$(date +%s%N)" -n "${FIX_NS}" --rm -i --restart=Never \
-              --image="${IMG}" --image-pull-policy=IfNotPresent \
+            local prefix="$1" out r
+            if ! out="$(../run-pod.sh inv "${FIX_NS}" --image="${IMG}" \
               --env OS_AUTH_URL="${AUTH_URL}" --env OS_IDENTITY_API_VERSION=3 \
               --env OS_USERNAME=admin --env OS_USER_DOMAIN_NAME=Default \
               --env OS_PROJECT_NAME=admin --env OS_PROJECT_DOMAIN_NAME=Default \
@@ -530,19 +514,8 @@ spec:
                 for r in service endpoint user project domain role region; do
                   echo "@@@${r}@@@"
                   openstack ${r} list -f value 2>/dev/null
-                done
-                echo "@@@end@@@"' 2>/dev/null || true)"
-            # Same capture hazard as the *_capture helpers: keep only the LAST
-            # complete @@@service@@@..@@@end@@@ block so a log replay cannot
-            # double the rows and a partial attach copy cannot drop some.
-            out="$(printf '%s\n' "$raw" | awk '
-              /^@@@service@@@$/ {body=1; buf=""}
-              body {buf = buf $0 "\n"}
-              /^@@@end@@@$/ {if (body) {out=buf; done=1}; body=0}
-              END {if (done) printf "%s", out}')"
-            if [ -z "$out" ]; then
-              echo "ERROR: inventory capture ${prefix} did not complete; output was:"
-              printf '%s\n' "$raw"; exit 1
+                done')" || [ -z "$out" ]; then
+              echo "ERROR: inventory capture ${prefix} did not complete"; exit 1
             fi
             # A region's id is its name, so a region row keeps its first column.
             for r in service endpoint user project domain role region; do
@@ -579,23 +552,19 @@ spec:
           # osc_token_capture runs `openstack $@` with the token <token>, which
           # the client exchanges at ${AUTH_URL} for a token scoped to the project
           # admin. The Keystone at ${AUTH_URL} has to decrypt <token>, which
-          # another Keystone may have issued. Same fence as the *_capture helpers.
+          # another Keystone may have issued.
           osc_token_capture() { # <token> <args...>
             local token="$1"; shift
-            kubectl run "osct-$(date +%s%N)" -n "${FIX_NS}" --rm -i --restart=Never \
-              --image="${IMG}" --image-pull-policy=IfNotPresent \
+            ../run-pod.sh osct "${FIX_NS}" --image="${IMG}" \
               --env OS_AUTH_URL="${AUTH_URL}" --env OS_IDENTITY_API_VERSION=3 \
               --env OS_AUTH_TYPE=v3token --env "OS_TOKEN=${token}" \
               --env OS_PROJECT_NAME=admin --env OS_PROJECT_DOMAIN_NAME=Default \
-              --command -- /bin/sh -c 'echo "@@OSC@@"; openstack "$@" 2>/dev/null; echo "@@OSC_RC=$?@@"' osc "$@" \
-              2>/dev/null | osc_fence_extract
+              --command -- /bin/sh -c 'openstack "$@" 2>/dev/null' osc "$@"
           }
           # probe_v3 prints the HTTP status of an unauthenticated GET <url>.
           probe_v3() { # <url>
-            kubectl run "probe-$(date +%s%N)" -n "${FIX_NS}" --rm -i --restart=Never \
-              --image="${IMG}" --image-pull-policy=IfNotPresent \
-              --command -- /bin/sh -c 'echo "@@OSC@@"; python3 -c "import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=10).status)" "$1" 2>/dev/null; echo "@@OSC_RC=$?@@"' probe "$1" \
-              2>/dev/null | osc_fence_extract
+            ../run-pod.sh probe "${FIX_NS}" --image="${IMG}" --command -- \
+              python3 -c "import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=10).status)" "$1"
           }
           # fixture_token issues a token at ${AUTH_URL} as the fixture's
           # bootstrap admin and prints its id.
@@ -641,8 +610,8 @@ spec:
 
           # osc_endpoint_capture and assert_served, which show that the Keystone
           # under test served a request. They live in served-requests.sh beside
-          # this file: inline, they take this script to the edge of the 128 KiB
-          # Linux allows one argument.
+          # this file: inline, they take this script to about 4 KB under the
+          # 128 KiB Linux allows one argument.
           . ./served-requests.sh
 
           # ── Block 2: bring up the Kolla-shaped, operator-free fixture ────────
@@ -704,10 +673,10 @@ spec:
           assert_eq "the RegionTwo internal identity endpoint the stalled ControlPlane selects" \
             "http://keystone-unreachable.brownfield-keystone.svc:5001" \
             "$(printf '%s\n' "${region_two_internal}" | xargs)"
-          # A token lives fernet_token_expiry, 86400 s. It is issued up to ten
-          # minutes before the comparison (a kubectl run round trip), and one minute
-          # covers clock skew. jq parses the time: the runners' date is the uutils
-          # one.
+          # A token lives fernet_token_expiry, 86400 s. The lower bound leaves ten
+          # minutes, because run-pod.sh waits up to five for the pod that issues the
+          # token, and the upper one leaves a minute for clock skew. jq parses the
+          # time: the runners' date is the uutils one.
           token_expiry=86400
           min_life=$(( token_expiry - 600 ))
           max_life=$(( token_expiry + 60 ))
@@ -1138,34 +1107,8 @@ spec:
           osc_user nova heimdall "${NEW_NOVA_PW}" token issue >/dev/null
           echo "OK: the rotated nova password issues a token."
           # This is the only assertion that the rotation REVOKED the superseded
-          # password, and a bare non-zero exit collapses three outcomes into one. A
-          # probe that never ran (an unschedulable pod, a lost attach) carries no
-          # fenced output and reads as rc=125, which is not evidence of rejection. A
-          # probe that ran but could not reach Keystone exits exactly like a rejected
-          # credential, so the client's own diagnostics decide. pipefail is off across
-          # the probe: it would promote a non-zero `kubectl run` status (the --rm
-          # deletion notice, a replayed pod log) over awk's, and awk's IS the client's.
-          set +e +o pipefail
-          probe_out="$(osc_user_probe nova heimdall "${OLD_NOVA_PW}" token issue)"
-          rc=$?
-          set -e -o pipefail
-          case "${rc}" in
-            0)   echo "ERROR: the pre-rotation nova password still authenticates"; exit 1 ;;
-            125) echo "ERROR: the pre-rotation nova credential probe never ran (no fenced output); cannot conclude rejection"; exit 1 ;;
-            # Match the authentication failure on either half of keystoneauth's
-            # rendering rather than pinning the "(HTTP 401)" suffix alone: that
-            # suffix is a client formatting detail, and IMG is bumped with every
-            # onboarded release. Either needle still tells rejected apart from
-            # unreachable, which is the whole point here — a connection error
-            # carries no HTTP status and no authentication wording at all.
-            *)   case "${probe_out}" in
-                   *"HTTP 401"*|*"requires authentication"*)
-                     echo "OK: the pre-rotation nova password is rejected as an authentication failure (client rc=${rc})." ;;
-                   *)
-                     echo "ERROR: the pre-rotation nova probe failed without an authentication error (rc=${rc}): ${probe_out}"
-                     exit 1 ;;
-                 esac ;;
-          esac
+          # password.
+          assert_rejected "the pre-rotation nova password" osc_user nova heimdall "${OLD_NOVA_PW}" token issue
           kubectl delete job nova-verify -n "${CP_NS}" --ignore-not-found >/dev/null 2>&1 || true
           kubectl apply -f 08-nova-verify-job.yaml
           wait_job nova-verify "${CP_NS}" 300
@@ -2033,21 +1976,8 @@ spec:
           wait_job "${TK_CHILD}-admin-password" "${TK_KS_NS}" 300
           AUTH_URL="${TK_URL}" BOOTSTRAP_ADMIN_PW="${TK_NEW_ADMIN_PW}" osc_admin token issue >/dev/null
           echo "OK: the password written to OpenBao issues an admin token at the managed Keystone"
-          set +e +o pipefail
-          probe_out="$(AUTH_URL="${TK_URL}" osc_user_probe admin Default "${BOOTSTRAP_ADMIN_PW}" token issue)"
-          rc=$?
-          set -e -o pipefail
-          case "${rc}" in
-            0)   echo "ERROR: the admin password of the fixture still authenticates after the change in OpenBao"; exit 1 ;;
-            125) echo "ERROR: the probe of the old admin password never ran (no fenced output)"; exit 1 ;;
-            *)   case "${probe_out}" in
-                   *"HTTP 401"*|*"requires authentication"*)
-                     echo "OK: the old admin password is rejected as an authentication failure (client rc=${rc})" ;;
-                   *)
-                     echo "ERROR: the probe of the old admin password failed without an authentication error (rc=${rc}): ${probe_out}"
-                     exit 1 ;;
-                 esac ;;
-          esac
+          AUTH_URL="${TK_URL}" assert_rejected "the old admin password" \
+            osc_user admin Default "${BOOTSTRAP_ADMIN_PW}" token issue
           wait_cp_true "${TK}" "${TK_NS}" KORCReady 600
           wait_cp_true "${TK}" "${TK_NS}" AdminCredentialReady 600
 
