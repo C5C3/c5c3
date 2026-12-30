@@ -659,3 +659,30 @@ func TestIntegration_ListenerTLS_WalksToHTTPSAndBack(t *testing.T) {
 		},
 	}.Run(t, ctx)
 }
+
+// TestIntegration_CacheTLS_FollowsTheMemcached gives the Memcached of a running
+// Barbican TLS. The pods keep their clear-text connection until the CR says that it
+// wants TLS and the Memcached serves it.
+func TestIntegration_CacheTLS_FollowsTheMemcached(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+
+	bao := newFakeOpenBaoServer(t)
+	c, ctx, _ := setupEnvTestWithController(t, nil)
+	ns := createTestNamespace(t, ctx, c)
+	createBarbicanPrerequisites(t, ctx, c, ns)
+	createBrownfieldStoreInputs(t, ctx, c, ns, bao)
+	g.Expect(c.Create(ctx, commontestutil.CacheTLSServer(ns, "memcached", false))).To(Succeed(), "create the Memcached")
+	barbican := integrationBarbicanCR("barbican", ns)
+	barbican.Spec.Cache = commonv1.CacheSpec{
+		Backend: commonv1.DefaultCacheBackend, ClusterRef: &corev1.LocalObjectReference{Name: "memcached"},
+		TLS: &commonv1.CacheTLSSpec{Mode: commonv1.CacheTLSModeDisabled},
+	}
+	g.Expect(c.Create(ctx, barbican)).To(Succeed(), "create Barbican CR")
+	g.Expect(c.Create(ctx, integrationBrownfieldStore(integrationStoreName, ns, "barbican", bao.URL))).
+		To(Succeed(), "create BarbicanSecretStore CR")
+
+	commontestutil.ExpectCacheTLSFollowsMemcached(t, ctx, commontestutil.CacheTLSFollow{
+		Client: c, CR: barbican, Memcached: "memcached", Deployment: "barbican",
+	})
+}

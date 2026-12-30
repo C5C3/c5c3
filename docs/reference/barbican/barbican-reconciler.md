@@ -6,7 +6,7 @@ quadrant: operator
 # Barbican Reconciler Architecture
 
 The Barbican controller runs the shared table-driven pipeline
-(`internal/common/reconcile`) with fourteen sub-reconcilers. Every step is
+(`internal/common/reconcile`) with fifteen sub-reconcilers. Every step is
 instrumented under the `barbican_operator` metrics prefix. Sequential steps
 stop at the first non-zero result or error; the parallel group runs all members
 and returns the shortest requeue. For pipeline outcomes, the shared status
@@ -41,7 +41,7 @@ deletion.
 
 ## Pipeline
 
-![The sub-reconciler pipeline of the Barbican operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, ListenerTLS, DatabaseTLS, DBConnectionSecret, SecretStores, NetworkPolicy, Config, DBClean, Database, Deployment, then a parallel group of HTTPRoute, HealthCheck, HPA and VPA. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret and Config report through SecretsReady. Secrets hands on the digest of the service-user password and the trust bundle, DBConnectionSecret the digest of the DSN, SecretStores the store projection, which NetworkPolicy and Config read, and Config the name of the config Secret, which DBClean and Database read. Deployment reads the projection, the two digests and the trust bundle and sets status.endpoint. SecretStores never ends the pass. DatabaseTLS writes status.databaseTLS, which DBConnectionSecret and every step that builds a pod read. ListenerTLS writes status.tls and hands on what the API serves, which Config, Deployment and HealthCheck read. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions without ListenerTLSReady and writes the status only when it changed.](../../diagrams/service-barbican-pipeline.svg)
+![The sub-reconciler pipeline of the Barbican operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, ListenerTLS, DatabaseTLS, DBConnectionSecret, SecretStores, NetworkPolicy, CacheTLS, Config, DBClean, Database, Deployment, then a parallel group of HTTPRoute, HealthCheck, HPA and VPA. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret and Config report through SecretsReady. Secrets hands on the digest of the service-user password and the trust bundle, DBConnectionSecret the digest of the DSN, SecretStores the store projection, which NetworkPolicy and Config read, and Config the name of the config Secret, which DBClean and Database read. Deployment reads the projection, the two digests and the trust bundle and sets status.endpoint. SecretStores never ends the pass. DatabaseTLS writes status.databaseTLS, which DBConnectionSecret and every step that builds a pod read. CacheTLS writes status.cacheTLS, which Config and every step that builds a pod read. ListenerTLS writes status.tls and hands on what the API serves, which Config, Deployment and HealthCheck read. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions without ListenerTLSReady and writes the status only when it changed.](../../diagrams/service-barbican-pipeline.svg)
 
 The figure draws the pattern the Keystone operator set: a lane of steps that
 ends the pass at the first requeue or error, and a group whose members all run.
@@ -56,6 +56,7 @@ describes that pattern in full.
 | DBConnectionSecret | Creates the pymysql DSN in the derived `{name}-db-connection` Secret and digests it; **reports through `SecretsReady`** | `SecretsReady` |
 | SecretStores | Aggregates the attached, credential-ready `BarbicanSecretStore`s into the secret-store sections of `barbican.conf`, records what it projected, and resolves the OpenBao egress hosts | `SecretStoresReady` |
 | NetworkPolicy | Creates/deletes the NetworkPolicy (auto-derived DNS, database, Keystone, cache, and OpenBao egress); refuses an empty ingress list (fail-closed) | `NetworkPolicyReady` |
+| CacheTLS | Resolves the TLS of the cache connection from the Memcached `spec.cache.clusterRef` names or from `spec.cache.tls` and writes the result to `status.cacheTLS`; an invalid projection keeps the status of the last valid pass. [Resolution](../keystone/keystone-crd.md#cache-tls-resolution) lists the rules | `CacheTLSReady` |
 | Config | Renders `barbican.conf` and `barbican-api-paste.ini` (plus `policy.yaml` when applicable) into an immutable content-hashed Secret and records the `ExtraConfigHealthy` guard. The history is pruned down to three only once the pass has converged. On an invalid projection it re-renders nothing and returns the Secret name the live Deployment mounts. **Reports through `SecretsReady`** (failure reason `ConfigError`) | `SecretsReady` |
 | DBClean | Projects the `{name}-db-clean` CronJob against the rendered config and reports the newest terminal run it spawned; once that run completed, deletes the failed runs created before it, with background propagation | `DBCleanReady` |
 | Database | Provisions the schema (MariaDB cluster gate, `Database`/`User`/`Grant` in managed mode), gates the requested release against the installed one, runs the `{name}-db-sync` Job, promotes `installedRelease`, then runs the `{name}-db-index` Job that builds the list-query indexes | `DatabaseReady` |
@@ -106,16 +107,17 @@ autoscaling still resolves the aggregate through the `NotRequired` reasons.
 
 ## Conditions
 
-The aggregate `Ready` condition is `True` (reason `AllReady`) when all eleven
+The aggregate `Ready` condition is `True` (reason `AllReady`) when all twelve
 sub-conditions are `True` for the current generation and the pass succeeds. A
 missing, stale or unready condition gives `NotAllReady`, and a failed pass with
-all eleven conditions current and true gives `ReconcileError`; see
+all twelve conditions current and true gives `ReconcileError`; see
 [Ready aggregation](../operator-contracts.md#ready-aggregation).
 
 | Type | True reasons | False reasons |
 | --- | --- | --- |
 | `SecretsReady` | `SecretsAvailable` | `TargetClusterUnavailable`, `SecretStoreNotReady`, `ClusterSecretStoreUnsupported`, `WaitingForDBCredentials`, `WaitingForServiceUserCredentials`, `WaitingForErrorTrackingDSN`, `ConfigError`, `WaitingForTrustBundle` |
 | `DatabaseTLSReady` | `ServerVerified`, `CertificateIssued`, `ExternallyManaged`, `NotRequired` | `DatabaseNotFound`, `DatabaseServesNoTLS`, `WaitingForCABundle`, `CertificatePending`, `CertificateError`, `MissingCertificateRefs`, `DatabaseLookupFailed`, `CapabilityProbeFailed` |
+| `CacheTLSReady` | `ServerVerified`, `NotRequired` | `WaitingForCache`, `CacheServesNoTLS`, `CacheRequiresClientCertificate`, `CacheCANotAvailable`, `CacheBackendWithoutTLS`, `CacheTLSError` |
 | `SecretStoresReady` | `AllStoresProjected` | `NoDefaultSecretStore`, `MultipleOpenBaoStores`, `WaitingForSecretStores` |
 | `DBCleanReady` | `DBCleanScheduled`, `DBCleanSuspended` | `DBCleanJobFailed`, `DBCleanBlocked`, `WaitingForSecretStores` |
 | `DatabaseReady` | `DatabaseSynced` | `WaitingForSecretStores`, `WaitingForDatabase`, `DBSyncInProgress`, `DBSyncFailed`, `DBIndexInProgress`, `DBIndexFailed`, `VersionParseError`, `DowngradeNotSupported`, `UpgradePathInvalid`, `ImageReleaseMismatch`, plus the shared cluster-gate reason the provisioning flow sets while the referenced MariaDB is unavailable |
@@ -386,6 +388,27 @@ dropped or renamed column) needs the API drained before the upgrade;
 `DatabaseReady` goes True the moment both Jobs complete and reports nothing about
 the rollout that follows.
 
+## Cache TLS
+
+Barbican takes the TLS of its cache connection from the Memcached that
+`spec.cache.clusterRef` names, or from the bundle a `servers` block names. The CacheTLS
+step reads both on the cluster of the pods and writes the answer to `status.cacheTLS`.
+While the cache is not ready for the block, `CacheTLSReady` is `False`, the step
+requeues after 15 s and ends the pass, and the pods keep their configuration. The step
+never falls back to clear text;
+[`tls.mode: disabled`](../keystone/keystone-crd.md#cachetlsspec) asks for it.
+
+With TLS, `barbican.conf` carries `[keystone_authtoken] use_oslo_cache = true` and a
+`[cache]` section with the servers, `socket_timeout`, `tls_enabled` and `tls_cafile`.
+With a clear-text connection the file has none of these options.
+
+The CA is mounted at `/etc/c5c3/cache-ca/ca.crt` in every pod that mounts the
+configuration. The pod template of the API Deployment carries its hash, so a new CA
+rolls the pods. Jobs and CronJobs mount the file without the hash.
+
+While the store projection is invalid, the Config step keeps the last configuration, and
+the CacheTLS step keeps the status that belongs to it.
+
 ## Trust bundle
 
 `spec.trustBundleSecretRef` names a Secret with a PEM bundle of CA certificates.
@@ -438,7 +461,7 @@ next pass stops at the gate.
 | --- | --- |
 | 5s | The `{name}-db-index` Job wait |
 | 10s | Deployment readiness polling, HTTPRoute acceptance, health-check retry, a rollout ListenerTLS waits for |
-| 15s | ESO secret-gate polling (Secrets, DBConnectionSecret), the wait for the trust bundle, every wait of DatabaseTLS, the wait of ListenerTLS for a certificate, the store controller's `WaitingForParent` and `TargetClusterUnavailable` states, and its remote-children finalizer hold while a deleted store's target cluster does not resolve or nothing names it |
+| 15s | ESO secret-gate polling (Secrets, DBConnectionSecret), the wait for the trust bundle, every wait of DatabaseTLS and CacheTLS, the wait of ListenerTLS for a certificate, the store controller's `WaitingForParent` and `TargetClusterUnavailable` states, and its remote-children finalizer hold while a deleted store's target cluster does not resolve or nothing names it |
 | 30s | MariaDB and db-sync database wait, the wait of ListenerTLS for the Gateway to apply its policy, the finalizer hold on the pass that issued a MariaDB Delete, and every other waiting or failure state of the store controller |
 | 30s TTL | Health-probe cache (a passing `/healthcheck` probe is reused within the TTL); a converged pass requeues when the entry expires, so the API is probed again |
 | 15m | Store credential revalidation: every pass for a brownfield store, and for a managed store whose secret ID has no TTL and therefore no refresh timer |
@@ -522,8 +545,9 @@ Beyond the owned set it watches:
 
 - **Secrets**, mapped to the Barbican CRs that reference them. One field index
   holds the deduplicated union of `spec.serviceUser.secretRef.name`,
-  `spec.database.secretRef.name`, `spec.trustBundleSecretRef.name` and
-  `spec.errorTracking.dsnSecretRef.name`; a second holds the AppRole credentials and
+  `spec.database.secretRef.name`, `spec.trustBundleSecretRef.name`,
+  `spec.errorTracking.dsnSecretRef.name`, `spec.cache.tls.caBundleSecretRef.name` and
+  `status.cacheTLS.caBundleSecretName`; a second holds the AppRole credentials and
   CA bundle Secrets a brownfield store references, so a rotated store credential
   re-renders the config through the store's parent. A managed store indexes under
   nothing there, since it references no Secret by name. ESO-managed Secrets are
@@ -545,6 +569,9 @@ Beyond the owned set it watches:
   database outage reflects in `DatabaseReady` without waiting for the periodic
   requeue. A change of the MariaDB's `spec.tls` runs `DatabaseTLS` again at
   once.
+- **Memcached**, named by `spec.cache.clusterRef`, when the cluster serves the
+  kind. A changed `status.serverList` renders the configuration again, and a
+  change of `spec.security.tls` runs `CacheTLS` again.
 - Both the cluster-scoped `ClusterSecretStore` and the namespaced `SecretStore` a
   Barbican can select, so a backend outage reflects in `SecretsReady` as soon as
   ESO flips the store's Ready condition. A Barbican that omits

@@ -17,6 +17,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
@@ -479,6 +480,8 @@ func dbCleanCronJob(barbican *barbicanv1alpha1.Barbican, configSecretName string
 		podSpec.Volumes = append(podSpec.Volumes, tlsVol)
 		podSpec.Containers[0].VolumeMounts = append(podSpec.Containers[0].VolumeMounts, tlsMount)
 	}
+	pod := &cronJob.Spec.JobTemplate.Spec.Template.Spec
+	pod.Volumes, pod.Containers[0].VolumeMounts = cache.AppendCAVolume(pod.Volumes, pod.Containers[0].VolumeMounts, barbican.Status.CacheTLS)
 	barbicanJobPod(barbican).Apply(&cronJob.Spec.JobTemplate.Spec.Template.Spec)
 	database.ApplyKeepaliveSysctls(&cronJob.Spec.JobTemplate.Spec.Template.Spec)
 	return cronJob

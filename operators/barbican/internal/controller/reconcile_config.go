@@ -150,7 +150,8 @@ func renderBarbicanConfig(barbican *barbicanv1alpha1.Barbican, projection secret
 		return nil, fmt.Errorf("rendering barbican-api-paste.ini: %w", err)
 	}
 
-	conf := config.RenderServiceINI(operatorDefaults(barbican, projection, cacheServers, scheme), pluginConfig, barbican.Spec.ExtraConfig, policyPath)
+	conf := config.RenderServiceINI(operatorDefaults(barbican, projection, cacheServers, scheme), pluginConfig,
+		cache.WithoutTLSKeys(barbican.Spec.ExtraConfig, barbican.Status.CacheTLS), policyPath)
 	data := map[string][]byte{
 		barbicanConfDataKey:  []byte(conf),
 		barbicanPasteDataKey: []byte(pasteINI),
@@ -222,6 +223,7 @@ func operatorDefaults(barbican *barbicanv1alpha1.Barbican, projection secretStor
 			ProjectDomainName:  user.ProjectDomainName,
 			RegionName:         barbican.Spec.Region,
 			MemcachedServers:   cacheServers,
+			UseOsloCache:       barbican.Status.CacheTLS.IsEnabled(),
 		}),
 		// Barbican's asynchronous order processing. The queue only moves work to a
 		// barbican-worker process, and this operator projects no worker Deployment,
@@ -237,6 +239,12 @@ func operatorDefaults(barbican *barbicanv1alpha1.Barbican, projection secretStor
 		},
 	}
 
+	// The token cache of keystonemiddleware is an oslo.cache region while the cache
+	// serves TLS, and reads its servers and its CA from this section. Nothing reads
+	// the section in clear text.
+	if tls := barbican.Status.CacheTLS; tls.IsEnabled() {
+		defaults["cache"] = cache.OsloSection(&barbican.Spec.Cache, cacheServers, tls)
+	}
 	for name, section := range projection.sections {
 		defaults[name] = section
 	}

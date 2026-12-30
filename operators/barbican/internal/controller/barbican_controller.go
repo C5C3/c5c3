@@ -51,13 +51,13 @@ import (
 	barbicanmetrics "github.com/c5c3/cobaltcore/operators/barbican/internal/metrics"
 )
 
-// BarbicanSecretNameIndexKey is the field-indexer key under which Barbican CRs
-// are indexed by the union of their referenced Secret names
-// (spec.serviceUser.secretRef.name, spec.database.secretRef.name,
-// spec.trustBundleSecretRef.name and spec.errorTracking.dsnSecretRef.name). Used
-// by SetupWithManager to register the indexer and by the Secret watch mapper to
-// perform an O(1) reverse lookup instead of an unfiltered List of all Barbican
-// CRs in the namespace.
+// BarbicanSecretNameIndexKey is the field-indexer key under which Barbican CRs are indexed
+// by the union of their referenced Secret names (spec.serviceUser.secretRef.name,
+// spec.database.secretRef.name, spec.trustBundleSecretRef.name,
+// spec.errorTracking.dsnSecretRef.name, spec.cache.tls.caBundleSecretRef.name and
+// status.cacheTLS.caBundleSecretName). Used by SetupWithManager to register the indexer and
+// by the Secret watch mapper to perform an O(1) reverse lookup instead of an unfiltered List
+// of all Barbican CRs in the namespace.
 // #nosec G101 -- field-indexer key (a JSONPath-like field selector), not a credential.
 const BarbicanSecretNameIndexKey = "spec.secretRefs.name"
 
@@ -70,13 +70,13 @@ const BarbicanSecretNameIndexKey = "spec.secretRefs.name"
 // #nosec G101 -- field-indexer key (a JSONPath-like field selector), not a credential.
 const BarbicanSecretStoreSecretNameIndexKey = "spec.openBao.server.secretRefs.name"
 
-// barbicanSecretNameExtractor is the controller-runtime IndexerFunc registered
-// under BarbicanSecretNameIndexKey. It returns the deduplicated, non-empty union
-// of Secret names referenced by a Barbican CR — spec.serviceUser.secretRef.name,
-// spec.database.secretRef.name, spec.trustBundleSecretRef.name and
-// spec.errorTracking.dsnSecretRef.name — so the field indexer can resolve a
-// Secret event to the referencing CR(s) without listing every Barbican in the
-// namespace.
+// barbicanSecretNameExtractor is the controller-runtime IndexerFunc registered under
+// BarbicanSecretNameIndexKey. It returns the deduplicated, non-empty union of Secret names
+// referenced by a Barbican CR — spec.serviceUser.secretRef.name,
+// spec.database.secretRef.name, spec.trustBundleSecretRef.name,
+// spec.errorTracking.dsnSecretRef.name and the CA of the cache in spec.cache.tls and
+// status.cacheTLS — so the field indexer can resolve a Secret event to the referencing
+// CR(s) without listing every Barbican in the namespace.
 func barbicanSecretNameExtractor(obj client.Object) []string {
 	barbican, ok := obj.(*barbicanv1alpha1.Barbican)
 	if !ok {
@@ -91,6 +91,7 @@ func barbicanSecretNameExtractor(obj client.Object) []string {
 	if barbican.Spec.ErrorTracking != nil {
 		referenced = append(referenced, barbican.Spec.ErrorTracking.DSNSecretRef.Name)
 	}
+	referenced = append(referenced, cache.CASecretNames(&barbican.Spec.Cache, barbican.Status.CacheTLS)...)
 
 	names := make([]string, 0, len(referenced))
 	for _, name := range referenced {
@@ -172,6 +173,7 @@ var subConditionTypes = []string{
 	"SecretsReady",
 	"DatabaseReady",
 	conditionTypeDatabaseTLSReady,
+	cache.ConditionTypeCacheTLSReady,
 	conditionTypeSecretStoresReady,
 	"DeploymentReady",
 	conditionTypeBarbicanAPIReady,
@@ -558,6 +560,17 @@ func (r *BarbicanReconciler) pipelineSteps(children client.Client, barbican *bar
 		// and stores request, even while a rollout is in flight.
 		{Name: "NetworkPolicy", Fn: func(ctx context.Context) (ctrl.Result, error) {
 			return r.reconcileNetworkPolicy(ctx, children, barbican, out.projection)
+		}},
+		// reconcileCacheTLS resolves how the token cache connects to Memcached
+		// into status.cacheTLS. Config and every later step render from that status; a
+		// cache that is not ready for the connection stops the pipeline here.
+		{Name: "CacheTLS", Fn: func(ctx context.Context) (ctrl.Result, error) {
+			// Config keeps the last configuration while the secret stores are invalid, so
+			// the pods keep the CA which that configuration names.
+			if !out.projection.valid && barbican.Status.CacheTLS != nil {
+				return ctrl.Result{}, nil
+			}
+			return r.reconcileCacheTLS(ctx, children, barbican)
 		}},
 		// reconcileConfig renders barbican.conf and barbican-api-paste.ini into an
 		// immutable Secret. On an invalid projection it returns the live

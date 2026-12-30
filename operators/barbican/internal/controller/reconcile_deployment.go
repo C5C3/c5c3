@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
@@ -297,7 +298,7 @@ func buildBarbicanDeployment(
 		Labels:         componentLabels(barbican, naming.ComponentAPI),
 		SelectorLabels: selectorLabels(barbican),
 		Annotations:    map[string]string{deployment.SQLConnectionCapAnnotation: barbicanConnectionCapSizing(barbican)},
-		PodAnnotations: trust.PodAnnotations(barbicanPodAnnotations(dsnDigest, authtokenDigest, projection.secretIDDigest)),
+		PodAnnotations: cache.CAHashAnnotations(trust.PodAnnotations(barbicanPodAnnotations(dsnDigest, authtokenDigest, projection.secretIDDigest)), barbican.Status.CacheTLS),
 		Deployment:     &barbican.Spec.Deployment,
 		Autoscaling:    barbican.Spec.Autoscaling,
 		DefaultMemory:  barbicanAPIMemory(barbican),
@@ -390,6 +391,8 @@ func buildBarbicanDeployment(
 			deploy.Spec.Template.Spec.Containers[0].VolumeMounts, tlsMount,
 		)
 	}
+	pod := &deploy.Spec.Template.Spec
+	pod.Volumes, pod.Containers[0].VolumeMounts = cache.AppendCAVolume(pod.Volumes, pod.Containers[0].VolumeMounts, barbican.Status.CacheTLS)
 	trust.ApplyToPodSpec(&deploy.Spec.Template.Spec)
 	return deploy
 }

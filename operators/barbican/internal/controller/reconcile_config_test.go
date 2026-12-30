@@ -392,9 +392,10 @@ func TestOperatorDefaults_RegistryDriftGuard(t *testing.T) {
 	g := NewGomegaWithT(t)
 
 	// Exercise every conditional branch: a store scoped to a server namespace
-	// with a CA bundle for the optional [vault_plugin] pair, a region beside the
-	// fixture's cache servers for the optional [keystone_authtoken] pair, and the
-	// injected oslo_policy.policy_file.
+	// with a CA bundle for the optional [vault_plugin] pair, a region for the
+	// optional [keystone_authtoken] key, a cache with TLS for the [cache] section
+	// and [keystone_authtoken] use_oslo_cache, which takes the place of
+	// memcached_servers, and the injected oslo_policy.policy_file.
 	store := readyStore(brownfieldStoreNamed("external", "https://bao.example.com:8200", true))
 	store.Spec.OpenBao.Namespace = "tenant-a"
 	store.Spec.OpenBao.Server.CABundleSecretRef = &barbicanv1alpha1.SecretNameRefSpec{Name: "bao-ca"}
@@ -411,6 +412,9 @@ func TestOperatorDefaults_RegistryDriftGuard(t *testing.T) {
 
 	barbican := testBarbican()
 	barbican.Spec.Region = "RegionOne"
+	barbican.Status.CacheTLS = &commonv1.CacheTLSStatus{
+		Enabled: true, CABundleSecretName: "memcached-ca", CABundleSecretKey: "ca.crt",
+	}
 	defaults := config.InjectOsloPolicyConfig(
 		operatorDefaults(barbican, projection, cache.ResolveServers(&barbican.Spec.Cache, nil), "http"), policyFilePath)
 
@@ -447,6 +451,8 @@ func TestOperatorDefaults_RegistryDriftGuard(t *testing.T) {
 		{"keystone_authtoken", "password"}:    {},
 		{"vault_plugin", "approle_secret_id"}: {},
 		{"vault_plugin", "root_token_id"}:     {},
+		// Rendered only for a cache in clear text, in place of use_oslo_cache.
+		{"keystone_authtoken", "memcached_servers"}: {},
 	}
 	for _, o := range barbicanv1alpha1.OwnedConfigKeys {
 		if _, ok := defaults[o.Section][o.Key]; ok {
