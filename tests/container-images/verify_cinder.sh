@@ -30,6 +30,8 @@ source "$SCRIPT_DIR/../lib/ceph_bindings.sh"
 source "$SCRIPT_DIR/../lib/oslo_messaging.sh"
 # shellcheck source=tests/lib/policy_enforcer.sh
 source "$SCRIPT_DIR/../lib/policy_enforcer.sh"
+# shellcheck source=tests/lib/pymemcache.sh
+source "$SCRIPT_DIR/../lib/pymemcache.sh"
 # shellcheck source=tests/lib/uwsgi.sh
 source "$SCRIPT_DIR/../lib/uwsgi.sh"
 
@@ -1053,6 +1055,12 @@ test_tls_error_stays_on_its_connection() {
   assert_tls_error_stays_on_its_connection
 }
 
+# --- Test 22: the token cache verifies a Memcached with TLS ---
+test_token_cache_over_tls() {
+  echo "Test: the token cache verifies a Memcached with TLS"
+  assert_token_cache_over_tls
+}
+
 # --- Run all tests ---
 echo "=== cinder container verification tests ==="
 echo "Image: $IMAGE"
@@ -1110,6 +1118,8 @@ echo ""
 test_rabbit_hostname_verification_option
 echo ""
 test_tls_error_stays_on_its_connection
+echo ""
+test_token_cache_over_tls
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

@@ -1080,7 +1080,7 @@ test_changes_job_gates_matrix_jobs() {
   assert_contains "the push trigger names the pymemcache helper" \
     "$push_paths" "tests/lib/pymemcache.sh"
   local svc
-  for svc in keystone nova; do
+  for svc in keystone horizon glance placement barbican neutron cinder nova; do
     assert_contains "the svc_${svc} filter covers the pymemcache helper" \
       "$(path_filters | yq_raw ".svc_${svc}[]" - || true)" "tests/lib/pymemcache.sh"
   done

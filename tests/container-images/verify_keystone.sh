@@ -1488,6 +1488,13 @@ if failed:
   assert_eq "a token reaches only what its access rules allow" "0" "$exit_code"
 }
 
+# --- Test 23: a cache region verifies a Memcached with TLS ---
+test_pymemcache_over_tls() {
+  echo "Test: a cache region verifies a Memcached with TLS"
+  # Every cache of Keystone is such a region.
+  assert_pymemcache_over_tls
+}
+
 # --- Run all tests ---
 echo "=== keystone container verification tests ==="
 echo "Image: $IMAGE"
@@ -1535,6 +1542,8 @@ echo ""
 test_lazy_query_patch_applied
 echo ""
 test_access_rules_enforced
+echo ""
+test_pymemcache_over_tls
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

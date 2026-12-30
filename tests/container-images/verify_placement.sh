@@ -22,6 +22,8 @@ source "$SCRIPT_DIR/../lib/assertions.sh"
 source "$SCRIPT_DIR/../lib/build_tools.sh"
 # shellcheck source=tests/lib/glitchtip.sh
 source "$SCRIPT_DIR/../lib/glitchtip.sh"
+# shellcheck source=tests/lib/pymemcache.sh
+source "$SCRIPT_DIR/../lib/pymemcache.sh"
 # shellcheck source=tests/lib/uwsgi.sh
 source "$SCRIPT_DIR/../lib/uwsgi.sh"
 
@@ -148,6 +150,12 @@ test_error_tracking() {
     --job "OS_PLACEMENT_DATABASE__CONNECTION=sqlite:////nonexistent/x.db placement-manage db sync"
 }
 
+# --- Test 9: the token cache verifies a Memcached with TLS ---
+test_token_cache_over_tls() {
+  echo "Test: the token cache verifies a Memcached with TLS"
+  assert_token_cache_over_tls
+}
+
 # --- Run all tests ---
 echo "=== placement container verification tests ==="
 echo "Image: $IMAGE"
@@ -167,6 +175,8 @@ echo ""
 test_uwsgi_runnable
 echo ""
 test_error_tracking
+echo ""
+test_token_cache_over_tls
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

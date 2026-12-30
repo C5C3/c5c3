@@ -22,6 +22,8 @@ source "$SCRIPT_DIR/../lib/assertions.sh"
 source "$SCRIPT_DIR/../lib/build_tools.sh"
 # shellcheck source=tests/lib/glitchtip.sh
 source "$SCRIPT_DIR/../lib/glitchtip.sh"
+# shellcheck source=tests/lib/pymemcache.sh
+source "$SCRIPT_DIR/../lib/pymemcache.sh"
 # shellcheck source=tests/lib/uwsgi.sh
 source "$SCRIPT_DIR/../lib/uwsgi.sh"
 
@@ -961,6 +963,61 @@ EOF
   assert_eq "all https:// sessions share one TLS context" "0" "$exit_code"
 }
 
+# --- Test 15: the rendered lines give Django's caches a verified connection ---
+test_django_caches_over_tls() {
+  echo "Test: Django's caches verify a Memcached with TLS"
+  # local_settings.py ends with a copy of cacheTLSLines in
+  # operators/horizon/internal/controller/reconcile_config.go (#2073), after
+  # the CACHES of a dashboard that keeps its sessions in the cache. Both
+  # aliases on Memcached have to read what they wrote and leave it on the
+  # server, which speaks TLS alone, and the alias in the process keeps its
+  # settings.
+  local exit_code=0 err=""
+  err=$(run_with_memcached_tls '
+import shutil
+
+shutil.copy(RIGHT_CA, "/etc/c5c3/cache-ca/ca.crt")
+OPTIONS = {"connect_timeout": 1, "ignore_exc": True, "timeout": 1}
+CACHES = {
+    alias: {"BACKEND": "django.core.cache.backends.memcached.PyMemcacheCache",
+            "KEY_PREFIX": alias, "LOCATION": [address], "OPTIONS": OPTIONS}
+    for alias in ("default", "sessions")}
+CACHES["template_fragments"] = {
+    "BACKEND": "django.core.cache.backends.locmem.LocMemCache"}
+with open("/etc/openstack-dashboard/local_settings.py", "w") as settings:
+    settings.write("SECRET_KEY = \"verify\"\nCACHES = %r\n" % CACHES + """
+import ssl
+
+_cache_tls_context = ssl.create_default_context(cafile="/etc/c5c3/cache-ca/ca.crt")
+for _cache in CACHES.values():
+    if _cache["BACKEND"] == "django.core.cache.backends.memcached.PyMemcacheCache":
+        _cache["OPTIONS"]["tls_context"] = _cache_tls_context
+""")
+
+import django
+
+django.setup()
+
+from django.conf import settings
+from django.core.cache import caches
+
+for alias in ("default", "sessions"):
+    server.data.clear()
+    caches[alias].set("k", "value", 30)
+    value = caches[alias].get("k")
+    if (value, len(server.data)) != ("value", 1):
+        sys.exit("CACHES[%r] got %r with %d entries on the server"
+                 % (alias, value, len(server.data)))
+if settings.CACHES["template_fragments"].get("OPTIONS"):
+    sys.exit("the cache in the process got OPTIONS")
+' -e DJANGO_SETTINGS_MODULE=openstack_dashboard.settings \
+    --tmpfs /etc/openstack-dashboard:uid=42424,gid=42424 \
+    --tmpfs /etc/c5c3/cache-ca:uid=42424,gid=42424) || exit_code=$?
+  [ "$exit_code" -eq 0 ] || echo "    $err"
+
+  assert_eq "Django's caches verify a Memcached with TLS" "0" "$exit_code"
+}
+
 # --- Run all tests ---
 echo "=== horizon container verification tests ==="
 echo "Image: $IMAGE"
@@ -992,6 +1049,8 @@ echo ""
 test_error_tracking
 echo ""
 test_sessions_share_one_tls_context
+echo ""
+test_django_caches_over_tls
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

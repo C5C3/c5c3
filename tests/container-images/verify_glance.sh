@@ -24,6 +24,8 @@ source "$SCRIPT_DIR/../lib/build_tools.sh"
 source "$SCRIPT_DIR/../lib/glitchtip.sh"
 # shellcheck source=tests/lib/ceph_bindings.sh
 source "$SCRIPT_DIR/../lib/ceph_bindings.sh"
+# shellcheck source=tests/lib/pymemcache.sh
+source "$SCRIPT_DIR/../lib/pymemcache.sh"
 # shellcheck source=tests/lib/uwsgi.sh
 source "$SCRIPT_DIR/../lib/uwsgi.sh"
 
@@ -359,6 +361,12 @@ test_error_tracking() {
     --job "OS_DATABASE__CONNECTION=sqlite:////nonexistent/x.db glance-manage db sync"
 }
 
+# --- Test 15: the token cache verifies a Memcached with TLS ---
+test_token_cache_over_tls() {
+  echo "Test: the token cache verifies a Memcached with TLS"
+  assert_token_cache_over_tls
+}
+
 # --- Run all tests ---
 echo "=== glance container verification tests ==="
 echo "Image: $IMAGE"
@@ -390,6 +398,8 @@ echo ""
 test_s3_location_repair_converges
 echo ""
 test_error_tracking
+echo ""
+test_token_cache_over_tls
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 
