@@ -112,8 +112,8 @@ func joinPaths(paths []*field.Path) string {
 // overrides — attributing every finding to the concrete block(s) that carry it.
 //
 // old is the stored object on update and nil on create. A Rejected key it already
-// carries with the same value is admitted with a warning (see rejectedINIKey), on
-// every service but Keystone.
+// carries with the same value is admitted with a warning (see rejectedINIKey), except
+// Keystone's [federation] trusted_dashboard.
 func validateExtraConfigOwnership(cp, old *ControlPlane) (admission.Warnings, field.ErrorList) {
 	var warnings admission.Warnings
 	var errs field.ErrorList
@@ -173,20 +173,33 @@ func validateExtraConfigOwnership(cp, old *ControlPlane) (admission.Warnings, fi
 	if ks := cp.Spec.Services.Keystone; ks != nil && !cp.IsExternalKeystone() {
 		blocks := []iniBlock{{cp.Spec.GlobalExtraConfig, globalPath}, {ks.ExtraConfig, keystonePath}}
 		merged := MergedExtraConfig(cp.Spec.GlobalExtraConfig, ks.ExtraConfig)
+		var stored map[string]map[string]string
+		if old != nil && old.Spec.Services.Keystone != nil && !old.IsExternalKeystone() {
+			stored = MergedExtraConfig(old.Spec.GlobalExtraConfig, old.Spec.Services.Keystone.ExtraConfig)
+		}
 		for _, owned := range config.FindOwnedOverrides(merged, keystonev1alpha1.OwnedConfigKeys) {
 			paths := contributingKeyPaths(owned.Section, owned.Key, blocks...)
-			// The sole Rejected keystone key is [federation] trusted_dashboard.
-			// The ControlPlane owns it only when it derives a dashboard endpoint
-			// from services.horizon; when none is derived, an externally-run
-			// dashboard doing WebSSO against the managed Keystone is legitimate, so
-			// the override is honored-but-reported rather than forbidden.
-			if owned.Rejected && cp.Spec.Services.Horizon.DerivedPublicEndpoint() != "" {
+			trustedDashboard := owned.Section == "federation" && owned.Key == "trusted_dashboard"
+			switch {
+			case trustedDashboard && cp.Spec.Services.Horizon.DerivedPublicEndpoint() != "":
+				// The ControlPlane owns [federation] trusted_dashboard only when it
+				// derives a dashboard endpoint from services.horizon; when none is
+				// derived, an externally-run dashboard doing WebSSO against the managed
+				// Keystone is legitimate, so the override is honored-but-reported
+				// rather than forbidden.
 				for _, p := range paths {
 					errs = append(errs, field.Forbidden(p, rejectedKeystoneMessage(owned)))
 				}
-				continue
+			case owned.Rejected && !trustedDashboard:
+				// [cache] tls_enabled and tls_cafile decide whether the connection to
+				// the Memcached is encrypted and against what it is verified; the
+				// operator derives them from the Memcached. A value the update carries
+				// over unchanged is kept (rejectedINIKey).
+				w, e := rejectedINIKey(owned, paths, merged, stored)
+				warnings, errs = append(warnings, w...), append(errs, e...)
+			default:
+				warnings = append(warnings, ownedINIWarning(owned, paths))
 			}
-			warnings = append(warnings, ownedINIWarning(owned, paths))
 		}
 	}
 
@@ -214,7 +227,9 @@ func validateExtraConfigOwnership(cp, old *ControlPlane) (admission.Warnings, fi
 			// ignore_user_roles key bypasses what services.glance.importPlugins
 			// guarantees about them: the fixed decompression-before-conversion
 			// order, the output-format enum, and the oslo Dict syntax the injected
-			// property names are validated against.
+			// property names are validated against. [keystone_authtoken]
+			// use_oslo_cache and the TLS keys of [cache] would take the token cache
+			// off the encrypted connection to its Memcached.
 			if owned.Rejected {
 				w, e := rejectedINIKey(owned, paths, merged, stored)
 				warnings, errs = append(warnings, w...), append(errs, e...)
@@ -243,7 +258,9 @@ func validateExtraConfigOwnership(cp, old *ControlPlane) (admission.Warnings, fi
 			// still honors) puts the API on the named auth middleware, where noauth2
 			// drops token validation entirely and takes project and role from the
 			// x-auth-token header, on an endpoint services.placement.gateway can
-			// publish outside the cluster.
+			// publish outside the cluster. [keystone_authtoken] use_oslo_cache and the
+			// TLS keys of [cache] would take the token cache off the encrypted
+			// connection to its Memcached.
 			if owned.Rejected {
 				w, e := rejectedINIKey(owned, paths, merged, stored)
 				warnings, errs = append(warnings, w...), append(errs, e...)
@@ -265,8 +282,10 @@ func validateExtraConfigOwnership(cp, old *ControlPlane) (admission.Warnings, fi
 			paths := contributingKeyPaths(owned.Section, owned.Key, blocks...)
 			// Every Rejected barbican key is forbidden, except a value the update
 			// carries over unchanged (rejectedINIKey). [keystone_authtoken] insecure
-			// would turn off the check of the Keystone certificate. The other three
-			// are the credential ones: [keystone_authtoken] password and the two [vault_plugin] secrets
+			// would turn off the check of the Keystone certificate, and
+			// [keystone_authtoken] use_oslo_cache and the TLS keys of [cache] would
+			// take the token cache off the encrypted connection to its Memcached. The
+			// other three are the credential ones: [keystone_authtoken] password and the two [vault_plugin] secrets
 			// (approle_secret_id, root_token_id). None is read from the file at
 			// runtime — each arrives through an env override — so rendering one
 			// gains nothing and copies credential material into the config Secret
@@ -313,8 +332,10 @@ func validateExtraConfigOwnership(cp, old *ControlPlane) (admission.Warnings, fi
 			// [nova] password became Rejected when the neutron operator started owning
 			// the notifier account, and before that it was the documented way to
 			// configure the notifier. The TLS keys of [oslo_messaging_rabbit] became
-			// Rejected when the operators started deriving them from the broker. The
-			// insecure keys turn off the check of a server certificate.
+			// Rejected when the operators started deriving them from the broker, and
+			// [keystone_authtoken] use_oslo_cache and the TLS keys of [cache] when they
+			// started deriving them from the Memcached. The insecure keys turn off the
+			// check of a server certificate.
 			if owned.Rejected {
 				w, e := rejectedINIKey(owned, paths, merged, stored)
 				warnings, errs = append(warnings, w...), append(errs, e...)
@@ -349,8 +370,10 @@ func validateExtraConfigOwnership(cp, old *ControlPlane) (admission.Warnings, fi
 			// submitter's choosing with the privsep context's privileges. The TLS keys
 			// of [oslo_messaging_rabbit] decide whether the bus is encrypted and
 			// against what the broker is verified; the operator derives them from the
-			// broker. The insecure keys, [DEFAULT] glance_api_insecure and [barbican]
-			// verify_ssl turn off the check of a server certificate.
+			// broker. [keystone_authtoken] use_oslo_cache and the TLS keys of [cache]
+			// do the same for the token cache and its Memcached. The insecure keys,
+			// [DEFAULT] glance_api_insecure and [barbican] verify_ssl turn off the
+			// check of a server certificate.
 			if owned.Rejected {
 				w, e := rejectedINIKey(owned, paths, merged, stored)
 				warnings, errs = append(warnings, w...), append(errs, e...)
@@ -394,7 +417,9 @@ func validateExtraConfigOwnership(cp, old *ControlPlane) (admission.Warnings, fi
 			// overrides at runtime, so rendering one is inert and only copies
 			// credential material into the config Secret every pod mounts. The
 			// [oslo_messaging_rabbit] TLS keys decide whether the bus that carries
-			// every RPC call is encrypted and against what the broker is verified.
+			// every RPC call is encrypted and against what the broker is verified, and
+			// [keystone_authtoken] use_oslo_cache and the TLS keys of [cache] do the
+			// same for the token cache and the cell mappings in Memcached.
 			// [DEFAULT] web and the two [vnc] listen keys address
 			// the console proxy: a directory the pod does not carry leaves the
 			// browser on a blank page, and a listen address the Service does not
@@ -460,6 +485,15 @@ func validateExtraConfigOwnership(cp, old *ControlPlane) (admission.Warnings, fi
 				}
 				errs = append(errs, field.Forbidden(settingPath, rejectedHorizonMessage(owned)))
 				continue
+			}
+			// CACHES replaces every cache the dashboard connects to, the TLS settings
+			// included, so it is honored only beside a cache block in clear text.
+			if owned.Key == horizonv1alpha1.SettingCaches {
+				w, e := horizonv1alpha1.ValidateCacheOverride(horizonPath, cp.EffectiveHorizonCache(), hz.ExtraConfig, storedSettings)
+				if len(w)+len(e) > 0 {
+					warnings, errs = append(warnings, w...), append(errs, e...)
+					continue
+				}
 			}
 			warnings = append(warnings, ownedSettingWarning(owned, settingPath))
 		}

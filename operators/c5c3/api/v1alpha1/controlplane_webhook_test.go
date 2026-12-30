@@ -1348,6 +1348,81 @@ func TestValidateUpdate_RejectsCacheModeFlipAndRename(t *testing.T) {
 	g.Expect(err.Error()).To(ContainSubstring("clusterRef.name"))
 }
 
+// TestValidateUpdate_AcceptsCacheTLSChange verifies that the tls block of a managed
+// cache, shared or dedicated, can change on a stored ControlPlane. The mode decides
+// whether the operator moves the Memcached to TLS or back to clear text.
+func TestValidateUpdate_AcceptsCacheTLSChange(t *testing.T) {
+	disabled := &commonv1.CacheTLSSpec{Mode: commonv1.CacheTLSModeDisabled}
+	verifyFull := &commonv1.CacheTLSSpec{Mode: commonv1.CacheTLSModeVerifyFull}
+	bundle := &commonv1.CacheTLSSpec{CABundleSecretRef: &commonv1.SecretRefSpec{Name: "cache-ca"}}
+	for _, tc := range []struct {
+		name     string
+		from, to *commonv1.CacheTLSSpec
+	}{
+		{name: "switched off", to: disabled},
+		{name: "switched on by removing the block", from: disabled},
+		{name: "switched on by the mode", from: disabled, to: verifyFull},
+		{name: "with a named bundle", from: verifyFull, to: bundle},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			w := &ControlPlaneWebhook{}
+			controlPlane := func(tls *commonv1.CacheTLSSpec) *ControlPlane {
+				cp := dedicatedControlPlane()
+				cp.Spec.Infrastructure.Cache = commonv1.CacheSpec{
+					Backend:    commonv1.DefaultCacheBackend,
+					ClusterRef: &corev1.LocalObjectReference{Name: "openstack-memcached"},
+					TLS:        tls.DeepCopy(),
+				}
+				cp.Spec.Services.Keystone.DedicatedBackingServices.Cache.TLS = tls.DeepCopy()
+				return cp
+			}
+			_, err := w.ValidateUpdate(context.Background(), controlPlane(tc.from), controlPlane(tc.to))
+			g.Expect(err).NotTo(HaveOccurred())
+		})
+	}
+}
+
+// TestValidateCreate_RejectsCacheTLSWithoutBundle verifies the webhook twin of the
+// CEL rule on the cache block at both places a ControlPlane declares one: an external
+// Memcached is verified against a bundle somebody has to name.
+func TestValidateCreate_RejectsCacheTLSWithoutBundle(t *testing.T) {
+	external := func(tls *commonv1.CacheTLSSpec) commonv1.CacheSpec {
+		return commonv1.CacheSpec{Backend: commonv1.DefaultCacheBackend, Servers: []string{"mc:11211"}, TLS: tls}
+	}
+	places := map[string]func(cp *ControlPlane, cache commonv1.CacheSpec){
+		"spec.infrastructure.cache": func(cp *ControlPlane, cache commonv1.CacheSpec) { cp.Spec.Infrastructure.Cache = cache },
+		"spec.services.keystone.dedicatedBackingServices.cache": func(cp *ControlPlane, cache commonv1.CacheSpec) {
+			cp.Spec.Services.Keystone.DedicatedBackingServices.Cache = &cache
+		},
+	}
+	for path, set := range places {
+		for _, tc := range []struct {
+			name string
+			tls  *commonv1.CacheTLSSpec
+			want string
+		}{
+			{name: "verify-full without a bundle", tls: &commonv1.CacheTLSSpec{Mode: commonv1.CacheTLSModeVerifyFull}, want: ".tls.caBundleSecretRef: Required value"},
+			{name: "an empty block", tls: &commonv1.CacheTLSSpec{}, want: ".tls.caBundleSecretRef: Required value"},
+			{name: "a bundle without a name", tls: &commonv1.CacheTLSSpec{CABundleSecretRef: &commonv1.SecretRefSpec{Key: "ca.crt"}}, want: ".tls.caBundleSecretRef.name: Required value"},
+			{name: "disabled", tls: &commonv1.CacheTLSSpec{Mode: commonv1.CacheTLSModeDisabled}},
+			{name: "a named bundle", tls: &commonv1.CacheTLSSpec{CABundleSecretRef: &commonv1.SecretRefSpec{Name: "cache-ca"}}},
+		} {
+			t.Run(path+"/"+tc.name, func(t *testing.T) {
+				g := NewGomegaWithT(t)
+				cp := dedicatedControlPlane()
+				set(cp, external(tc.tls))
+				_, err := (&ControlPlaneWebhook{}).ValidateCreate(context.Background(), cp)
+				if tc.want == "" {
+					g.Expect(err).NotTo(HaveOccurred())
+					return
+				}
+				g.Expect(err).To(MatchError(ContainSubstring(path + tc.want)))
+			})
+		}
+	}
+}
+
 // TestValidateUpdate_RejectsCloudSecretNameChange verifies that renaming
 // cloudCredentialsRef.secretName is rejected on UPDATE, since the old K-ORC
 // clouds.yaml ExternalSecret would otherwise be leaked (#476).

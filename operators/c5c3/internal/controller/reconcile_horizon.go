@@ -145,7 +145,7 @@ func (r *ControlPlaneReconciler) reconcileHorizon(ctx context.Context, cp *c5c3v
 	// dashboard needs its own External-mode design) and requires spec.infrastructure
 	// otherwise, so an External-mode CR always returns at the HorizonNotManaged
 	// early-exit above and this guard only fires for a webhook-bypassed CR.
-	cache := effectiveHorizonCache(cp)
+	cache := cp.EffectiveHorizonCache()
 	if cache == nil {
 		return ctrl.Result{RequeueAfter: infraRequeueAfter}, nil
 	}

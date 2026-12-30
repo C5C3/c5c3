@@ -3463,8 +3463,8 @@ func (w *ControlPlaneWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj
 	// Family A (shape/ownership) always re-runs: it depends on nothing a
 	// regenerated catalog can invalidate, and a newly-derived Horizon endpoint
 	// can turn a previously-admitted trusted_dashboard override into a rejection.
-	// It reads oldObj for one thing, the Rejected neutron keys the stored object
-	// already carried (see validateExtraConfigOwnership).
+	// It reads oldObj for one thing, the Rejected keys the stored object already
+	// carried (see validateExtraConfigOwnership).
 	ownershipWarnings, ownershipErrs := validateExtraConfigOwnership(newObj, oldObj)
 	warnings = append(warnings, ownershipWarnings...)
 	allErrs = append(allErrs, ownershipErrs...)
@@ -3626,6 +3626,7 @@ func (w *ControlPlaneWebhook) validate(cp *ControlPlane) field.ErrorList {
 		// fails the ControlPlane at admission rather than leaving a projected
 		// child CR to be rejected by its own webhook mid-reconcile.
 		allErrs = append(allErrs, validation.CacheNoControlChars(specPath.Child("infrastructure", "cache"), &cache)...)
+		allErrs = append(allErrs, validation.CacheTLS(specPath.Child("infrastructure", "cache"), &cache)...)
 
 		// messaging must use exactly one of clusterRef or secretRef (the shared
 		// validator mirroring the CEL rule on commonv1.MessagingSpec), and the
@@ -4542,7 +4543,7 @@ func declaredDedicatedBackingServices(cp *ControlPlane) []dedicatedBackingServic
 // dedicated backing-service blocks. It mirrors the declarative constraints as
 // defense-in-depth for callers that bypass CRD schema admission (the
 // at-least-one-class CEL rule, the database/cache XORs carried by the shared
-// commonv1 types, and the database TLS enum and reference names) and adds the
+// commonv1 types, the database TLS enum and the TLS reference names of both) and adds the
 // rules the CRD schema cannot express:
 //
 //   - A dedicated MANAGED database may not use credentialsMode Dynamic. The
@@ -4612,6 +4613,7 @@ func validateDedicatedBackingServices(cp *ControlPlane) field.ErrorList {
 			cachePath := d.path.Child("cache")
 			allErrs = append(allErrs, validation.CacheXOR(cachePath, cache)...)
 			allErrs = append(allErrs, validation.CacheNoControlChars(cachePath, cache)...)
+			allErrs = append(allErrs, validation.CacheTLS(cachePath, cache)...)
 			if ref := cache.ClusterRef; ref != nil {
 				if _, dup := cacheNames[ref.Name]; dup {
 					allErrs = append(allErrs, field.Duplicate(cachePath.Child("clusterRef", "name"), ref.Name))
@@ -5853,7 +5855,8 @@ func validateDatabaseImmutable(fldPath *field.Path, oldDB, newDB *commonv1.Datab
 // the shared spec.infrastructure.cache and every per-service dedicated one alike.
 // Only the MODE and the managed clusterRef.name are frozen: replicas stays
 // mutable, because ensureMemcached reconciles an owned Memcached's replica count
-// in place (scaling a cache loses no data).
+// in place (scaling a cache loses no data). tls stays mutable as well, because
+// reconcileCacheTLS moves an owned Memcached to TLS and back.
 func validateCacheImmutable(fldPath *field.Path, oldCache, newCache *commonv1.CacheSpec) field.ErrorList {
 	var allErrs field.ErrorList
 	switch {

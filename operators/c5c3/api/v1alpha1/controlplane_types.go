@@ -3896,6 +3896,15 @@ type ControlPlaneStatus struct {
 	// +optional
 	MessagingTLS *MessagingBusTLSStatus `json:"messagingTLS,omitempty"`
 
+	// CacheTLS reports how far each managed Memcached of the ControlPlane has come
+	// on the way to serving TLS, one entry per Memcached. It is empty without a
+	// managed cache.
+	// +optional
+	// +listType=map
+	// +listMapKey=namespace
+	// +listMapKey=name
+	CacheTLS []CacheInstanceTLSStatus `json:"cacheTLS,omitempty"`
+
 	// APITLS reports how far the APIs of the ControlPlane have come on the way to
 	// HTTPS and to refusing clear text. It is nil in External keystone mode.
 	// +optional
@@ -4089,6 +4098,53 @@ type MessagingBusTLSStatus struct {
 	Phase MessagingTLSPhase `json:"phase"`
 
 	// Since is the time the bus entered the phase.
+	Since metav1.Time `json:"since"`
+}
+
+// CacheTLSPhase is the step a managed Memcached is at on the way to serving TLS
+// with a certificate of the ControlPlane's CA.
+type CacheTLSPhase string
+
+const (
+	// CacheTLSPhaseBridgeRollout starts a second Memcached with TLS, the bridge,
+	// beside the instance. The services stay on the instance in clear text.
+	CacheTLSPhaseBridgeRollout CacheTLSPhase = "BridgeRollout"
+	// CacheTLSPhaseWaitingForServices moves the services to the bridge and waits
+	// until each of them is Ready there.
+	CacheTLSPhaseWaitingForServices CacheTLSPhase = "WaitingForServices"
+	// CacheTLSPhaseEnforcementRollout changes the instance to TLS while the
+	// services use the bridge.
+	CacheTLSPhaseEnforcementRollout CacheTLSPhase = "EnforcementRollout"
+	// CacheTLSPhaseWaitingForReturn moves the services back to the instance and
+	// waits until each of them is Ready there.
+	CacheTLSPhaseWaitingForReturn CacheTLSPhase = "WaitingForReturn"
+	// CacheTLSPhaseEnforced reports a Memcached that serves TLS alone.
+	CacheTLSPhaseEnforced CacheTLSPhase = "Enforced"
+	// CacheTLSPhaseClearTextRollout moves the instance and its services back to
+	// clear text because the cache block says tls.mode disabled.
+	CacheTLSPhaseClearTextRollout CacheTLSPhase = "ClearTextRollout"
+	// CacheTLSPhaseDisabled reports a Memcached that serves clear text because
+	// the cache block says tls.mode disabled.
+	CacheTLSPhaseDisabled CacheTLSPhase = "Disabled"
+	// CacheTLSPhaseAdopted reports a Memcached the ControlPlane uses and does not
+	// own. The operator never writes it.
+	CacheTLSPhaseAdopted CacheTLSPhase = "Adopted"
+)
+
+// CacheInstanceTLSStatus reports the TLS state of one managed Memcached.
+type CacheInstanceTLSStatus struct {
+	// Namespace is the namespace of the Memcached.
+	Namespace string `json:"namespace"`
+
+	// Name is the name of the Memcached.
+	Name string `json:"name"`
+
+	// Phase is the step the Memcached is at: BridgeRollout, WaitingForServices,
+	// EnforcementRollout, WaitingForReturn, Enforced, ClearTextRollout, Disabled
+	// or Adopted. Later versions may add phases.
+	Phase CacheTLSPhase `json:"phase"`
+
+	// Since is the time the Memcached entered the phase.
 	Since metav1.Time `json:"since"`
 }
 
@@ -4584,6 +4640,18 @@ func (cp *ControlPlane) DedicatedKeystoneCache() *commonv1.CacheSpec {
 func (cp *ControlPlane) DedicatedHorizonCache() *commonv1.CacheSpec {
 	if b := horizonDedicatedBlock(cp); b != nil {
 		return b.Cache
+	}
+	return nil
+}
+
+// EffectiveHorizonCache returns the cache instance the Horizon dashboard connects
+// to: its dedicated one, or the shared one. It is nil when cp declares neither.
+func (cp *ControlPlane) EffectiveHorizonCache() *commonv1.CacheSpec {
+	if cache := cp.DedicatedHorizonCache(); cache != nil {
+		return cache
+	}
+	if cp.Spec.Infrastructure != nil {
+		return &cp.Spec.Infrastructure.Cache
 	}
 	return nil
 }

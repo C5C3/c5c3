@@ -472,7 +472,7 @@ func (r *ControlPlaneReconciler) managedInfraInstances(
 	// no-consumer-no-instance rule this enumeration already applies to a shared
 	// block every service opted out of.
 	if cp.Spec.Services.Horizon != nil {
-		addCache(effectiveHorizonCache(cp), cp.HorizonNamespace(), horizonCacheDeclaredAt(cp))
+		addCache(cp.EffectiveHorizonCache(), cp.HorizonNamespace(), horizonCacheDeclaredAt(cp))
 	}
 
 	// Glance's database and cache are enumerated only when the service is
