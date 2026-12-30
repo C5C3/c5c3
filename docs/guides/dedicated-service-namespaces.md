@@ -62,6 +62,11 @@ places that service and everything scoped to it in the named namespace:
   Keystone service namespace;
 - a per-namespace `openbao-tenant-store` SecretStore.
 
+Secrets that you create for the shared `spec.infrastructure` block do not move. When
+`spec.infrastructure.cache` names `servers` and a `tls.caBundleSecretRef`, create that
+Secret in the namespace of every service that uses the shared cache. A service without it
+reports `CacheTLSReady=False` with reason `CacheCANotAvailable`.
+
 The children in `openstack-internal` carry the ControlPlane's ownership labels
 (`c5c3.io/controlplane-name`, `c5c3.io/controlplane-namespace`) in place of an
 owner reference. When you delete the ControlPlane, its `c5c3.io/orc-teardown`

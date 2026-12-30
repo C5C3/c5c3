@@ -706,6 +706,176 @@ so try it on a control plane you can lose.
 
 ---
 
+## Operator upgrade: cache TLS
+
+The c5c3-operator moves every Memcached it owns to TLS, with a certificate from the CA of
+the ControlPlane, and the services verify it. A ControlPlane created after the upgrade
+starts that way. An existing one moves by itself. The port of a Memcached speaks TLS or
+clear text and never both, so the operator starts a second one for the move, the bridge
+`<memcached>-bridge`.
+
+The upgrade changes a running control plane as follows:
+
+- The pods of each service roll twice: to the bridge, and back to the Memcached. The
+  schema Jobs run again each time, because the configuration changes.
+- Each of the two Memcacheds starts empty, so Keystone validates tokens again, and its
+  database gets more queries for a few minutes.
+- A Horizon with `session.backend: Cache` logs its users out twice.
+- Keystone keeps revocations in the cache. During the two rollouts its pods use different
+  Memcacheds, and a token revoked through one of them can stay valid on the others for up
+  to ten minutes.
+- The cluster needs room for one bridge per Memcached, with the replicas and resources of
+  the original.
+- `CacheTLSReady` reports the move. It does not count into the `Ready` of the ControlPlane.
+
+### Before the upgrade: cache
+
+1. Upgrade the memcached-operator to v0.11.0 or later on every cluster that runs a
+   Memcached, target clusters included. An older CRD drops the issuer from the Memcached,
+   and the message of `CacheTLSReady` then asks for that version.
+2. Look for a Memcached without TLS that the ControlPlane does not own: one that existed
+   before the ControlPlane, and one that a standalone service names in `clusterRef`. After
+   the upgrade these services stop with reason `CacheServesNoTLS`, and their pods keep
+   running. Set `spec.security.tls` on that Memcached, or `tls.mode: disabled` in the cache
+   block once the new CRDs are installed. A cache block with `servers` stays in clear text.
+
+   Two more cache blocks with a `clusterRef` stop after the upgrade. One names a Memcached
+   that does not exist, for example a Service of your own under that name, and stops with
+   reason `WaitingForCache`: use `servers` or `tls.mode: disabled`. The other has a
+   `backend` that cannot speak TLS, such as `oslo_cache.memcache_pool`, and stops with
+   reason `CacheBackendWithoutTLS` once the Memcached serves TLS: set `backend` to
+   `dogpile.cache.pymemcache`, or to
+   `django.core.cache.backends.memcached.PyMemcacheCache` in a Horizon resource, or use
+   `tls.mode: disabled`. On a Memcached the ControlPlane owns, such a backend holds the
+   move at `BridgeRollout`, and the services stay in clear text.
+3. A standalone service on a Memcached of a ControlPlane stops with reason
+   `CacheServesNoTLS` and continues by itself as soon as that Memcached serves TLS. To
+   avoid the pause, set `tls.mode: disabled` in its cache block and remove it after the
+   move.
+4. Check your own NetworkPolicies. The services also connect to the pods with the label
+   `app.kubernetes.io/instance: <memcached>-bridge` on port 11211.
+5. Rebuild your own service images. The library patch that keeps tokens in the encrypted
+   cache is part of the image
+   ([Container Images](../reference/ci-cd/container-images.md#keystonemiddleware-oslo-cache)).
+   An image without it works, but each of its processes keeps a token cache of its own,
+   and Keystone answers more validations.
+6. Remove `[cache] tls_enabled`, `[cache] tls_cafile` and `[keystone_authtoken]
+   use_oslo_cache` from `extraConfig`, and `CACHES` from the one of Horizon. Admission
+   refuses them in a new resource and warns about a stored one, which has no effect while
+   TLS is on. Describe the TLS of your own servers in the
+   [`tls` block](../reference/keystone/keystone-crd.md#cachetlsspec) instead.
+
+Upgrade all service operators together with the c5c3-operator, in the usual
+[order](#order). A service whose operator does not know the TLS of the cache holds the
+move, and the message names it.
+
+Finish a release upgrade before you start. Between the upgrade of the service operators
+and that of the c5c3-operator, every service on a Memcached of the ControlPlane reports
+`CacheServesNoTLS`. Its pods keep running, but schema Jobs do not start and a rotated
+database credential does not reach the pods. Upgrade the c5c3-operator right after the
+service operators, and the services continue by themselves.
+
+### Choose the time of the move
+
+The move starts when the new c5c3-operator does. To postpone it, install the new CRDs
+first, turn TLS off in every cache block, and then upgrade the operators:
+
+```bash
+kubectl apply --server-side --force-conflicts -f operators/c5c3/helm/c5c3-operator/crds/
+kubectl patch controlplane controlplane -n openstack --type merge -p \
+  '{"spec":{"infrastructure":{"cache":{"tls":{"mode":"disabled"}}}}}'
+```
+
+A service with a Memcached of its own has a second block, in
+`spec.services.<service>.dedicatedBackingServices.cache`. Remove the `tls` blocks when the
+two rollouts suit you:
+
+```bash
+kubectl patch controlplane controlplane -n openstack --type json -p \
+  '[{"op":"remove","path":"/spec/infrastructure/cache/tls"}]'
+```
+
+### Follow the cache TLS phases
+
+```bash
+kubectl get controlplane controlplane -n openstack -o json | jq \
+  '.status.cacheTLS, (.status.conditions[] | select(.type == "CacheTLSReady"))'
+```
+
+| Phase | What happens | What ends it |
+| --- | --- | --- |
+| `BridgeRollout` | The bridge starts with TLS. The services stay on the Memcached. | Every pod of the bridge serves TLS with a certificate that verifies, and every service is `Ready`, reports `status.cacheTLS` and has a `backend` that speaks TLS. |
+| `WaitingForServices` | The services change to the bridge. | The rollouts of the services. |
+| `EnforcementRollout` | The Memcached, which no service uses, restarts with TLS. | Every pod of it serves TLS with a certificate that verifies. |
+| `WaitingForReturn` | The services change back to the Memcached. | The rollouts of the services. |
+| `Enforced` | TLS alone. The operator deletes the bridge. | Nothing. This is the end. |
+| `ClearTextRollout`, `Disabled` | The way back. | See [Return to clear text](#return-to-clear-text). |
+| `Adopted` | The ControlPlane does not own the Memcached and never writes it. | Nothing. The services read its TLS themselves. |
+
+Every Memcached has a phase of its own. The message of the condition names each service
+and each pod a phase waits for, and says so when a rollout lasts longer than 30 minutes.
+[CacheTLSReady](../reference/c5c3/controlplane-crd.md#cachetlsready) lists the reasons.
+
+### Check the hit ratio
+
+A service that cannot verify the Memcached still answers its requests. It treats every
+read as a miss, and two INFO lines are the only sign: Keystone and Nova log `delete of a
+cache key did not reach` with the name of the server and the certificate error, and
+Keystone also logs `get of a cache key did not reach`. To see whether the cache works, read
+the counters over a verified connection from a pod that mounts the CA:
+
+```bash
+kubectl exec -i -n openstack deployment/controlplane-keystone -- python3 - <<'EOF'
+import socket, ssl
+server = "openstack-memcached-0.openstack-memcached.openstack.svc"
+trust = ssl.create_default_context(cafile="/etc/c5c3/cache-ca/ca.crt")
+with trust.wrap_socket(socket.create_connection((server, 11211)), server_hostname=server) as stream:
+    stream.sendall(b"stats\r\nquit\r\n")
+    for line in stream.makefile():
+        if line.split()[1:2] in (["get_hits"], ["get_misses"], ["curr_items"]):
+            print(line.strip())
+EOF
+```
+
+Run it twice while the control plane is in use. `get_hits` has to grow. The counter
+`ssl_handshake_errors` of the same list grows by 18 a minute on a healthy instance: the
+kubelet checks the port with a TCP connection that it closes before the handshake.
+
+### Return to clear text
+
+```bash
+kubectl patch controlplane controlplane -n openstack --type merge -p \
+  '{"spec":{"infrastructure":{"cache":{"tls":{"mode":"disabled"}}}}}'
+kubectl wait controlplane/controlplane -n openstack --timeout=60m \
+  --for=jsonpath='{.status.cacheTLS[0].phase}'=Disabled
+```
+
+This way has no bridge. The Memcached and the services change at the same time, so until
+both have restarted, reads miss, and a login to a Horizon with `session.backend: Cache`
+fails. The APIs answer all the while. At the end the operator deletes the Secrets
+`<memcached>-tls` and `<memcached>-cache-trust`. When you remove the setting, the move
+starts again at `BridgeRollout`.
+
+### Downgrade: cache TLS
+
+An older c5c3-operator does not know the TLS of the Memcached and never takes it away, and
+the older services connect to its port in clear text. No test suite covers this order, so
+try it on a control plane you can lose.
+
+1. Set `tls.mode: disabled` in `spec.infrastructure.cache` and in every cache block of a
+   service, and wait for the phase `Disabled` in each entry of `status.cacheTLS`.
+2. Downgrade the service operators and the c5c3-operator together.
+
+If the older operators already run, the services answer without a cache, and nobody can log
+in to a Horizon with cache sessions. Take TLS away from each Memcached by hand:
+
+```bash
+kubectl patch memcached <memcached> -n <namespace> --type json \
+  -p '[{"op":"remove","path":"/spec/security/tls"}]'
+```
+
+---
+
 ## Operator upgrade: uWSGI thread default
 
 The service operators render four uWSGI threads per process for every API front
@@ -1330,13 +1500,14 @@ projects this CR, so nothing else writes the field.
 Scale, release upgrade (Keystone and Horizon, and all eight children through the
 ControlPlane), image upgrade, zero-downtime rollout, manual Fernet rotation,
 suspension, the release floor, the thread counts and `max_connections` after
-an operator upgrade, and the ways of a message bus and of the service APIs to TLS are
-each asserted on the CI e2e kind cluster by these chainsaw suites:
+an operator upgrade, and the ways of a message bus, of the service APIs and of the
+caches to TLS are each asserted on the CI e2e kind cluster by these chainsaw suites:
 
 ```bash
 chainsaw test --test-dir tests/e2e/c5c3/full-controlplane-keystone
 chainsaw test --test-dir tests/e2e/c5c3/messaging-tls
 chainsaw test --test-dir tests/e2e/c5c3/api-tls
+chainsaw test --test-dir tests/e2e/c5c3/cache-tls
 chainsaw test --test-dir tests/e2e/keystone/release-upgrade
 chainsaw test --test-dir tests/e2e/horizon/release-upgrade
 chainsaw test --test-dir tests/e2e/keystone/image-upgrade

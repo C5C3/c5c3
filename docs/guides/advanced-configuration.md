@@ -524,7 +524,14 @@ key is admitted with a warning, so an externally-run dashboard can still do WebS
 against the managed Keystone. While `services.horizon.session` is set, the webhook
 also rejects the Horizon `SESSION_ENGINE`, and with backend `Cache` the Horizon
 `SESSION_CACHE_ALIAS` and `CACHES` (see
-[Cache sessions](../reference/horizon/index.md#cache-sessions)). Any other
+[Cache sessions](../reference/horizon/index.md#cache-sessions)).
+
+The TLS of the cache belongs to `spec.infrastructure.cache.tls` and its counterpart in a
+dedicated cache block. The webhook rejects `[cache] tls_enabled`, `[cache] tls_cafile` and
+`[keystone_authtoken] use_oslo_cache` for every service that has them, and the Horizon
+`CACHES` unless the cache block of the dashboard is in clear text for certain, with
+`servers` and no `tls`, or with `tls.mode: disabled`. A stored value of these options stays
+with a warning, and the services ignore it while TLS is on. Any other
 operator-owned key is honored but draws an admission warning naming the key, its
 owner, its impact, and the block that set it.
 
@@ -588,6 +595,7 @@ service webhook rejects the projected child, the ControlPlane reports
 | Public endpoint / gateway | `spec.bootstrap.publicEndpoint`, `spec.gateway` | `spec.services.keystone.publicEndpoint`, `spec.services.keystone.gateway` | [BootstrapSpec](../reference/keystone/keystone-crd.md#bootstrapspec) |
 | Fernet / credential-key schedule | `spec.fernet`, `spec.credentialKeys` | `spec.services.keystone.rotationInterval` (schedule only) | [Rotate Fernet keys](./day-2-operations.md#rotate-fernet-keys-manually) |
 | Database TLS (on by default) | `spec.database.tls` | `spec.infrastructure.database.tls` | [Manage Database TLS](./keystone/enable-keystone-database-tls.md) |
+| Cache TLS (on by default with `clusterRef`) | `spec.cache.tls` | `spec.infrastructure.cache.tls`, `spec.services.<svc>.dedicatedBackingServices.cache.tls` | [CacheTLSSpec](../reference/keystone/keystone-crd.md#cachetlsspec) |
 | Autoscaling (HPA) | `spec.autoscaling` | `spec.sizing.keystone.api.autoscaling` | [Autoscaling (HPA)](#autoscaling-hpa) |
 | Network policy | `spec.networkPolicy` | standalone CR only | [Network policy](#network-policy) |
 | Free-form config (`extraConfig`) | `spec.extraConfig` | `spec.services.<svc>.extraConfig` (+ `spec.globalExtraConfig`) | [Free-form service configuration](#free-form-service-configuration) |
@@ -833,8 +841,9 @@ through `spec.extraConfig` takes effect and is reported by the
 operator emits a one-shot `ExtraConfigOwnedKeyOverride` Warning event when the
 condition first changes to that state. Most registered keys are report-only.
 The service webhook rejects some keys at admission when a typed spec field owns
-them, for example Keystone's `[federation] trusted_dashboard`, Glance's
-`[keystone_authtoken] password`, and Horizon's `SECRET_KEY`.
+them, for example Keystone's `[federation] trusted_dashboard`, `[cache] tls_enabled` and
+`tls_cafile` of every service with a cache, Glance's `[keystone_authtoken] password`, and
+Horizon's `SECRET_KEY`.
 
 ```yaml
 spec:
