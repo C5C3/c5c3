@@ -98,11 +98,12 @@ func TestPipelineStepNamesAreMapped(t *testing.T) {
 
 // TestPipelineStepOrder pins the dependency order the steps are declared in. The
 // credential steps produce the digests and the transport URL the compute
-// contract and the workloads read, Config renders the ConfigMap the database and
-// every workload mount, Database runs both migrations before a process that
-// queries a schema is started, and NetworkPolicy opens the broker port before the
-// first process that dials the bus. A reordering that compiles would only surface as a
-// pod crash-looping on a schema that does not exist yet.
+// contract and the workloads read, CacheTLS decides which cache connection Config
+// renders, Config renders the ConfigMap the database and every workload mount,
+// Database runs both migrations before a process that queries a schema is started,
+// and NetworkPolicy opens the broker port before the first process that dials the
+// bus. A reordering that compiles would only surface as a pod crash-looping on a
+// schema that does not exist yet.
 func TestPipelineStepOrder(t *testing.T) {
 	g := NewGomegaWithT(t)
 	r := &NovaReconciler{}
@@ -114,8 +115,9 @@ func TestPipelineStepOrder(t *testing.T) {
 	}
 
 	g.Expect(names).To(Equal([]string{
-		"Secrets", "ListenerTLS", "DatabaseTLS", "DBConnectionSecrets", "TransportURLSecret", "Config", "ComputeConfig",
-		"Database", "NetworkPolicy", "Conductor", "Scheduler", "Metadata", "ConsoleProxy", "Deployment", "DBArchive",
+		"Secrets", "ListenerTLS", "DatabaseTLS", "DBConnectionSecrets", "TransportURLSecret", "CacheTLS", "Config",
+		"ComputeConfig", "Database", "NetworkPolicy", "Conductor", "Scheduler", "Metadata", "ConsoleProxy", "Deployment",
+		"DBArchive",
 		// The trailing empty name is the parallel group, which self-instruments its
 		// members instead of reporting under one of its own.
 		"",

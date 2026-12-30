@@ -10435,6 +10435,31 @@ spec:
                 required:
                 - mode
                 type: object
+              cacheTLS:
+                description: |-
+                  CacheTLS is the TLS the operator resolved for spec.cache, from the Memcached
+                  that clusterRef names or from the tls block of a servers list. The cache options
+                  of nova.conf and every pod that mounts them follow it.
+                properties:
+                  caBundleHash:
+                    description: |-
+                      CABundleHash is the hex SHA-256 of the bundle. The clients read the bundle
+                      once per process, so a changed hash restarts the pods.
+                    type: string
+                  caBundleSecretKey:
+                    description: CABundleSecretKey is the key of the bundle in that
+                      Secret.
+                    type: string
+                  caBundleSecretName:
+                    description: CABundleSecretName is the Secret with the CA bundle
+                      the pods mount.
+                    type: string
+                  enabled:
+                    description: Enabled reports whether the connections are encrypted.
+                    type: boolean
+                required:
+                - enabled
+                type: object
               cells:
                 description: |-
                   Cells lists the cells the operator mapped into the nova_api database,

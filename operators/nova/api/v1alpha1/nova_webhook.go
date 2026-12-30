@@ -521,6 +521,7 @@ func (w *NovaWebhook) validate(ctx context.Context, n *Nova, oldExtraConfig map[
 	}
 
 	allErrs = append(allErrs, validation.CacheXOR(specPath.Child("cache"), &n.Spec.Cache)...)
+	allErrs = append(allErrs, validation.CacheTLS(specPath.Child("cache"), &n.Spec.Cache)...)
 	// spec.cache reaches the verbatim INI renderer the same way the typed fields
 	// below do: cache.ResolveServers derives the [cache] memcache_servers and
 	// [keystone_authtoken] memcached_servers from spec.cache.servers or

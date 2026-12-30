@@ -144,6 +144,9 @@ func validNova() *novav1alpha1.Nova {
 				ClusterRef: &corev1.LocalObjectReference{Name: testMemcachedName},
 				Backend:    commonv1.DefaultCacheBackend,
 				Replicas:   3,
+				// No test stands up a Memcached by default, and without this the
+				// CacheTLS step waits for one.
+				TLS: &commonv1.CacheTLSSpec{Mode: commonv1.CacheTLSModeDisabled},
 			},
 			Messaging: commonv1.MessagingSpec{
 				ClusterRef: &corev1.LocalObjectReference{Name: testRabbitmqClusterName},

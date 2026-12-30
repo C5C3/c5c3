@@ -24,6 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/listenertls"
@@ -666,12 +667,12 @@ func TestNovaWorkloadVolumes_TLSProjections(t *testing.T) {
 func TestNovaPodAnnotations(t *testing.T) {
 	g := NewGomegaWithT(t)
 
-	g.Expect(novaPodAnnotations(workloadDigests{})).To(BeNil(),
+	g.Expect(novaPodAnnotations(validNova(), workloadDigests{})).To(BeNil(),
 		"a template with no digest at all carries no annotations")
-	g.Expect(novaPodAnnotations(workloadDigests{cellDSN: "celldsn2"})).To(Equal(map[string]string{
+	g.Expect(novaPodAnnotations(validNova(), workloadDigests{cellDSN: "celldsn2"})).To(Equal(map[string]string{
 		dbConnectionHashAnnotation: "celldsn2",
 	}))
-	g.Expect(novaPodAnnotations(workloadTestDigests())).To(Equal(map[string]string{
+	g.Expect(novaPodAnnotations(validNova(), workloadTestDigests())).To(Equal(map[string]string{
 		apiDBConnectionHashAnnotation: "apidsn1",
 		dbConnectionHashAnnotation:    "celldsn2",
 		authTokenHashAnnotation:       "auth3",
@@ -680,10 +681,19 @@ func TestNovaPodAnnotations(t *testing.T) {
 
 	rotated := workloadTestDigests()
 	rotated.apiDSN = "apidsn9"
-	g.Expect(novaPodAnnotations(rotated)).NotTo(Equal(novaPodAnnotations(workloadTestDigests())),
+	g.Expect(novaPodAnnotations(validNova(), rotated)).NotTo(Equal(novaPodAnnotations(validNova(), workloadTestDigests())),
 		"a rotated credential must change the template")
-	g.Expect(novaPodAnnotations(workloadTestDigests())).To(Equal(novaPodAnnotations(workloadTestDigests())),
+	g.Expect(novaPodAnnotations(validNova(), workloadTestDigests())).To(Equal(novaPodAnnotations(validNova(), workloadTestDigests())),
 		"an unchanged digest set must render the same template twice")
+
+	encrypted := validNova()
+	encrypted.Status.CacheTLS = &commonv1.CacheTLSStatus{
+		Enabled: true, CABundleSecretName: "memcached-ca", CABundleSecretKey: "ca.crt", CABundleHash: "ca345",
+	}
+	g.Expect(novaPodAnnotations(encrypted, workloadDigests{cellDSN: "celldsn2"})).To(Equal(map[string]string{
+		dbConnectionHashAnnotation: "celldsn2",
+		cache.CAHashAnnotation:     "ca345",
+	}), "a renewed CA of the cache rolls the pods")
 }
 
 // TestNovaRPCPodAnnotations covers the extra stamps the non-API processes carry:
@@ -735,10 +745,10 @@ func TestPodTemplateAnnotationsPerRole(t *testing.T) {
 			HaveKeyWithValue(installedReleaseAnnotation, "2026.1"), name)
 	}
 
-	g.Expect(novaPodAnnotations(workloadDigests{errorTracking: "sentry012"})).To(Equal(map[string]string{
+	g.Expect(novaPodAnnotations(validNova(), workloadDigests{errorTracking: "sentry012"})).To(Equal(map[string]string{
 		"nova.c5c3.io/error-tracking-dsn-hash": "sentry012",
 	}))
-	g.Expect(novaPodAnnotations(digests)).NotTo(HaveKey(errorTrackingDSNHashAnnotation))
+	g.Expect(novaPodAnnotations(validNova(), digests)).NotTo(HaveKey(errorTrackingDSNHashAnnotation))
 }
 
 // TestUWSGIFrontEndsCarryAStartupProbe covers the cold start of the two HTTP

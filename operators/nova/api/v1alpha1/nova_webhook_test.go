@@ -376,6 +376,16 @@ func TestNovaValidateCreate_RejectionTable(t *testing.T) {
 			wantSub:  "rendered verbatim into the service configuration file",
 		},
 		{
+			name: "cache servers with verify-full and no CA bundle rejected",
+			mutate: func(o *Nova) {
+				o.Spec.Cache.ClusterRef = nil
+				o.Spec.Cache.Servers = []string{"memcached-0:11211"}
+				o.Spec.Cache.TLS = &commonv1.CacheTLSSpec{Mode: commonv1.CacheTLSModeVerifyFull}
+			},
+			wantPath: "spec.cache.tls.caBundleSecretRef",
+			wantSub:  "must be set with servers unless tls.mode is disabled",
+		},
+		{
 			name: "messaging with both clusterRef and secretRef rejected",
 			mutate: func(o *Nova) {
 				o.Spec.Messaging.SecretRef = &commonv1.SecretRefSpec{Name: "nova-transport-url"}
@@ -2421,6 +2431,9 @@ func TestNovaValidate_RefusesOptionsThatSkipVerification(t *testing.T) {
 			return cr
 		},
 		testutil.RejectedOption{Section: "keystone_authtoken", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+		testutil.RejectedOption{Section: "keystone_authtoken", Key: "use_oslo_cache", Value: "false", Owner: "spec.cache.tls"},
+		testutil.RejectedOption{Section: "cache", Key: "tls_enabled", Value: "false", Owner: "spec.cache.tls"},
+		testutil.RejectedOption{Section: "cache", Key: "tls_cafile", Value: "/tmp/ca.crt", Owner: "spec.cache.tls"},
 		testutil.RejectedOption{Section: "service_user", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
 		testutil.RejectedOption{Section: "placement", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
 		testutil.RejectedOption{Section: "neutron", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},

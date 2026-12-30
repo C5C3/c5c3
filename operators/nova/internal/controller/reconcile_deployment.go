@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
@@ -395,7 +396,7 @@ func buildAPIDeployment(nova *novav1alpha1.Nova, art configArtifacts,
 		Labels:         componentLabels(nova, naming.ComponentAPI),
 		SelectorLabels: apiSelectorLabels(nova),
 		Annotations:    map[string]string{deployment.SQLConnectionCapAnnotation: novaConnectionCapSizing(nova)},
-		PodAnnotations: novaPodAnnotations(digests),
+		PodAnnotations: novaPodAnnotations(nova, digests),
 		Deployment:     &nova.Spec.API.Deployment,
 		Autoscaling:    nova.Spec.Autoscaling,
 		DefaultMemory:  commonv1.MemoryForProcesses(commonv1.DefaultMemoryPerProcess(), apiProcesses, apiThreads),
@@ -533,10 +534,11 @@ func buildPodDisruptionBudget(nova *novav1alpha1.Nova) *policyv1.PodDisruptionBu
 
 // novaPodAnnotations assembles the pod-template annotations every Nova workload
 // carries, stamping each content digest only when non-empty so the requeue and
-// error paths upstream leave the annotation off and cause no spurious rollout.
-// It returns nil when every digest is empty and the Nova names no trust bundle,
-// so the pod template carries no annotations at all.
-func novaPodAnnotations(digests workloadDigests) map[string]string {
+// error paths upstream leave the annotation off and cause no spurious rollout,
+// and the hash of the CA bundle of the cache while status.cacheTLS is enabled.
+// It returns nil when every digest is empty, the Nova names no trust bundle and
+// the cache is in clear text, so the pod template carries no annotations at all.
+func novaPodAnnotations(nova *novav1alpha1.Nova, digests workloadDigests) map[string]string {
 	annotations := map[string]string{}
 	if digests.apiDSN != "" {
 		annotations[apiDBConnectionHashAnnotation] = digests.apiDSN
@@ -556,7 +558,7 @@ func novaPodAnnotations(digests workloadDigests) map[string]string {
 	if len(annotations) == 0 {
 		annotations = nil
 	}
-	return digests.trust.PodAnnotations(annotations)
+	return cache.CAHashAnnotations(digests.trust.PodAnnotations(annotations), nova.Status.CacheTLS)
 }
 
 // novaRPCPodAnnotations are the pod-template annotations of the four processes
@@ -570,7 +572,7 @@ func novaPodAnnotations(digests workloadDigests) map[string]string {
 // proxy read rows the contract phase rewrites. The API needs no such stamp: it
 // rolled during the RollingUpdate phase and came up holding the new minimum.
 func novaRPCPodAnnotations(nova *novav1alpha1.Nova, digests workloadDigests) map[string]string {
-	annotations := novaPodAnnotations(digests)
+	annotations := novaPodAnnotations(nova, digests)
 	if annotations == nil {
 		annotations = map[string]string{}
 	}
@@ -613,8 +615,7 @@ func roleOverlayDir(role workloadRole) string {
 // novaWorkloadVolumes returns the volumes and the matching container mounts of
 // one Nova workload: the config files its role reads, the writable state
 // directory [DEFAULT] state_path names, a writable /tmp, and the TLS
-// projections: the database files of a block while its resolved status is
-// enabled, the broker CA bundle while status.messagingTLS is.
+// projections of novaTLSVolumesAndMounts.
 //
 // The config ConfigMap is one object for the whole CR, and every pod mounts it,
 // so the projection is what keeps the roles apart. oslo.config reads every file
