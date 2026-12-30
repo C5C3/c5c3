@@ -1276,6 +1276,50 @@ FIXTURES: list[Fixture] = [
 # BootstrapSpec.InternalEndpoint (^https?://) rejects it, because the value
 # becomes a row of the service catalog.""",
     ),
+    Fixture(
+        filename="61-cache-tls-mode-invalid.yaml",
+        name="invalid-cache-tls-mode",
+        cache=(
+            CACHE_SERVERS_ONLY
+            + """\
+    tls:
+      mode: require
+"""
+        ),
+        comment="""\
+# spec.cache.tls.mode require. The enum on commonv1.CacheTLSMode admits disabled
+# and verify-full, the two transports the operator renders, and answers before
+# the validating webhook with "Unsupported value".""",
+    ),
+    Fixture(
+        filename="62-cache-tls-servers-without-cabundle.yaml",
+        name="invalid-cache-tls-without-ca",
+        cache=(
+            CACHE_SERVERS_ONLY
+            + """\
+    tls: {}
+"""
+        ),
+        comment="""\
+# spec.cache.tls beside servers with neither a mode nor a CA bundle. Nothing in
+# the cluster says which CA signed the certificate of a brownfield cache, so the
+# CEL rule on commonv1.CacheSpec asks for the reference. The webhook's
+# field.Required twin runs after it.""",
+    ),
+    Fixture(
+        filename="63-extraconfig-rejected-cache-tls.yaml",
+        name="invalid-extraconfig-cache-tls",
+        trailing="""\
+  extraConfig:
+    cache:
+      tls_enabled: "false"
+""",
+        comment="""\
+# spec.extraConfig setting [cache] tls_enabled is rejected by the validating
+# webhook: extraConfig has the last word in the merge, and the operator takes the
+# TLS of the cache from the Memcached, so an override would drop the encryption or
+# fail every call to a server that does not speak it.""",
+    ),
 ]
 
 
