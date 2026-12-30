@@ -20,7 +20,7 @@
 #     seconds at most. Each attempt waits its full 10 seconds on dropped
 #     packets, so a request that ends within 30 seconds did not wait out the
 #     four attempts, and the probe fails it. The answer is not
-#     keystonemiddleware's 503: 12.0.0 lets the last ConnectTimeout escape,
+#     keystonemiddleware's 503: 12.1.1 lets the last ConnectTimeout escape,
 #     and Barbican's pipeline has no middleware that catches it, so uWSGI
 #     closes the connection without a response (a gateway in front answers
 #     503). The probe accepts a 5xx or a connection closed

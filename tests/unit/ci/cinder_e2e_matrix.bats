@@ -896,12 +896,12 @@ conf_value() {
     soft assert_file_matches "$name points the network entry at its own Neutron" \
       "${dir}01-catalog-setup-job.yaml" \
       "http://neutron-cinder-tempest-${slug}.openstack.svc:9696"
-    # cinder accepts nova-compute's attachment_delete only from a service
-    # token carrying one of its service_token_roles ("service" by default).
-    # Every CR of the leg names the bootstrap admin as its service user, and
-    # bootstrap assigns that role to nobody, so the Job grants it; without it
-    # every server delete leaves its volume in-use (409
-    # ConflictNovaUsingAttachment in the nova-compute log).
+    # nova-compute sends a service token with its attachment_delete, and
+    # keystonemiddleware answers 401 to one that carries none of its
+    # service_token_roles ("service" by default). Every CR of the leg names the
+    # bootstrap admin as its service user, and bootstrap assigns that role to
+    # nobody, so the Job grants it; without it every server delete leaves its
+    # volume in-use.
     soft assert_file_matches "$name grants the service role to the service user" \
       "${dir}01-catalog-setup-job.yaml" \
       "openstack role add --user admin --user-domain Default"

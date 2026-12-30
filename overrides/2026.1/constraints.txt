@@ -35,3 +35,10 @@ sentry-sdk===3.1.0
 # broker as those of 2026.2 do by default. upper-constraints.txt pins 17.3.0, which
 # does not know the option. 17.3.2 is what upstream stable/2026.1 constrains.
 oslo.messaging===17.3.2
+
+# keystonemiddleware 12.1.1 fixes two vulnerabilities in the access rules of
+# application credentials: OSSA-2026-050 (CVE-2026-115642) and OSSA-2026-052
+# (CVE-2026-131922). upper-constraints.txt pins 12.0.0, which has both. Remove
+# this line as soon as upper-constraints.txt of this release pins a fixed version
+# itself.
+keystonemiddleware===12.1.1

@@ -2889,7 +2889,7 @@ token validation waits until a timeout ends it. The suite proves that the
 that timeout. keystonemiddleware sends a validation four times, 10 seconds per
 attempt, 0.5, 1 and 2 seconds apart, so a request with a token Barbican has never
 validated ends within 43.5 seconds instead of the kernel's retransmission limit of
-about 15 minutes. keystonemiddleware 12.0.0 does not answer that request with its
+about 15 minutes. keystonemiddleware 12.1.1 does not answer that request with its
 503: the last `ConnectTimeout` leaves the middleware, Barbican's pipeline has no
 middleware that catches it, and uWSGI closes the connection without a response. A
 gateway in front of Barbican answers 503. The Barbican log carries keystoneauth's

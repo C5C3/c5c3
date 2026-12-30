@@ -29,12 +29,11 @@
 #
 # One role is assigned: the service role, to the bootstrap admin that every CR
 # of this leg names as its service user. nova-compute detaches a volume on
-# server delete through cinder's attachment_delete, and cinder accepts that
-# call only from a service token whose roles intersect its
-# [keystone_authtoken] service_token_roles, "service" by default
-# (cinder/volume/api.py, attachment_deletion_allowed and is_service_request);
-# any other caller gets 409 ConflictNovaUsingAttachment and the volume stays
-# in-use. keystone-manage bootstrap creates the role but assigns it to nobody,
+# server delete through cinder's attachment_delete and sends a service token
+# with that call. keystonemiddleware answers 401 to a service token whose roles
+# do not intersect [keystone_authtoken] service_token_roles, "service" by
+# default, so without the role the call fails and the volume stays in-use.
+# keystone-manage bootstrap creates the role but assigns it to nobody,
 # and the ControlPlane grants it to every service account it registers
 # (operators/c5c3/internal/controller/builtin_registrations.go), so the leg
 # mirrors that grant.

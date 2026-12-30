@@ -28,3 +28,10 @@ lhafile===0.4.1
 # nix/lib/sentry/cobaltcore_sentry.py passes to its init (data_collection, for
 # one) have names that only the 3.x releases know.
 sentry-sdk===3.1.0
+
+# keystonemiddleware 13.0.3 fixes two vulnerabilities in the access rules of
+# application credentials: OSSA-2026-050 (CVE-2026-115642) and OSSA-2026-052
+# (CVE-2026-131922). upper-constraints.txt pins 13.0.1, which has both. Remove
+# this line as soon as upper-constraints.txt of this release pins a fixed version
+# itself.
+keystonemiddleware===13.0.3

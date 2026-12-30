@@ -193,7 +193,10 @@ so the plugin's RBAC and federation tests delete the Keystone objects they
 create (#1840). It runs `patch --fuzz=0` as well: a plugin release that moves
 the patched lines fails the build with `Hunk #N FAILED`, and one that carries
 the fix fails it with `Reversed (or previously applied) patch detected`. The
-`uwsgi` row
+`tempest` row applies to the 2026.1 tempest lock alone and patches the wheel
+with `nix/lib/patches/tempest-46.3.0-accept-401-for-a-user-service-token.patch`,
+the commit from Tempest 47.0.0 with which two volume scenarios accept the 401 of
+keystonemiddleware 12.1.1. The `uwsgi` row
 patches the source with
 `nix/lib/patches/uwsgi-2.0.31-retry-write-poll-on-eintr.patch` and
 `nix/lib/patches/uwsgi-2.0.31-flush-logs-under-threaded-logger-lock.patch`

@@ -272,6 +272,76 @@ print("sdk=%s pth=%s" % (importlib.util.find_spec("sentry_sdk") is not None, os.
   assert_eq "neither the SDK nor the .pth is in the site-packages" "sdk=False pth=False" "$output"
 }
 
+# --- Test 15: the volume scenarios accept a 401 for a user's service token ---
+test_volume_scenarios_accept_unauthorized() {
+  echo "Test: the volume attachment scenarios accept a 401 for a user's service token"
+  # keystonemiddleware answers 401 to a service token without the role service.
+  # Tempest accepts that since 47.0.0; the 2026.1 image has the commit from
+  # nix/lib/patches/tempest-46.3.0-accept-401-for-a-user-service-token.patch.
+  # Both scenarios of tests/e2e-nova-libvirt/guest-dataplane/ run here on mocked
+  # clients: a call with a service token gets the 401, one without gets Cinder's
+  # own 409, or 400 for the attachment of another volume.
+  local program output exit_code=0
+  program=$(cat <<'PY'
+import unittest
+from unittest import mock
+
+from tempest.lib import exceptions
+from tempest.scenario import test_server_volume_attachment as scenario
+
+
+def rejected(*args, **kwargs):
+    # The answers of Cinder to a call without a service token.
+    if str(kwargs.get("attachment_id")) == "other":
+        raise exceptions.BadRequest("400")
+    raise exceptions.Conflict("409")
+
+
+def run(cls, method):
+    calls = []
+
+    def with_service_token(valid_token, *args, **kwargs):
+        calls.append(valid_token)
+        raise exceptions.Unauthorized("401")
+
+    case = mock.MagicMock(unsafe=True)
+    case.assertRaises = unittest.TestCase().assertRaises
+    case._call_with_fake_service_token = with_service_token
+    case.nova_volume_attach.side_effect = [
+        {"id": "1", "attachments": [{"attachment_id": "own"}]},
+        {"id": "2", "attachments": [{"attachment_id": "other"}]},
+    ]
+    case.volumes_client.detach_volume.side_effect = rejected
+    case.volumes_client.terminate_connection.side_effect = rejected
+    case.admin_volume_client.force_detach_volume.side_effect = rejected
+    case.attachments_client.delete_attachment.side_effect = rejected
+    test = getattr(cls, method)
+    while hasattr(test, "__wrapped__"):
+        test = test.__wrapped__
+    with mock.patch.object(scenario, "waiters"):
+        try:
+            test(case)
+        except exceptions.Unauthorized:
+            return "fails on 401"
+    return f"passes, {len(calls)} calls with a service token"
+
+
+for name, method in (
+    ("TestServerVolumeAttachmentScenario", "test_server_detach_rules"),
+    ("TestServerVolumeAttachScenarioOldVersion", "test_old_versions_reject"),
+):
+    print(f"{method}: {run(getattr(scenario, name), method)}")
+PY
+)
+  output=$(docker run --rm "$IMAGE" python3 -c "$program" 2>&1) || exit_code=$?
+
+  assert_eq "the probe exits 0" "0" "$exit_code"
+  assert_contains "test_server_detach_rules accepts the 401" "$output" \
+    "test_server_detach_rules: passes, 6 calls with a service token"
+  assert_contains "test_old_versions_reject accepts the 401" "$output" \
+    "test_old_versions_reject: passes, 2 calls with a service token"
+}
+
 # --- Run all tests ---
 echo "=== tempest container verification tests ==="
 echo "Image: $IMAGE"
@@ -303,6 +373,8 @@ echo ""
 test_keystone_plugin_registers_cleanups
 echo ""
 test_no_sentry_sdk
+echo ""
+test_volume_scenarios_accept_unauthorized
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

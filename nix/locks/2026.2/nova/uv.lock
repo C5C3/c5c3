@@ -183,7 +183,7 @@ constraints = [
     { name = "kazoo", specifier = "==2.11.0" },
     { name = "keyring", specifier = "==25.7.0" },
     { name = "keystoneauth1", specifier = "==5.17.0" },
-    { name = "keystonemiddleware", specifier = "==13.0.1" },
+    { name = "keystonemiddleware", specifier = "==13.0.3" },
     { name = "kombu", specifier = "==5.6.2" },
     { name = "krb5", specifier = "==0.9.0" },
     { name = "krest", specifier = "==1.3.8" },
@@ -1244,7 +1244,7 @@ wheels = [
 
 [[package]]
 name = "keystonemiddleware"
-version = "13.0.1"
+version = "13.0.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "keystoneauth1" },
@@ -1262,9 +1262,9 @@ dependencies = [
     { name = "requests" },
     { name = "webob" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/03/21/b589d73848e41a8880f1788dae6f6934c7440cb40ab7d56cee21988ed51a/keystonemiddleware-13.0.1.tar.gz", hash = "sha256:0f599645711fb7beb2721bfa409d92b69b5c3ee3788fd5d1f5db0e57f38f44a7", size = 205619, upload-time = "2026-08-25T07:53:32.357Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/99/60/1f9923fd01360789c456c31a935e048ba9f212f333c93b6381f6a2b94c3c/keystonemiddleware-13.0.3.tar.gz", hash = "sha256:8ab7785d379f0cb0f00ddb067ace980b8eb328b147d7b08095ea8276c664270f", size = 212873, upload-time = "2026-12-17T19:49:32.922Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/19/15/8f2c43e91c514110825484d34479e304cdf7a260b15d9eebf619695786ce/keystonemiddleware-13.0.1-py3-none-any.whl", hash = "sha256:a3e1139a875f82d1100d8d5c399e2e12bc54f315b997daf3b1d377007303a027", size = 135499, upload-time = "2026-08-25T07:53:31.155Z" },
+    { url = "https://files.pythonhosted.org/packages/0b/f4/52fc9c7cf6e149532b56ffd583fa9eb0eaeb31c122769fe25978c55403d0/keystonemiddleware-13.0.3-py3-none-any.whl", hash = "sha256:7a17f91b8f25164cb397f688f7031d482f490567684535cf4679f386d27e93fa", size = 141211, upload-time = "2026-12-17T19:49:31.835Z" },
 ]
 
 [[package]]
