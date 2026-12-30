@@ -577,7 +577,8 @@ func reportServiceChildReady[T client.Object](
 // simulateKeystoneReadyWhenPresent waits for the projected Keystone child, then
 // reports it Ready for its live generation through reportServiceChildReady
 // (there is no Keystone simulator — the reconcileKeystone gate mirrors the child
-// Ready condition).
+// Ready condition). It reports CacheTLSReady too, which the cutover of a database move
+// waits for.
 func simulateKeystoneReadyWhenPresent(t testing.TB, ctx context.Context, c client.Client, key client.ObjectKey) {
 	t.Helper()
 	reportServiceChildReady(t, ctx, c, key, "Keystone", &keystonev1alpha1.Keystone{},
@@ -585,7 +586,17 @@ func simulateKeystoneReadyWhenPresent(t testing.TB, ctx context.Context, c clien
 		func(ks *keystonev1alpha1.Keystone) {
 			// The release the operator writes once its migrations completed.
 			ks.Status.InstalledRelease = ks.Spec.Image.Tag
+			meta.SetStatusCondition(&ks.Status.Conditions, keystoneCacheInOrder(ks))
 		})
+}
+
+// keystoneCacheInOrder is the CacheTLSReady of a Keystone whose cache is in order at its
+// live generation.
+func keystoneCacheInOrder(ks *keystonev1alpha1.Keystone) metav1.Condition {
+	return metav1.Condition{
+		Type: cache.ConditionTypeCacheTLSReady, Status: metav1.ConditionTrue, ObservedGeneration: ks.Generation,
+		Reason: cache.ReasonTLSNotRequired, Message: "simulated",
+	}
 }
 
 // simulateHorizonReadyWhenPresent waits for the projected Horizon child, then
@@ -9622,6 +9633,7 @@ func keepKeystoneReady(t testing.TB, ctx context.Context, c client.Client, cp *c
 				Type: "Ready", Status: metav1.ConditionTrue, ObservedGeneration: ks.Generation,
 				Reason: "AllReady", Message: "simulated ready",
 			})
+			meta.SetStatusCondition(&ks.Status.Conditions, keystoneCacheInOrder(ks))
 			if err := c.Status().Update(ctx, ks); err != nil {
 				return err
 			}

@@ -434,7 +434,7 @@ validating webhook reads it as the gate of the switch to Managed (see
 `DatabaseMoveReady` either; the webhook reads it as the gate of a revert (see
 [reconcileDatabaseMove](#reconciledatabasemove)).
 
-![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another: SizingReady, NamespacesReady, CertificateAuthorityReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. A step that requeues or fails ends the prefix and skips the tail group. CertificateAuthorityReady comes before every step that projects a child, because each child names the trust bundle it distributes. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the sixteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady, the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and, on an adopting ControlPlane in Managed mode, AdoptionReady. Each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate. DatabaseMoveReady has no condition gate and reads the Keystone child itself. DatabaseTLSReady, MessagingTLSReady and APITLSReady belong to neither group: their steps run one after the other on every pass after both groups, wait for CertificateAuthorityReady, and do not count into Ready. With a NovaCompute, MessagingTLSReady also waits for NovaReady.](../../diagrams/controlplane-gate-graph.svg)
+![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another: SizingReady, NamespacesReady, CertificateAuthorityReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. A step that requeues or fails ends the prefix and skips the tail group. CertificateAuthorityReady comes before every step that projects a child, because each child names the trust bundle it distributes. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the sixteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady, the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and, on an adopting ControlPlane in Managed mode, AdoptionReady. Each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate. DatabaseMoveReady has no condition gate and reads the Keystone child itself. DatabaseTLSReady, MessagingTLSReady, APITLSReady and CacheTLSReady belong to neither group: their steps run one after the other on every pass after both groups, wait for CertificateAuthorityReady, and do not count into Ready. With a NovaCompute, MessagingTLSReady also waits for NovaReady.](../../diagrams/controlplane-gate-graph.svg)
 
 One pass, in order:
 
@@ -491,22 +491,23 @@ One pass, in order:
    resolves. A pass that installs one ends with a requeue.
 6. Runs the blocking prefix through `RunPipeline`, rows 1 to 8 below. The first
    step that returns a requeue or an error ends the pass. An unnamed entry between
-   rows 7 and 8 gives an empty `status.apiTLS` its first phase (see
-   [reconcileAPITLS](#reconcileapitls)).
+   rows 3 and 4 gives each Memcached without a fitting entry in `status.cacheTLS` its
+   first phase (see [reconcileCacheTLS](#reconcilecachetls)), and one between rows 7 and
+   8 does the same for an empty `status.apiTLS` (see [reconcileAPITLS](#reconcileapitls)).
 7. Runs the tail group through `RunSequentialGroup`, rows 9 to 24. Every member
    runs. Member requeues collapse to the shortest (`ShortestRequeue`), member
    errors are joined (`errors.Join`).
-8. Runs `reconcileDatabaseTLS`, `reconcileMessagingTLS` and `reconcileAPITLS`, rows 25
-   to 27, whether steps 6 and 7 converged or not. The shortest requeue wins and errors are joined,
-   as in the tail group.
+8. Runs `reconcileDatabaseTLS`, `reconcileMessagingTLS`, `reconcileAPITLS` and
+   `reconcileCacheTLS`, rows 25 to 28, whether steps 6 and 7 converged or not. The
+   shortest requeue wins and errors are joined, as in the tail group.
 9. Calls `updateStatus()` with the outcome of steps 6 to 8: it recomputes the
    aggregate `Ready` as `AllTrue(subConditionTypes)`, writes `status.services`,
    stamps `status.observedGeneration`, and skips the write when nothing changed.
 
-The 27 sub-reconcilers, in call order. The Gate column names the conditions a
+The 28 sub-reconcilers, in call order. The Gate column names the conditions a
 step checks itself and, after them, what else it waits for. A prefix step also
 runs only after the step before it has converged. The aggregate `Ready` leaves out
-the conditions of rows 25 to 27.
+the conditions of rows 25 to 28.
 
 | # | Step | Sets | Gate | Does | Requeue |
 | --- | --- | --- | --- | --- | --- |
@@ -537,6 +538,7 @@ the conditions of rows 25 to 27.
 | 25 | `reconcileDatabaseTLS` | `DatabaseTLSReady`, not in `Ready` | `CertificateAuthorityReady`, then the managed MariaDB | Moves an owned MariaDB to the ControlPlane's CA and to the refusal of clear text, one change of `spec.tls` at a time, and writes the CA of a managed MariaDB into the OpenBao engine connections of its `Dynamic` services. `True/NoManagedDatabase` when there is none | 15s in a rollout, 1m while a service, a connection or a release is missing, 10m to read a connection again |
 | 26 | `reconcileMessagingTLS` | `MessagingTLSReady`, not in `Ready` | `CertificateAuthorityReady`, then the managed `RabbitmqCluster` | Moves an owned bus to TLS with certificates of the ControlPlane's CA, to the refusal of clear text and to TLS between its nodes, one change of the `RabbitmqCluster` at a time. Keeps the CA certificates the bus and the Messaging Topology Operator read. `True/NoManagedMessaging` when there is none | 1m in every phase that waits, 5m for an adopted bus |
 | 27 | `reconcileAPITLS` | `APITLSReady`, not in `Ready` | `CertificateAuthorityReady` | Moves the APIs of the services and every client of them to HTTPS and back, one phase at a time. It writes `status.apiTLS` alone; the steps before it derive the listener block of each child and the scheme of every in-cluster URL from the phase. `True/NoManagedAPI` in External mode | 1m in every phase that waits |
+| 28 | `reconcileCacheTLS` | `CacheTLSReady`, not in `Ready` | `CertificateAuthorityReady` | Moves every owned Memcached to a certificate of the ControlPlane's CA and back, one phase at a time, with a second Memcached that serves the services meanwhile. It writes `spec.security.tls` of the Memcacheds and `status.cacheTLS`; the steps before it derive the cache block of each child from the phase. `True/NoManagedCache` when there is none | 1m in every phase that waits |
 
 A service whose block is not set reports its condition `True` with a
 `NotManaged` reason, so the aggregate is not blocked: `KeystoneNotManaged`,
@@ -548,7 +550,7 @@ A service whose block is not set reports its condition `True` with a
 
 The chain runs in **two phases** over the shared scaffolding in
 `internal/common/reconcile` (the same building blocks the keystone controller
-uses), and three steps follow both. Every step is a `commonreconcile.Step`, and
+uses), and four steps follow both. Every step is a `commonreconcile.Step`, and
 one `commonreconcile.RunPipeline` call drives rows 1 to 24:
 
 **Phase 1 — the blocking prefix.** Sizing → Namespaces → CertificateAuthority →
@@ -602,15 +604,15 @@ replaced trust anchor leaves the bundle, up to 24 hours ahead.
 `reconcileCertificateAuthority` cannot ask for that pass itself: a prefix step
 that requeues ends the pass there.
 
-**DatabaseTLS, MessagingTLS and APITLS, after both phases.** The pipeline, an unnamed step
-and these three are the five members of an outer `RunSequentialGroup`, so the steps also run
-in a pass the prefix ended. DBCredentials waits for a credential that OpenBao reads from the
-MariaDB, and a MariaDB that refuses clear text answers OpenBao only once this
-step has written the CA into the connection. Inside the pipeline the two would
+**DatabaseTLS, MessagingTLS, APITLS and CacheTLS, after both phases.** The pipeline, an
+unnamed step and these four are the six members of an outer `RunSequentialGroup`, so the
+steps also run in a pass the prefix ended. DBCredentials waits for a credential that
+OpenBao reads from the MariaDB, and a MariaDB that refuses clear text answers OpenBao only
+once this step has written the CA into the connection. Inside the pipeline the two would
 wait for each other. A bus whose nodes do not come back from a restart ends every
 pass at Infrastructure, and `reconcileMessagingTLS` has to be able to take the change
 back. In the same way `reconcileAPITLS` takes a phase back when Keystone does not come up
-with it.
+with it, and `reconcileCacheTLS` when a Memcached does not.
 
 The unnamed step is `revokeNovaRemoteBrokerUser`. It takes the login of the compute
 clusters off a managed bus once `services.nova.remoteCompute` is gone (see
@@ -630,8 +632,9 @@ pipeline := []commonreconcile.Step{
         return r.reconcileCertificateAuthority(ctx, &cp)
     }},
     // ... Infrastructure, ESOTenantStore, DBCredentials, AdminPassword, Keystone
-    //     — the blocking prefix, each short-circuiting via RunPipeline. Before
-    //     Keystone, an unnamed entry calls ensureAPITLSPhase.
+    //     — the blocking prefix, each short-circuiting via RunPipeline. An
+    //     unnamed entry calls ensureCacheTLSPhases before Infrastructure, and
+    //     one calls ensureAPITLSPhase before Keystone.
     //
     // The independent tail projections run as one self-instrumenting,
     // non-short-circuiting group embedded as the final bare Step:
@@ -662,6 +665,9 @@ result, err := commonreconcile.RunSequentialGroup(ctx, instrumenter.Instrument,
         }},
         {Name: "APITLS", Fn: func(ctx context.Context) (ctrl.Result, error) {
             return r.reconcileAPITLS(ctx, &cp)
+        }},
+        {Name: "CacheTLS", Fn: func(ctx context.Context) (ctrl.Result, error) {
+            return r.reconcileCacheTLS(ctx, &cp)
         }},
     })
 return r.updateStatus(ctx, &cp, statusBefore, result, err)
@@ -1683,6 +1689,16 @@ characters together, the c5c3-operator therefore creates the Certificate
 and takes the first one that fits as the common name. `spec.tls` of such a MariaDB
 names the Secret in `serverCertSecretRef` and leaves `serverCertIssuerRef` unset.
 
+**Cache TLS.** `ensureMemcached` creates a Memcached with the `spec.security.tls` of the
+phase `status.cacheTLS` records for it, `Enforced` on a new ControlPlane. For an instance
+with TLS it first writes the Secret `{memcached}-cache-trust`, which holds the CA
+certificates of the ControlPlane, and it creates neither of the two while
+`CertificateAuthorityReady` is not `True`. An existing Memcached keeps its
+`spec.security.tls` in this step; [`reconcileCacheTLS`](#reconcilecachetls) changes it. An
+owned Memcached whose `issuerRef` the API server dropped ends the step with
+`MemcachedError`, and the message names the memcached-operator version that knows the
+field.
+
 `ensureRabbitMQ` is the twin of `ensureMemcached`: read-modify-write on an
 `*unstructured.Unstructured` carrying `rabbitmqClusterGVK`. On
 `NotFound` it creates the CR with `spec.replicas` and a controller owner
@@ -1768,6 +1784,7 @@ pointer.
 | Galera MariaDB does not exist, the issuer is an intermediate CA | False | `DatabaseIssuerNotRoot` | requeue 15s; the message names the issuer |
 | Memcached not yet Ready | False | `WaitingForCache` | requeue 15s |
 | Managed-bus PodDisruptionBudget get, claim, create, update or delete fails | False | `RabbitMQError` | returns the error (`getting`, `claiming ownership of`, `creating`, `updating` or `deleting PodDisruptionBudget "<name>"`); the next pass retries |
+| Memcached does not exist, no CA certificates to create it with | False | `WaitingForCertificateAuthority` | requeue 15s; not for a Memcached in clear text |
 | RabbitmqCluster create/update fails | False | `RabbitMQError` | returns the error; a cluster that does not serve `rabbitmqclusters.rabbitmq.com` lands here with the `RESTMapper`'s `no matches for kind` |
 | Declared `messaging.replicas` below the owned cluster's, `c5c3.io/allow-messaging-recreate` unset | False | `RabbitMQError` | returns the error; the destructive delete-and-recreate is refused and the broker keeps running at its current size |
 | RabbitmqCluster does not exist, no CA certificates to create it with | False | `WaitingForCertificateAuthority` | requeue 15s |
@@ -2077,7 +2094,9 @@ the ControlPlane provisioned:
   DeepCopies of the **effective** instances — the service's
   [dedicated](./controlplane-crd.md#dedicatedbackingservices) database/cache when
   it opted into one (`effectiveKeystoneDatabase` / `effectiveKeystoneCache`), the
-  shared `spec.infrastructure` instance otherwise (the default). Projecting the
+  shared `spec.infrastructure` instance otherwise (the default). `childCache` gives
+  the cache block the Memcached and the `tls` block of the phase in
+  `status.cacheTLS` (see [reconcileCacheTLS](#reconcilecachetls)). Projecting the
   effective spec is what carries the opt-in through the rest of the chain with no
   per-class special-casing: the keystone-operator derives its logical database,
   its MariaDB `User`/`Grant` CRs, and its NetworkPolicy database/cache egress
@@ -2464,14 +2483,17 @@ the move waits at `ReadyForCutover`, and the generation once `cutover` is
 1. The target has to stay up. While its entry in `status.databaseTLS` is in a
    rollout phase, it is not `Ready`, or an update of its pods runs, the move
    reports `WaitingForTargetDatabase` and the source is not frozen.
-2. For `Replication` the channel check runs again under the generation, the
+2. The Keystone child has to report `CacheTLSReady` at its current generation.
+   Its operator does not reach the step that switches the database before that,
+   so the move reports `FreezeInProgress` and the source is not frozen.
+3. For `Replication` the channel check runs again under the generation, the
    phase and `since` of that entry, and the time the target last became `Ready`.
    A restart of the target loses the filter of the channel, so a check from
    before it does not count. A failure reports `ReplicationNotHealthy` and the
    source is not frozen.
-3. One pass records `sourceFrozenAt` and creates no Job, so the record of a
+4. One pass records `sourceFrozenAt` and creates no Job, so the record of a
    freeze always precedes the freeze.
-4. `freeze` runs, then `catchup` for `Replication` or the copy (`seed`) for
+5. `freeze` runs, then `catchup` for `Replication` or the copy (`seed`) for
    `DumpRestore`. Their success records `switchedAt`, for `DumpRestore` also
    `seededAt`, and the next pass of `reconcileKeystone` projects
    `spec.database.clusterRef` onto the child.
@@ -2517,7 +2539,7 @@ also deletes the Jobs.
 | `False` | `SeedFailed` | The failed Job and its `kubectl logs` command | the rest of 1m |
 | `False` | `ReplicationNotHealthy` | The failed channel check; no freeze runs from this state | the rest of 1m, at most the next bucket |
 | `True` | `ReadyForCutover` | Set `cutover` to `Proceed` to freeze the source | the next bucket |
-| `False` | `FreezeInProgress` | `sourceFrozenAt` is recorded, Job `freeze` or the cutover channel check runs, `unfreeze` runs after a return to `Hold`, a `catchup` that still ran is deleted before it, or the `seed` Job is deleted after a catch-up that ended | 10s |
+| `False` | `FreezeInProgress` | The cutover waits for `CacheTLSReady` of the Keystone child and the source is not frozen yet, `sourceFrozenAt` is recorded, Job `freeze` or the cutover channel check runs, `unfreeze` runs after a return to `Hold`, a `catchup` that still ran is deleted before it, or the `seed` Job is deleted after a catch-up that ended | 10s |
 | `False` | `CatchUpInProgress` | Job `catchup` or the `DumpRestore` copy runs | 10s |
 | `False` | `CutoverFailed` | The failed cutover Job and its `kubectl logs` command; the source is unfrozen; set `cutover` to `Hold`, then to `Proceed` | 10s while `unfreeze` runs, none after |
 | `False` | `SwitchingKeystone` | Waiting for the Keystone child to be `Ready` on the target | 10s |
@@ -2584,10 +2606,11 @@ services:
   from `spec.openStackRelease`; `spec.services.horizon.image` overrides the whole
   image reference when set. An image without a `pullPolicy` of its own
   takes `spec.imagePullPolicy` (`withControlPlanePullPolicy`).
-- **Cache:** a DeepCopy of the **effective** cache (`effectiveHorizonCache`) —
+- **Cache:** the **effective** cache (`EffectiveHorizonCache`) with the Memcached and
+  the `tls` block of its phase (`childCache`) —
   the dashboard's [dedicated](./controlplane-crd.md#dedicatedbackingservices)
   cache when it opted into one, the shared `spec.infrastructure.cache` otherwise
-  — with the same `clusterRef` / servers / replicas, **except** that `Backend` is
+  — with the same servers / replicas, **except** that `Backend` is
   overridden to the Horizon Django default
   `django.core.cache.backends.memcached.PyMemcacheCache`. The shared
   `CacheSpec.Backend` carries the oslo.cache dogpile path Keystone consumes
@@ -2897,7 +2920,9 @@ reusing the ControlPlane's own specs so Glance points at the same backing servic
   ExternalSecret is projected, reading a path seeded **out-of-band** (see
   [Migrate the Glance DB to dynamic credentials](../../guides/glance/migrate-glance-db-to-dynamic-credentials.md)).
   A brownfield database keeps the user-supplied `secretRef` and `credentialsMode`.
-- **Cache:** a DeepCopy of the **effective** cache (`effectiveGlanceCache`).
+- **Cache:** the **effective** cache (`effectiveGlanceCache`) with the Memcached and
+  the `tls` block of its phase (`childCache`, see
+  [reconcileCacheTLS](#reconcilecachetls)).
 - **Keystone endpoint:** `keystoneEndpoint` is derived top-down via
   `glanceKeystoneEndpoint(cp)` — the cluster-local `{controlplane.Name}-keystone`
   Service URL (the same URL K-ORC authenticates against) while Glance and Keystone
@@ -3021,7 +3046,9 @@ points at the same backing services:
   a dedicated placement database (fail-closed even when the stored mode says
   otherwise). A brownfield database keeps the user-supplied `secretRef` and
   `credentialsMode`.
-- **Cache:** a DeepCopy of the **effective** cache (`effectivePlacementCache`).
+- **Cache:** the **effective** cache (`effectivePlacementCache`) with the Memcached and
+  the `tls` block of its phase (`childCache`, see
+  [reconcileCacheTLS](#reconcilecachetls)).
 - **Keystone endpoint:** `keystoneEndpoint` is derived top-down via
   `placementKeystoneEndpoint(cp)`, the cluster-local
   `{controlplane.Name}-keystone` Service URL (the same URL K-ORC authenticates
@@ -3150,7 +3177,9 @@ Horizon, Glance, and Placement siblings:
   dedicated barbican database (fail-closed even when the stored mode says
   otherwise). A brownfield database keeps the user-supplied `secretRef` and
   `credentialsMode`.
-- **Cache:** a DeepCopy of the **effective** cache (`effectiveBarbicanCache`).
+- **Cache:** the **effective** cache (`effectiveBarbicanCache`) with the Memcached and
+  the `tls` block of its phase (`childCache`, see
+  [reconcileCacheTLS](#reconcilecachetls)).
 - **Keystone endpoint:** `keystoneEndpoint` is derived top-down via
   `barbicanKeystoneEndpoint(cp)`, the cluster-local
   `{controlplane.Name}-keystone` Service URL (the same URL K-ORC authenticates
@@ -3507,7 +3536,9 @@ the same backing services:
   `services.neutron.databaseCredentialsMode` override, and always `Static` for a
   dedicated neutron database. A brownfield database keeps the user-supplied
   `secretRef` and `credentialsMode`.
-- **Cache:** a DeepCopy of the **effective** cache (`effectiveNeutronCache`).
+- **Cache:** the **effective** cache (`effectiveNeutronCache`) with the Memcached and
+  the `tls` block of its phase (`childCache`, see
+  [reconcileCacheTLS](#reconcilecachetls)).
 - **Messaging:** what `serviceMessagingSpec` renders for the Neutron target
   (see [Projected satellites and the shared bus](#projected-satellites-and-the-shared-bus)):
   a **brownfield** `secretRef` naming the
@@ -3661,7 +3692,9 @@ services:
   `services.cinder.databaseCredentialsMode` override, and always `Static` for a
   dedicated cinder database. A brownfield database keeps the user-supplied
   `secretRef` and `credentialsMode`.
-- **Cache:** a DeepCopy of the **effective** cache (`effectiveCinderCache`).
+- **Cache:** the **effective** cache (`effectiveCinderCache`) with the Memcached and
+  the `tls` block of its phase (`childCache`, see
+  [reconcileCacheTLS](#reconcilecachetls)).
 - **Messaging:** what `serviceMessagingSpec` renders for the Cinder target
   (see [Projected satellites and the shared bus](#projected-satellites-and-the-shared-bus)):
   a **brownfield** `secretRef` naming the `{controlplane.Name}-cinder-messaging`
@@ -3866,7 +3899,9 @@ services:
   per-service `services.nova.databaseCredentialsMode` override, and always
   `Static` for a dedicated nova database. A brownfield database keeps the
   user-supplied `secretRef` and `credentialsMode` on both.
-- **Cache:** a DeepCopy of the **effective** cache (`effectiveNovaCache`).
+- **Cache:** the **effective** cache (`effectiveNovaCache`) with the Memcached and
+  the `tls` block of its phase (`childCache`, see
+  [reconcileCacheTLS](#reconcilecachetls)).
 - **Messaging:** what `serviceMessagingSpec` renders for the Nova target
   (see [Projected satellites and the shared bus](#projected-satellites-and-the-shared-bus)):
   a **brownfield** `secretRef` naming the `{controlplane.Name}-nova-messaging`
@@ -5265,6 +5300,109 @@ c5c3-operator from before `spec.apiTLS` applies the children without the block, 
 [downgrade](../../guides/day-2-operations.md#operator-upgrade-api-tls) takes
 `mode: disabled` first.
 
+### reconcileCacheTLS
+
+| Aspect | Value |
+| --- | --- |
+| Files | `reconcile_cache_tls.go`, `cache_tls_gate.go`, `cache_instances.go`, `cache_trust.go` |
+| Condition | `CacheTLSReady` ([every reason](./controlplane-crd.md#cachetlsready)), not in the aggregate `Ready` |
+| Gate | `CertificateAuthorityReady` at the current generation |
+| Projects / Owns | `spec.security.tls` of every owned Memcached, the bridge `{memcached}-bridge` during a move, the Secret `{memcached}-cache-trust`, and `status.cacheTLS` |
+| Requeue | **15s** while the certificate authority or a target cluster is not ready, **1m** in every phase that waits and while something is left to delete |
+
+The step moves every Memcached the ControlPlane owns to a certificate of the
+ControlPlane's CA. One port of memcached speaks TLS or clear text, never both, so a
+running service cannot follow its Memcached through the change. A second Memcached, the
+bridge, therefore serves the services while the first one restarts. A Memcached that
+another owner controls reports `Adopted`, and the step never writes it.
+
+`status.cacheTLS` holds one phase for each Memcached. The phase alone decides what the
+Memcached, the bridge and the services get. This step writes the first two; the steps of
+the services take their cache block from `childCache`.
+
+| Phase | Memcached | Services use | Ends when |
+| --- | --- | --- | --- |
+| `BridgeRollout` | Clear text. The bridge starts with TLS | the Memcached, `mode: disabled` | Every pod of the bridge serves TLS, its certificate verifies, and every service passes the gate and has a `backend` that speaks TLS |
+| `WaitingForServices` | Clear text | the bridge, TLS | Every service passes the gate |
+| `EnforcementRollout` | Gets its `spec.security.tls` | the bridge, TLS | Every pod of the Memcached serves TLS and its certificate verifies |
+| `WaitingForReturn` | TLS | the Memcached, TLS | Every service passes the gate |
+| `Enforced` | TLS | the Memcached, TLS | Final |
+| `ClearTextRollout` | Loses its `spec.security.tls` | the Memcached, `mode: disabled` | No pod serves TLS, and every service passes the gate |
+| `Disabled` | Clear text | the Memcached, `mode: disabled` | Final for `tls.mode: disabled` |
+| `Adopted` | Never written | the block as declared | Final for a Memcached the ControlPlane does not own |
+
+A Memcached leaves a phase at most once per pass, and only after the live resources show
+that the phase has arrived. A write conflict keeps the phase and runs the next pass after
+one second. A failed read records no phase and ends the pass with `CacheTLSError`.
+
+**The gate.** A service passes when its live `spec.cache` names the Memcached and the
+`tls` block of the phase, it reports `status.cacheTLS`, and `CacheTLSReady` and `Ready` are
+`True` at its generation. A service whose operator does not report `CacheTLSReady` holds
+the move, because it would connect to a TLS port in clear text. The resource of a service
+that left the spec counts as long as it names the Memcached or the bridge. In a final
+phase the gate does not ask for `Ready`, so an ordinary rollout of a service leaves
+`CacheTLSReady` of the ControlPlane `True`.
+
+**The pods.** `Ready` of a Memcached does not say which revision its pods run. The step
+lists the pods of the Memcached without a cache. It wants at least `spec.replicas` of them,
+all `Ready`, none terminating, and each with the volume of the certificate Secret
+`{memcached}-tls`, or without it on the way back. Pods in phase `Failed` do not count.
+
+**The trust Secret.** The services verify the Memcached with `{memcached}-cache-trust`.
+It holds the CA certificates that `status.certificateAuthority.anchors` lists, and no key.
+The [trust bundle](#reconcilecertificateauthority) would also trust the public CAs. When
+the cache block names a `tls.caBundleSecretRef`, the services get that Secret once it holds
+every CA certificate of the ControlPlane, and the trust Secret until then.
+
+**The first phase.** `ensureCacheTLSPhases` runs before `reconcileInfrastructure` and fills
+an entry that is missing or whose ownership has changed. It reads the live resources:
+
+| Live resources | First phase |
+| --- | --- |
+| A Memcached of another owner | `Adopted` |
+| `tls.mode: disabled`, and the Memcached serves TLS, a bridge exists or a service connects with TLS | `ClearTextRollout` |
+| `tls.mode: disabled` otherwise | `Disabled` |
+| No Memcached | `Enforced` |
+| A Memcached with TLS | `EnforcementRollout` beside a bridge, else `Enforced` |
+| A Memcached in clear text | `BridgeRollout` |
+
+**The way back.** `tls.mode: disabled` leads from `BridgeRollout` to `Disabled`, and from
+every other phase with TLS to `ClearTextRollout`. There the services drop to clear text at
+once, while the pods of the Memcached restart. Without the setting both phases of clear
+text lead to `BridgeRollout`.
+
+**What gets deleted.** The bridge goes in a final phase once no live service names it. The
+memcached-operator deletes the Certificate of a Memcached it stops serving TLS on, and
+leaves the Secret. The step deletes the Secret `{memcached}-bridge-tls` once that
+Certificate is gone, and in `Disabled` also `{memcached}-tls` and the trust Secret. When a
+cache block leaves the spec, the step deletes the bridge and then the entry in
+`status.cacheTLS`. The Memcached itself stays. A bridge on a target cluster is found
+through the `targetClusterRef` of the service resource that used it, so delete that
+resource only after the entry has gone.
+
+**A changed issuer.** The trust Secret first gets both CA certificates. The step writes the
+new `issuerRef` into the Memcached once every service that uses TLS on it is `Ready` and
+reports the SHA-256 of that bundle in `status.cacheTLS.caBundleHash`. The same holds for the
+bridge, which otherwise follows the spec of its Memcached on every pass.
+
+**A Memcached created again.** A Memcached that was deleted leaves the Secret
+`{memcached}-tls` behind, and cert-manager keeps it for a new Certificate whose issuer has
+the same name. Before the step creates a Memcached, it deletes such a Secret when its
+certificate does not lead to the CA of the ControlPlane.
+
+**What needs a person.** Each of these holds `BridgeRollout`, and the message names the way
+out:
+
+- A Memcached of the bridge's name that belongs to somebody else.
+- A cache block of the ControlPlane whose `clusterRef` has the bridge's name. The step never
+  uses that Memcached as a bridge and never deletes it.
+- A service with a `backend` that cannot speak TLS in the service images. Its operator would
+  stop in the next phase with `CacheBackendWithoutTLS`.
+
+A CRD that drops `issuerRef` needs memcached-operator v0.11.0. While the
+[database move](#reconciledatabasemove) of Keystone copies its last writes the phases stay,
+because most of them restart Keystone.
+
 ### CredentialRotation reconciler
 
 | Aspect | Value |
@@ -6222,6 +6360,7 @@ The `condition_type` label is resolved from the package-private
 | `DatabaseTLS` | `DatabaseTLSReady` |
 | `MessagingTLS` | `MessagingTLSReady` |
 | `APITLS` | `APITLSReady` |
+| `CacheTLS` | `CacheTLSReady` |
 
 The map carries two further entries, `KeystoneServiceCatalog` and
 `KeystoneServiceAccount`, which belong to the `KeystoneService` controller rather
@@ -6235,8 +6374,9 @@ helper emits the sentinel `condition_type=UNKNOWN`
 (`instrumentation.ConditionTypeUnknown`) rather than an empty label, so any drift is
 visible in dashboards/alerts. One static drift guard keeps the map honest:
 `TestSubReconcilerConditionTypesCoversAllNames` asserts that every mapped
-`condition_type` is a member of `subConditionTypes`, or one of the three conditions
-outside `Ready` (`DatabaseTLSReady`, `MessagingTLSReady`, `APITLSReady`). Adding a new
+`condition_type` is a member of `subConditionTypes`, or one of the four conditions
+outside `Ready` (`DatabaseTLSReady`, `MessagingTLSReady`, `APITLSReady`,
+`CacheTLSReady`). Adding a new
 sub-reconciler therefore requires updating `subConditionTypes` **and**
 `subReconcilerConditionTypes`; an unmapped name is not caught by CI and
 surfaces only as `condition_type=UNKNOWN` in the metrics.
@@ -6340,6 +6480,11 @@ a suspended ControlPlane starts no pass, and an annotation change does.
 | `reconcile_api_tls_test.go`, `reconcile_api_tls_harness_test.go` | `reconcileAPITLS`: the child block and the three schemes of every phase, the first phase, the walk of all eight services to `Enforced` and back to `Disabled` with a fake clock, every wait with its message, both changes of `spec.apiTLS` from each phase, the stall sentence, the database move |
 | `reconcile_api_tls_integration_test.go` | On envtest: a second field manager that applies a Keystone without `spec.tls` is refused in `Enforced` |
 | `api_tls_gate_test.go` | What holds a phase: the children, the K-ORC credentials, the catalog rows, the orders on both clusters, the fronts, the compute pools, the metadata agents, the time bound |
+| `reconcile_cache_tls_test.go`, `reconcile_cache_tls_harness_test.go` | `reconcileCacheTLS`: the walk of two Memcacheds to `Enforced` and back to `Disabled`, one phase per pass, the resources of every phase, both turns, the first phase and a lost status, changed ownership, a removed block, read and write errors, a CRD without `issuerRef`, a foreign bridge, a declared cache with the name of a bridge, a backend without TLS, the certificate Secrets, the stall sentence, the database move, target clusters |
+| `reconcile_cache_tls_integration_test.go` | On envtest: the same walk against the CRD schemas of the service resources, and a new ControlPlane that starts in `Enforced` |
+| `cache_tls_gate_test.go` | What holds a phase: each field of a service, a missing and a dropped service, an ordinary rollout at rest, the pods and the certificate of a Memcached |
+| `cache_instances_test.go` | The managed Memcacheds and the services on each, the cache block of every phase, a named bundle, the projections of all eight services, the name of the bridge, the comparison of `spec.security.tls` |
+| `cache_trust_test.go` | The trust Secret of a Memcached: the CA certificates alone, both of them during a change, a foreign Secret, the new issuer that waits for the services, and the certificate Secret of a deleted CA |
 | `keystoneorder_cabundle_test.go` | `ca.crt` in the delivered Secret of the three order kinds: with the in-cluster URL, without it for a public one, a changed bundle, a missing one |
 | `messaging_trust_test.go` | The trust Secret of a bus, the names and usages of its two certificates, the published host |
 | `messaging_internode_test.go` | The fields that turn on TLS between the nodes: the lines of `envConfig`, the volumes and mounts, their removal beside settings of somebody else |
@@ -6419,6 +6564,12 @@ operators/c5c3/
     │   ├── reconcile_api_tls.go                reconcileAPITLS (the phases of the service
     │   │                                        APIs), apiListenerTLS, apiSchemesOf
     │   ├── api_tls_gate.go                     What a phase of the service APIs waits for
+    │   ├── cache_instances.go                  The managed Memcacheds, the phases of their
+    │   │                                        TLS, childCache
+    │   ├── cache_trust.go                      The trust Secret of a Memcached
+    │   ├── reconcile_cache_tls.go              reconcileCacheTLS (the phases of an owned
+    │   │                                        Memcached), ensureCacheTLSPhases
+    │   ├── cache_tls_gate.go                   What a phase of a Memcached waits for
     │   ├── messaging_trust.go                  The trust Secret and the certificates of a bus
     │   ├── messaging_internode.go              TLS between the nodes of a bus
     │   ├── messaging_topology_trust.go         The CA certificates of the Messaging Topology

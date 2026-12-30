@@ -131,8 +131,8 @@ func TestInstrumenterInstrument_RecordsMetrics(t *testing.T) {
 // keystoneServiceSubConditionTypes or of an order kind's sub-condition list,
 // otherwise an addition to one list without the other will silently produce
 // metrics with a stale condition_type label. DatabaseTLSReady,
-// MessagingTLSReady and APITLSReady are the three exceptions: the ControlPlane
-// reports them outside the aggregate Ready.
+// MessagingTLSReady, APITLSReady and CacheTLSReady are the four exceptions: the
+// ControlPlane reports them outside the aggregate Ready.
 // The reverse direction is NOT asserted because subConditionTypes may
 // legitimately contain entries (e.g. aggregated conditions) that have no
 // dedicated sub-reconciler.
@@ -147,8 +147,12 @@ func TestSubReconcilerConditionTypesCoversAllNames(t *testing.T) {
 	g.Expect(subConditionTypes).NotTo(ContainElement(conditionTypeAPITLSReady),
 		"APIs that wait for a human must not hold Ready")
 	g.Expect(subReconcilerConditionTypes).To(HaveKeyWithValue("APITLS", conditionTypeAPITLSReady))
+	g.Expect(subConditionTypes).NotTo(ContainElement(conditionTypeCacheTLSReady),
+		"a cache that waits for a human must not hold Ready")
+	g.Expect(subReconcilerConditionTypes).To(HaveKeyWithValue("CacheTLS", conditionTypeCacheTLSReady))
 	known := map[string]struct{}{
 		conditionTypeDatabaseTLSReady: {}, conditionTypeMessagingTLSReady: {}, conditionTypeAPITLSReady: {},
+		conditionTypeCacheTLSReady: {},
 	}
 	for _, list := range [][]string{
 		subConditionTypes, keystoneServiceSubConditionTypes, keystoneUserSubConditionTypes,

@@ -23,6 +23,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/job"
@@ -291,7 +292,7 @@ func (r *ControlPlaneReconciler) reconcileDatabaseMove(ctx context.Context, cp *
 	case latched:
 		return r.reconcileDatabaseMoveLatch(ctx, cp, site, st, in)
 	case move.Cutover == c5c3v1alpha1.KeystoneDatabaseMoveCutoverProceed:
-		return r.reconcileDatabaseMoveCutover(ctx, cp, site, st, in)
+		return r.reconcileDatabaseMoveCutover(ctx, cp, site, st, in, child)
 	default:
 		return r.reconcileDatabaseMoveHold(ctx, cp, site, st, in)
 	}
@@ -629,15 +630,17 @@ func (r *ControlPlaneReconciler) prepareDatabaseMove(ctx context.Context, cp *c5
 // reconcileDatabaseMoveCutover runs the cutover once cutover is Proceed. The
 // prerequisites (and for Replication the seed and a channel check of this
 // generation) pass first, and no change of its TLS settings may restart the target
-// (databaseMoveTargetRestarts). The pass that would freeze records sourceFrozenAt
-// and creates no Job, so the record of a freeze always precedes the freeze.
+// (databaseMoveTargetRestarts). The Keystone child reports CacheTLSReady, because its
+// operator does not reach the step that switches the database without it, and the source
+// would stay frozen until somebody repairs the cache. The pass that would freeze records
+// sourceFrozenAt and creates no Job, so the record of a freeze always precedes the freeze.
 // Then the freeze runs, and for Replication the catch-up, for DumpRestore the
 // copy. Their success records switchedAt; a failure enters the latch. A freeze
 // whose unfreeze Job exists was undone by a pass at Hold or in the latch, even
 // when the status write that cleared sourceFrozenAt was lost: the cutover
 // finishes that unfreeze and freezes again.
 func (r *ControlPlaneReconciler) reconcileDatabaseMoveCutover(ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
-	site adoptionSite, st *c5c3v1alpha1.KeystoneDatabaseMoveStatus, in *databaseMoveInputs,
+	site adoptionSite, st *c5c3v1alpha1.KeystoneDatabaseMoveStatus, in *databaseMoveInputs, child *keystonev1alpha1.Keystone,
 ) (ctrl.Result, error) {
 	replication := in.move.Method == c5c3v1alpha1.KeystoneDatabaseMoveMethodReplication
 	if st.SourceFrozenAt == nil {
@@ -650,6 +653,12 @@ func (r *ControlPlaneReconciler) reconcileDatabaseMoveCutover(ctx context.Contex
 		if restarts := databaseMoveTargetRestarts(in, tls.Phase); restarts != "" {
 			setDatabaseMoveCondition(cp, metav1.ConditionFalse, c5c3v1alpha1.DatabaseMoveReasonWaitingForTargetDatabase,
 				restarts+"; the source is not frozen before that ends")
+			return ctrl.Result{RequeueAfter: adoptionPollInterval}, nil
+		}
+		if child == nil || !conditions.IsTrueAt(child.Status.Conditions, cache.ConditionTypeCacheTLSReady, child.Generation) {
+			setDatabaseMoveCondition(cp, metav1.ConditionFalse, c5c3v1alpha1.DatabaseMoveReasonFreezeInProgress,
+				fmt.Sprintf("The Keystone %s does not report CacheTLSReady at its current generation; the source is not "+
+					"frozen before its cache is in order", keystoneName(cp)))
 			return ctrl.Result{RequeueAfter: adoptionPollInterval}, nil
 		}
 		if replication {

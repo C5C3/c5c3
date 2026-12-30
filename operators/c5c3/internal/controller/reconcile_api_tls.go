@@ -34,6 +34,10 @@ const (
 	// apiTLSRequeueAfter is how often the step looks again at what it waits for. No watch
 	// of the ControlPlane covers a KeystoneUser or a KeystoneApplicationCredential.
 	apiTLSRequeueAfter = time.Minute
+
+	// cutoverHoldsPhase is what a move to TLS waits for while keystoneCutoverRuns. Most
+	// phases restart Keystone.
+	cutoverHoldsPhase = "the phase stays until Keystone has switched to the target of the database move"
 )
 
 // Reasons of APITLSReady. The phase of status.apiTLS is a reason too, and the step also
@@ -239,13 +243,12 @@ func (r *ControlPlaneReconciler) reconcileAPITLS(ctx context.Context, cp *c5c3v1
 		return ctrl.Result{RequeueAfter: infraRequeueAfter}, nil
 	}
 
-	const cutover = "the phase stays until Keystone has switched to the target of the database move"
 	if err := r.ensureAPITLSPhase(ctx, cp); err != nil {
 		fail(conditionReasonAPITLSError, err.Error())
 		return ctrl.Result{}, err
 	}
 	if cp.Status.APITLS == nil {
-		fail(conditionReasonWaitingForDatabaseMove, cutover)
+		fail(conditionReasonWaitingForDatabaseMove, cutoverHoldsPhase)
 		return ctrl.Result{RequeueAfter: apiTLSRequeueAfter}, nil
 	}
 
@@ -261,7 +264,7 @@ func (r *ControlPlaneReconciler) reconcileAPITLS(ctx context.Context, cp *c5c3v1
 		return ctrl.Result{}, err
 	}
 	if report.next != "" && keystoneCutoverRuns(cp) {
-		report = apiTLSReport{holds: []string{cutover}}
+		report = apiTLSReport{holds: []string{cutoverHoldsPhase}}
 	}
 	result := ctrl.Result{}
 	if report.next != "" {

@@ -110,11 +110,13 @@ func moveSourceTLSSecrets(cp *c5c3v1alpha1.ControlPlane, ca testCA) []client.Obj
 	}
 }
 
-// moveSourceChild returns the Keystone child of cp on the move source.
+// moveSourceChild returns the Keystone child of cp on the move source, with its cache in
+// order.
 func moveSourceChild(cp *c5c3v1alpha1.ControlPlane) *keystonev1alpha1.Keystone {
 	k := adoptedKeystoneChild(cp, keystonev1alpha1.AdoptionKeyRotationReleased)
 	src := cp.Spec.Services.Keystone.Adoption.DatabaseMove.Source
 	k.Spec.Database = commonv1.DatabaseSpec{Host: src.Host, Port: src.Port, Database: "keystone", SecretRef: src.SecretRef}
+	k.Status.Conditions = []metav1.Condition{trueCondition("CacheTLSReady")}
 	return k
 }
 
@@ -777,6 +779,40 @@ func TestReconcileDatabaseMove_NoFreezeWhileTheTargetRestarts(t *testing.T) {
 				g.Expect(cp.KeystoneDatabaseMoveStatus().SourceFrozenAt).To(BeNil(), "the check from before the rollout does not count")
 				markMoveJob(t, c, cp, databaseMoveStepChannelCheck, batchv1.JobComplete, time.Now())
 			}
+			expectMoveReason(t, r, cp, c5c3v1alpha1.DatabaseMoveReasonFreezeInProgress)
+			g.Expect(cp.KeystoneDatabaseMoveStatus().SourceFrozenAt).NotTo(BeNil())
+		})
+	}
+}
+
+// TestReconcileDatabaseMove_NoFreezeWhileTheCacheIsNotReady pins that a cutover does not
+// freeze the source while the Keystone child has no CacheTLSReady at its generation: its
+// operator would not switch the database then.
+func TestReconcileDatabaseMove_NoFreezeWhileTheCacheIsNotReady(t *testing.T) {
+	for name, stopped := range map[string]func(*keystonev1alpha1.Keystone){
+		"not ready": func(k *keystonev1alpha1.Keystone) { k.Status.Conditions[0].Status = metav1.ConditionFalse },
+		"of an earlier generation": func(k *keystonev1alpha1.Keystone) {
+			k.Status.Conditions[0].ObservedGeneration = k.Generation - 1
+		},
+		"not reported": func(k *keystonev1alpha1.Keystone) { k.Status.Conditions = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := movingControlPlane(c5c3v1alpha1.KeystoneDatabaseMoveMethodDumpRestore)
+			r, c := readyForCutover(t, cp)
+			child := moveSourceChild(cp)
+			g.Expect(c.Get(t.Context(), client.ObjectKeyFromObject(child), child)).To(Succeed())
+			ready := slices.Clone(child.Status.Conditions)
+			stopped(child)
+			g.Expect(c.Update(t.Context(), child)).To(Succeed())
+			proceed(cp)
+
+			cond := expectMoveReason(t, r, cp, c5c3v1alpha1.DatabaseMoveReasonFreezeInProgress)
+			g.Expect(cond.Message).To(ContainSubstring("The Keystone cp-keystone does not report CacheTLSReady at its current generation"))
+			g.Expect(cp.KeystoneDatabaseMoveStatus().SourceFrozenAt).To(BeNil())
+
+			child.Status.Conditions = ready
+			g.Expect(c.Update(t.Context(), child)).To(Succeed())
 			expectMoveReason(t, r, cp, c5c3v1alpha1.DatabaseMoveReasonFreezeInProgress)
 			g.Expect(cp.KeystoneDatabaseMoveStatus().SourceFrozenAt).NotTo(BeNil())
 		})
