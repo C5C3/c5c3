@@ -929,6 +929,13 @@ in one consolidated script:
     The block prints its method, its start time, its end time and its
     duration. It adds about 15 minutes, so the script's budget is 55 minutes.
 
+The suite runs its one-off OpenStack clients through `tests/e2e/c5c3/run-pod.sh`, each
+in a pod of its own. The script waits until the pod has ended and then reads its log
+once. A pod that has not ended after 300 seconds fails its check with
+`ERROR: pod <namespace>/<pod> did not end within 300 seconds (phase <phase>)`.
+The suite does not use `kubectl run -i`. When the attach of that command comes late or
+fails, a line of the output can arrive twice or not at all.
+
 Run it locally against a full ControlPlane stack with
 `E2E_REQUIRE_CONTROLPLANE_STACK=true make e2e-external-keystone`, and add
 `DATABASE_MOVE_METHOD=DumpRestore` for the other method of Block 12. It has its own
@@ -1791,8 +1798,8 @@ itself, as the foreign-namespace suite does, and runs eleven steps:
     password.
 11. **Teardown**: `workflow-db` goes first, after a login probe proves its last
     credential: its Database CR, VaultDynamicSecret, ExternalSecret and Secret
-    are gone, `bao read` on its role fails, the last credential no longer
-    authenticates, and a root login still lists `workflow_db`. A re-order with
+    are gone, `bao read` on its role fails, MariaDB denies the last credential,
+    and a root login still lists `workflow_db`. A re-order with
     `deletionPolicy: Delete` reaches `Ready=True` with `cleanupPolicy` `Delete`
     on its Database CR, and deleting it drops `workflow_db`. Deleting
     `workflow-member` then holds it at
