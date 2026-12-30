@@ -187,7 +187,8 @@ func DefaultMultiDomain(md *MultiDomainSpec) {
 // none and is skipped.
 func (w *HorizonWebhook) ValidateCreate(ctx context.Context, obj *Horizon) (admission.Warnings, error) {
 	floorErrs, _ := validation.OpenStackReleaseFloor(field.NewPath("spec", "image", "tag"), "", obj.Spec.Image.Tag)
-	return nil, w.validate(ctx, obj, nil, floorErrs)
+	_, cacheErrs := ValidateCacheOverride(field.NewPath("spec", "extraConfig"), &obj.Spec.Cache, obj.Spec.ExtraConfig, nil)
+	return nil, w.validate(ctx, obj, nil, append(floorErrs, cacheErrs...))
 }
 
 // ValidateUpdate implements admission.Validator[*Horizon].
@@ -202,7 +203,8 @@ func (w *HorizonWebhook) ValidateCreate(ctx context.Context, obj *Horizon) (admi
 //
 // An OPENSTACK_SSL_NO_VERIFY the update carries over unchanged is reported as a
 // warning rather than refused, so a CR admitted before the operator started owning
-// that setting stays updatable.
+// that setting stays updatable. The same holds for a CACHES that
+// ValidateCacheOverride refuses.
 func (w *HorizonWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj *Horizon) (admission.Warnings, error) {
 	if skip, err := commonwebhook.IsDeletingWithUnchangedSpec(ctx, oldObj, newObj, w,
 		func(obj *Horizon) *HorizonSpec { return &obj.Spec }); err != nil || skip {
@@ -216,17 +218,22 @@ func (w *HorizonWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj *Hor
 	)
 	floorErrs, floorWarnings := validation.OpenStackReleaseFloor(
 		field.NewPath("spec", "image", "tag"), oldObj.Spec.Image.Tag, newObj.Spec.Image.Tag)
+	updateErrs = append(updateErrs, floorErrs...)
+	cacheWarnings, cacheErrs := ValidateCacheOverride(
+		field.NewPath("spec", "extraConfig"), &newObj.Spec.Cache, newObj.Spec.ExtraConfig, oldObj.Spec.ExtraConfig)
+	updateErrs = append(updateErrs, cacheErrs...)
 	warnings := carriedSSLNoVerifyWarning(newObj.Spec.ExtraConfig, oldObj.Spec.ExtraConfig)
-	return append(warnings, floorWarnings...), w.validate(ctx, newObj, oldObj.Spec.ExtraConfig, append(updateErrs, floorErrs...))
+	warnings = append(warnings, cacheWarnings...)
+	return append(warnings, floorWarnings...), w.validate(ctx, newObj, oldObj.Spec.ExtraConfig, updateErrs)
 }
 
 // validate runs all validation rules against the Horizon spec, accumulating
 // every violation so users see the full list in one admission response.
 // ctx is required for cluster-scoped lookups (PriorityClass validation).
 // oldExtraConfig is the stored object's spec.extraConfig on update and nil on
-// create. extra carries the errors accumulated by the caller (the release floor, and on
-// update the targetClusterRef immutability check) so they aggregate into the
-// single Invalid error alongside the rest.
+// create. extra carries the errors accumulated by the caller (the release floor, the
+// extraConfig CACHES check, and on update the targetClusterRef immutability
+// check) so they aggregate into the single Invalid error alongside the rest.
 func (w *HorizonWebhook) validate(
 	ctx context.Context, h *Horizon, oldExtraConfig map[string]apiextensionsv1.JSON, extra field.ErrorList,
 ) error {
@@ -258,6 +265,7 @@ func (w *HorizonWebhook) validate(
 	// +kubebuilder:validation:XValidation CEL rule on the shared commonv1
 	// type, via the shared validator.
 	allErrs = append(allErrs, validation.CacheXOR(specPath.Child("cache"), &h.Spec.Cache)...)
+	allErrs = append(allErrs, validation.CacheTLS(specPath.Child("cache"), &h.Spec.Cache)...)
 	allErrs = append(allErrs, validation.SecretStoreRef(specPath.Child("secretStoreRef"), h.Spec.SecretStoreRef)...)
 	allErrs = append(allErrs, validation.TargetClusterRef(specPath.Child("targetClusterRef"), h.Spec.TargetClusterRef)...)
 
@@ -718,6 +726,49 @@ func ValidateSession(sessionPath, extraConfigPath *field.Path, session *SessionS
 		))
 	}
 	return errs
+}
+
+// ValidateCacheOverride checks an extraConfig CACHES against the cache block
+// beside it. The override replaces every cache the operator renders, so with a
+// Memcached that serves TLS the dashboard would connect without it. A new or
+// changed CACHES is therefore refused unless the block is in clear text for
+// certain: tls.mode disabled, or servers without a tls block. A clusterRef
+// without tls follows the Memcached, which can start to serve TLS at any time.
+//
+// carried is the extraConfig of the stored object, nil on create. A CACHES it
+// already holds with the same value is reported as a warning, so the object
+// stays updatable, and the renderer leaves it out while the cache serves TLS.
+//
+// It is exported for the ControlPlane webhook, which passes the cache block its
+// Horizon gets. Both callers supply the field path, so the message names the CR
+// under admission.
+func ValidateCacheOverride(extraConfigPath *field.Path, cache *commonv1.CacheSpec,
+	extraConfig, carried map[string]apiextensionsv1.JSON,
+) (admission.Warnings, field.ErrorList) {
+	value, ok := extraConfig[SettingCaches]
+	if !ok || cacheIsClearText(cache) {
+		return nil, nil
+	}
+	path := extraConfigPath.Key(SettingCaches)
+	if CarriedSettingOver(carried, SettingCaches, value) {
+		return admission.Warnings{fmt.Sprintf("%s: %s is managed via spec.cache and is no longer accepted in "+
+			"extraConfig unless the cache connection is in clear text; the value this object was admitted with is "+
+			"kept so the object stays updatable, but it is not rendered while the cache serves TLS, and a new or "+
+			"changed value is rejected, so remove the override", path, SettingCaches)}, nil
+	}
+	return nil, field.ErrorList{field.Forbidden(path,
+		SettingCaches+" is managed via spec.cache and must not be set in extraConfig unless the cache connection is "+
+			"in clear text (cache.tls.mode disabled, or cache.servers without cache.tls): the override would drop "+
+			"the TLS settings of the connection")}
+}
+
+// cacheIsClearText reports whether the cache block is in clear text whatever
+// its Memcached serves.
+func cacheIsClearText(cache *commonv1.CacheSpec) bool {
+	if cache == nil {
+		return false
+	}
+	return cache.TLS.IsDisabled() || (cache.TLS == nil && len(cache.Servers) > 0)
 }
 
 // CarriedSettingOver is config.CarriedOver for the flat settings of the dashboard: it

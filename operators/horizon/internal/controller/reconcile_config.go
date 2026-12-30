@@ -126,6 +126,24 @@ func (r *HorizonReconciler) reconcileConfig(ctx context.Context, children client
 	return configMapName, nil
 }
 
+// cacheTLSLines are the last lines of the settings module while the cache
+// serves TLS. An SSLContext has no literal, so the lines build one from the
+// mounted CA and hand it to pymemcache's HashClient as the tls_context of
+// OPTIONS. The default context verifies the chain and the host name. Every
+// alias on PyMemcacheCache gets it, so "default" and "sessions" do and the
+// per-process "template_fragments" does not.
+//
+// test_django_caches_over_tls in tests/container-images/verify_horizon.sh runs a
+// copy of these lines in the image; change it with them.
+const cacheTLSLines = `
+import ssl
+
+_cache_tls_context = ssl.create_default_context(cafile="` + cache.CAFilePath + `")
+for _cache in CACHES.values():
+    if _cache["BACKEND"] == "` + horizonv1alpha1.DefaultCacheBackend + `":
+        _cache["OPTIONS"]["tls_context"] = _cache_tls_context
+`
+
 // renderLocalSettings builds the Django settings module for the dashboard.
 // The operator defaults are merged with spec.extraConfig (user values win),
 // then rendered via the shared pysettings renderer. SECRET_KEY never enters
@@ -133,6 +151,10 @@ func (r *HorizonReconciler) reconcileConfig(ctx context.Context, children client
 // var sourced from spec.secretKeyRef (the webhook rejects a SECRET_KEY
 // extraConfig override). cacheServers is the list cache.ResolveServers
 // returned.
+//
+// While status.cacheTLS is enabled the module ends with cacheTLSLines, and an
+// extraConfig CACHES is left out: it would replace the CACHES the lines work
+// on, and its caches could connect in clear text.
 func renderLocalSettings(horizon *horizonv1alpha1.Horizon, cacheServers string) (string, error) {
 	// The session rules are the validating webhook's, re-run here as the
 	// backstop for a CR that bypassed it (old stored objects, disabled
@@ -156,8 +178,11 @@ func renderLocalSettings(horizon *horizonv1alpha1.Horizon, cacheServers string) 
 	// objects, disabled admission, direct etcd writes): the preamble emits
 	// SECRET_KEY before these assignments, so a later assignment would win in
 	// Python and leak plaintext key material into a namespace-readable ConfigMap.
+	// CACHES is left out for the reason in the doc comment: admission refuses a
+	// new one while the cache may serve TLS and only carries a stored one.
+	cacheTLS := horizon.Status.CacheTLS.IsEnabled()
 	for name, value := range horizon.Spec.ExtraConfig {
-		if name == secretKeySettingName {
+		if name == secretKeySettingName || (cacheTLS && name == horizonv1alpha1.SettingCaches) {
 			continue
 		}
 		settings[name] = value
@@ -171,7 +196,11 @@ func renderLocalSettings(horizon *horizonv1alpha1.Horizon, cacheServers string) 
 		"# key material never enters this ConfigMap.",
 		fmt.Sprintf("%s = os.environ[%q]", secretKeySettingName, secretKeyEnvVarName),
 	}
-	return pysettings.Render(preamble, settings)
+	rendered, err := pysettings.Render(preamble, settings)
+	if err != nil || !cacheTLS {
+		return rendered, err
+	}
+	return rendered + cacheTLSLines, nil
 }
 
 // defaultSettings returns the operator-managed Django settings.

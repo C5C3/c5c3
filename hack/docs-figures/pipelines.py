@@ -80,6 +80,7 @@ FIGURES = {
             seq("NetworkPolicy", "sets NetworkPolicyReady", "builds from the spec alone"),
             seq("Secrets", "sets SecretsReady", "hands on secretKeyHash and the trust bundle"),
             seq("ListenerTLS", "sets ListenerTLSReady, which Ready leaves out", "writes status.tls", "hands on what the dashboard serves"),
+            seq("CacheTLS", "sets CacheTLSReady", "writes status.cacheTLS"),
             seq("Config", "sets ConfigReady", "hands on configMapName", "never requeues"),
             seq("Deployment", "sets DeploymentReady", "reads configMapName, secretKeyHash and the trust bundle", "requeues until every pod runs the current template", "sets status.endpoint"),
             seq("(prune)", "no name and no condition of its own", "drops old ConfigMaps; a failure flips ConfigReady"),
