@@ -5989,7 +5989,7 @@ tests/e2e-chaos/
 ├── nova-broker-outage/               Message-bus partition under a Nova
 │   ├── 00-rabbitmqcluster.yaml       The broker of this suite (nova-chaos-rabbitmq)
 │   ├── 01-keystone-cr.yaml           Keystone keystone-nova-broker-chaos
-│   ├── 02-catalog-setup-job.yaml     Compute, placement, image and network catalog rows
+│   ├── 02-catalog-setup-job.yaml     Catalog rows and the service role grant
 │   ├── 03-messaging-secret.yaml      Transport URL for the Neutron beside the Nova
 │   ├── 04-ovncentral-cr.yaml         OVNCentral nova-broker-chaos-ovn
 │   ├── 05-neutron-cr.yaml            Neutron neutron-nova-broker-chaos
@@ -6027,7 +6027,7 @@ tests/e2e-chaos/
 │   └── chainsaw-test.yaml            Test: one operator pod replaced, workload UIDs kept, replica patch
 ├── nova-placement-outage/            Placement partition under the scheduler
 │   ├── 01-keystone-cr.yaml           Keystone keystone-nova-placement-chaos
-│   ├── 02-catalog-setup-job.yaml     Compute, placement, image and network catalog rows
+│   ├── 02-catalog-setup-job.yaml     Catalog rows and the service role grant
 │   ├── 03-messaging-secret.yaml      Transport URL for the Neutron beside the Nova
 │   ├── 04-ovncentral-cr.yaml         OVNCentral nova-placement-chaos-ovn
 │   ├── 05-neutron-cr.yaml            Neutron neutron-nova-placement-chaos
