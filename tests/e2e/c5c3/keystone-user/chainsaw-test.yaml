@@ -672,25 +672,43 @@ spec:
             echo "OK: a Job in the owner's namespace wrote and read a row in ${DB_ORDER//-/_} ($1)."
           }
           # Runs a throwaway pod beside the MariaDB with the Keystone image's
-          # pymysql. The script reads its secrets from stdin, so no password
-          # reaches the pod spec or the API server's audit log. The MariaDB
-          # refuses clear text, so the script connects with ssl=tls, a context
-          # that verifies the server against the CA bundle of the MariaDB.
+          # pymysql. The script reads its secrets from stdin, which run-pod.sh
+          # --stdin hands on, so no password reaches the pod spec or the API
+          # server's audit log. The MariaDB refuses clear text, so the script
+          # connects with ssl=tls, a context that verifies the server against the
+          # CA bundle of the MariaDB.
           mysql_pod() { # <python script>
             local ca
             ca="$(base64 -d <<<"$(secret_key openstack-db-ca-bundle "${CP_NS}" 'ca\.crt')")"
-            kubectl run "mariadb-probe-$(date +%s%N)" --image=ghcr.io/c5c3/keystone:2026.1 \
-              --image-pull-policy=IfNotPresent --env "DB_CA=${ca}" --rm -i --quiet --restart=Never -n "${CP_NS}" --command -- \
+            ../run-pod.sh --stdin mariadb-probe "${CP_NS}" --image=ghcr.io/c5c3/keystone:2026.1 \
+              --env "DB_CA=${ca}" --command -- \
               python3 -c "import os, ssl
           tls = ssl.create_default_context(cadata=os.environ['DB_CA'])
           $1"
           }
-          # Exits 0 iff the credential authenticates against the shared MariaDB.
+          # Exits 0 iff the credential authenticates against the shared MariaDB, 3
+          # iff MariaDB denies it (ER_ACCESS_DENIED_ERROR 1045). Any other exit is
+          # a failed probe and says nothing about the credential.
           db_login_probe() { # <username> <password>
             printf '%s\n%s' "$1" "$2" | mysql_pod "import sys, pymysql
           user, password = sys.stdin.read().split('\n', 1)
-          pymysql.connect(host='openstack-db.${CP_NS}.svc', port=3306, user=user, password=password,
-                          ssl=tls, connect_timeout=10).close()"
+          try:
+              pymysql.connect(host='openstack-db.${CP_NS}.svc', port=3306, user=user, password=password,
+                              ssl=tls, connect_timeout=10).close()
+          except pymysql.err.OperationalError as e:
+              if e.args and e.args[0] == 1045:
+                  sys.exit(3)
+              raise"
+          }
+          # Ends the suite unless MariaDB denies the last delivered credential.
+          assert_login_denied() { # <username> <password>
+            local out rc=0
+            out="$(db_login_probe "$1" "$2" 2>&1)" || rc=$?
+            case "${rc}" in
+              3) echo "OK: the teardown revoked the order's leases; MariaDB denies the last credential." ;;
+              0) echo "ERROR: the last delivered database credential still authenticates after the teardown"; exit 1 ;;
+              *) echo "ERROR: the login probe of the last delivered database credential gave no verdict (rc=${rc}): ${out}"; exit 1 ;;
+            esac
           }
           # Prints schema-present or schema-absent for the schema, read as root.
           # The root password is read the way setup-database-tenant.sh reads it.
@@ -706,12 +724,13 @@ spec:
               cur.execute('SELECT 1 FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = %s', ('$1',))
               print('schema-present' if cur.fetchone() else 'schema-absent')"
           }
-          # Asserts the schema's state as root sees it.
+          # Asserts the schema's state as root sees it. The status counts as well:
+          # the log of a pod that never ended can hold the line.
           assert_schema() { # <schema> <schema-present|schema-absent> <description>
-            local out
-            out="$(root_schema_state "$1" 2>&1 || true)"
-            if ! grep -qx "$2" <<<"${out}"; then
-              echo "ERROR: $3 — expected $2 for $1, got: ${out}"
+            local out rc=0
+            out="$(root_schema_state "$1" 2>&1)" || rc=$?
+            if [ "${rc}" -ne 0 ] || ! grep -qx "$2" <<<"${out}"; then
+              echo "ERROR: $3 — expected $2 for $1, got (rc=${rc}): ${out}"
               exit 1
             fi
             echo "OK: $3 ($1: $2)"
@@ -1328,11 +1347,8 @@ spec:
             echo "ERROR: the OpenBao role ${DB_ROLE} outlived its order"; exit 1
           fi
           echo "OK: the OpenBao role went with the order."
-          if db_login_probe "${DB_LAST_USER}" "${DB_LAST_PASSWORD}" >/dev/null 2>&1; then
-            echo "ERROR: the last delivered database credential still authenticates after the teardown"; exit 1
-          fi
+          assert_login_denied "${DB_LAST_USER}" "${DB_LAST_PASSWORD}"
           unset DB_LAST_USER DB_LAST_PASSWORD
-          echo "OK: the teardown revoked the order's leases; the last credential no longer authenticates."
           assert_schema workflow_db schema-present "Retain keeps the schema"
 
           # A re-order with Delete drops the schema with the order.
