@@ -133,6 +133,13 @@ mutating webhook runs.
 The identity fields are webhook-defaulted, so a minimal block need only supply
 the password Secret reference.
 
+The account needs the role `service` on its project. Nova adds a token of this
+account, the service token, to its calls to other services, and Neutron and
+Cinder answer 401 when the role is missing. A ControlPlane grants the role to the
+account it creates. Grant it yourself to the account of a standalone Nova, as
+[Image update: service tokens and access rules](../../guides/day-2-operations.md#image-update-service-tokens-and-access-rules)
+describes.
+
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `username` | `string` | no | `nova` | Keystone username (`username` in both identity sections and in the credential-carrying client sections) |

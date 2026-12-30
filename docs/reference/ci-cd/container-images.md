@@ -4565,6 +4565,8 @@ which sends requests with and without a service token through Keystone's middlew
 other service images have no check of their own: without
 `[keystone_authtoken] service_type`, which the operators do not set, their middleware
 rejects every token with access rules instead of evaluating them.
+[Image update: service tokens and access rules](../../guides/day-2-operations.md#image-update-service-tokens-and-access-rules)
+describes what the raised versions change for a running deployment.
 
 ### Script Usage
 
