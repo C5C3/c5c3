@@ -53,6 +53,11 @@
 #     openstack-db-ca-bundle into the three namespaces
 #     (tests/e2e/lib/copy-database-ca.sh).
 #
+#   - Cache TLS: openstack-memcached refuses clear text, and a cache named by its
+#     servers takes the CA from a Secret of the CR's own namespace. The step 1
+#     script copies it into the three namespaces as openstack-memcached-ca
+#     (tests/e2e/lib/copy-cache-ca.sh).
+#
 #   - Caching is off in the three Keystones (01-keystone-crs.yaml): keystone's
 #     cache keys carry no per-instance discriminator, so a validation cached by
 #     one instance in the shared memcached would answer in the other two (#227).
@@ -126,6 +131,7 @@ spec:
             echo "OK: seeded openstack/keystone/$ns/mns/db and bootstrap/$ns/mns/admin"
             ../../../../deploy/bases/shared-openbao/bootstrap/setup-eso-tenant.sh "$ns"
             ../../lib/copy-database-ca.sh "$ns"
+            ../../lib/copy-cache-ca.sh "$ns"
           done
     - assert:
         resource:

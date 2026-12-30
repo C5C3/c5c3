@@ -79,6 +79,10 @@ spec:
   cache:
     servers:
     - "openstack-memcached.openstack.svc:11211"
+    tls:
+      mode: verify-full
+      caBundleSecretRef:
+        name: openstack-memcached-ca
   messaging:
     secretRef:
       name: nova-pss-messaging

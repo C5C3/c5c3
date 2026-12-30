@@ -52,6 +52,10 @@ spec:
     backend: dogpile.cache.pymemcache
     servers:
     - "openstack-memcached.openstack.svc:11211"
+    tls:
+      mode: verify-full
+      caBundleSecretRef:
+        name: openstack-memcached-ca
   fernet:
     rotationSchedule: "0 0 * * 0"
     maxActiveKeys: 3

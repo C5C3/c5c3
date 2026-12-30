@@ -40,6 +40,11 @@
 #     its CA in a Secret of the CR's own namespace. The Step-1 script copies
 #     openstack-db-ca-bundle there (tests/e2e/lib/copy-database-ca.sh).
 #
+#   - Cache TLS: openstack-memcached refuses clear text, and a cache named by its
+#     servers takes the CA from a Secret of the CR's own namespace. The Step-1
+#     script copies it there as openstack-memcached-ca
+#     (tests/e2e/lib/copy-cache-ca.sh).
+#
 #   - Zero-PSS-violation event scan (Step 5): the parent controller emits a
 #     `FailedCreate` event with the violation listed verbatim when PSS rejects
 #     a Pod, so a zero-match scan on `violates PodSecurity "restricted:latest"`
@@ -110,6 +115,7 @@ spec:
           done
           ../../../../deploy/bases/shared-openbao/bootstrap/setup-eso-tenant.sh "${TENANT_NS}"
           ../../lib/copy-database-ca.sh "${TENANT_NS}"
+          ../../lib/copy-cache-ca.sh "${TENANT_NS}"
     # One vhost per suite: nova's RPC topics are named after the service rather
     # than after the CR, so two suites on one vhost would share the scheduler
     # and conductor queues. See ../../cinder/broker-vhost.sh. The Secret lands

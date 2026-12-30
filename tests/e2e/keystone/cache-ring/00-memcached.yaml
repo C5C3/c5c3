@@ -20,3 +20,9 @@ metadata:
 spec:
   replicas: 3
   image: memcached:1.6
+  security:
+    tls:
+      enabled: true
+      issuerRef:
+        kind: ClusterIssuer
+        name: openstack-cache-ca-issuer
