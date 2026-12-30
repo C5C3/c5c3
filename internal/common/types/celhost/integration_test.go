@@ -44,7 +44,7 @@ func callerDir() string {
 // the others admit the boundary of a single rule. A subtest fails when a rule
 // of the CRD has no reject case.
 //
-// Rules: types.go:74, 158, 159, 369, 370, 398, 399, 649, 650
+// Rules: types.go:74, 158, 159, 372, 373, 374, 478, 479, 776, 777
 // Rules: workload.go:133, 240, 241, 296, 297, 330, 413, 482, 483
 // Rules: uwsgi.go:15
 func TestIntegration_CRD_CELOnly_SharedTypes(t *testing.T) {
@@ -56,6 +56,7 @@ func TestIntegration_CRD_CELOnly_SharedTypes(t *testing.T) {
 		imageAtLeastOne     = "at least one of image.tag or image.digest must be set"
 		databaseExactlyOne  = "exactly one of clusterRef or host must be set"
 		cacheExactlyOne     = "exactly one of clusterRef or servers must be set"
+		cacheNeedsCA        = "tls.caBundleSecretRef is required with servers unless tls.mode is disabled"
 		messagingExactlyOne = "exactly one of clusterRef or secretRef must be set"
 		messagingNeedsCA    = "tls.caBundleSecretRef is required with secretRef unless tls.mode is disabled"
 		preStopBeforeGrace  = "preStopSleepSeconds must be strictly less than terminationGracePeriodSeconds"
@@ -121,6 +122,26 @@ func TestIntegration_CRD_CELOnly_SharedTypes(t *testing.T) {
 			name:    "cache-carriage-return-in-cluster-ref",
 			spec:    CELHostSpec{Cache: &commonv1.CacheSpec{ClusterRef: ref("mc\rx"), Backend: commonv1.DefaultCacheBackend}},
 			wantSub: "clusterRef.name must not contain a newline or carriage return",
+		},
+		{
+			name: "cache-servers-tls-without-ca-bundle",
+			spec: CELHostSpec{Cache: &commonv1.CacheSpec{
+				Servers: []string{"mc:11211"}, Backend: commonv1.DefaultCacheBackend, TLS: &commonv1.CacheTLSSpec{},
+			}},
+			wantSub: cacheNeedsCA,
+		},
+		{
+			name: "cache-servers-tls-disabled",
+			spec: CELHostSpec{Cache: &commonv1.CacheSpec{
+				Servers: []string{"mc:11211"}, Backend: commonv1.DefaultCacheBackend,
+				TLS: &commonv1.CacheTLSSpec{Mode: commonv1.CacheTLSModeDisabled},
+			}},
+		},
+		{
+			name: "cache-cluster-ref-tls-without-ca-bundle",
+			spec: CELHostSpec{Cache: &commonv1.CacheSpec{
+				ClusterRef: ref("mc"), Backend: commonv1.DefaultCacheBackend, TLS: &commonv1.CacheTLSSpec{},
+			}},
 		},
 		{
 			name: "messaging-cluster-ref-and-secret-ref",
@@ -284,6 +305,17 @@ func TestIntegration_CRD_CELOnly_SharedTypes(t *testing.T) {
 		}
 		g.Expect(slices.Sorted(maps.Keys(rejected))).To(Equal(slices.Sorted(maps.Keys(crd))),
 			"every rule of the CELHost CRD needs a reject case whose wantSub is its full message")
+	})
+	t.Run("cache-tls-mode-outside-the-enum", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		err := c.Create(ctx, &CELHost{
+			ObjectMeta: metav1.ObjectMeta{Name: "cache-tls-mode", Namespace: metav1.NamespaceDefault},
+			Spec: CELHostSpec{Cache: &commonv1.CacheSpec{
+				ClusterRef: ref("mc"), Backend: commonv1.DefaultCacheBackend, TLS: &commonv1.CacheTLSSpec{Mode: "require"},
+			}},
+		})
+		g.Expect(apierrors.IsInvalid(err)).To(BeTrue(), fmt.Sprintf("expected Invalid status error, got: %v", err))
+		g.Expect(err.Error()).To(ContainSubstring(`spec.cache.tls.mode: Unsupported value: "require"`))
 	})
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -366,8 +366,12 @@ const (
 // the schema layer, alongside validation.CacheNoControlChars in the webhooks.
 // The status entries are checked in cache.ManagedServers, not by these rules.
 //
+// The third rule covers the CA bundle of a brownfield cache, which nothing in the
+// cluster names.
+//
 // +kubebuilder:validation:XValidation:rule="has(self.clusterRef) != (has(self.servers) && size(self.servers) > 0)",message="exactly one of clusterRef or servers must be set"
 // +kubebuilder:validation:XValidation:rule="!has(self.clusterRef) || !self.clusterRef.name.matches('[\\n\\r]')",message="clusterRef.name must not contain a newline or carriage return"
+// +kubebuilder:validation:XValidation:rule="!has(self.servers) || size(self.servers) == 0 || !has(self.tls) || has(self.tls.caBundleSecretRef) || (has(self.tls.mode) && self.tls.mode == 'disabled')",message="tls.caBundleSecretRef is required with servers unless tls.mode is disabled"
 type CacheSpec struct {
 	// ClusterRef references a Memcached CR in the cluster (managed mode).
 	// +optional
@@ -386,6 +390,82 @@ type CacheSpec struct {
 	// +optional
 	// +kubebuilder:validation:Minimum=1
 	Replicas int32 `json:"replicas,omitempty"`
+	// TLS configures TLS for the connections to Memcached. With ClusterRef a nil TLS
+	// means that the service operator derives it from the referenced Memcached, and
+	// clear text takes tls.mode: disabled. With Servers a nil TLS means clear text.
+	// +optional
+	TLS *CacheTLSSpec `json:"tls,omitempty"`
+}
+
+// CacheTLSMode selects how a service connects to its cache.
+// +kubebuilder:validation:Enum=disabled;verify-full
+type CacheTLSMode string
+
+const (
+	// CacheTLSModeDisabled asks for a clear-text connection.
+	CacheTLSModeDisabled CacheTLSMode = "disabled"
+	// CacheTLSModeVerifyFull asks for a connection that verifies the certificate
+	// chain and the host name of the server.
+	CacheTLSModeVerifyFull CacheTLSMode = "verify-full"
+)
+
+// CacheTLSSpec configures TLS for the connections to Memcached. Both fields are
+// optional with ClusterRef, where the service operator takes what the block leaves
+// out from the Memcached. With Servers a block whose mode is not disabled has to
+// name the CA bundle.
+type CacheTLSSpec struct {
+	// Mode selects the TLS verification of the connections:
+	//   - disabled:    the connections are in clear text. The CA bundle reference is
+	//                  ignored.
+	//   - verify-full: encrypt, and verify that the server certificate chains to the
+	//                  CA bundle and carries the host name the client connects to.
+	// An empty mode means verify-full.
+	// +optional
+	Mode CacheTLSMode `json:"mode,omitempty"`
+	// CABundleSecretRef references the K8s Secret holding the CA bundle that
+	// verifies the servers. An empty Key means ca.crt. With ClusterRef it replaces
+	// the CA beside the server certificate of the Memcached.
+	// +optional
+	CABundleSecretRef *SecretRefSpec `json:"caBundleSecretRef,omitempty"`
+}
+
+// IsDisabled reports whether the block asks for clear-text connections. A nil
+// receiver does not: what an absent block means depends on the kind of the cache.
+func (t *CacheTLSSpec) IsDisabled() bool {
+	return t != nil && t.Mode == CacheTLSModeDisabled
+}
+
+// CABundleRef returns the reference to the CA bundle the block names, or nil for a
+// nil receiver or an absent reference.
+func (t *CacheTLSSpec) CABundleRef() *SecretRefSpec {
+	if t == nil {
+		return nil
+	}
+	return t.CABundleSecretRef
+}
+
+// CacheTLSStatus is the transport a service operator resolved for the connections to
+// Memcached. The rendered configuration and every pod that mounts it are built from
+// it.
+type CacheTLSStatus struct {
+	// Enabled reports whether the connections are encrypted.
+	Enabled bool `json:"enabled"`
+	// CABundleSecretName is the Secret with the CA bundle the pods mount.
+	// +optional
+	CABundleSecretName string `json:"caBundleSecretName,omitempty"`
+	// CABundleSecretKey is the key of the bundle in that Secret.
+	// +optional
+	CABundleSecretKey string `json:"caBundleSecretKey,omitempty"`
+	// CABundleHash is the hex SHA-256 of the bundle. The clients read the bundle
+	// once per process, so a changed hash restarts the pods.
+	// +optional
+	CABundleHash string `json:"caBundleHash,omitempty"`
+}
+
+// IsEnabled reports whether the resolved connections are encrypted. A nil receiver,
+// which is a cache no operator has resolved yet, is not.
+func (s *CacheTLSStatus) IsEnabled() bool {
+	return s != nil && s.Enabled
 }
 
 // MessagingSpec supports managed (ClusterRef) and brownfield (SecretRef) modes.

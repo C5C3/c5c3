@@ -222,6 +222,67 @@ func TestMessagingTLS(t *testing.T) {
 	}
 }
 
+// TestCacheTLS backs the shared webhook twin of the CEL rule on CacheSpec: a
+// clusterRef needs no CA bundle, servers need one unless the mode is disabled, and a
+// reference that is present needs a name.
+func TestCacheTLS(t *testing.T) {
+	const (
+		refField  = "spec.test.tls.caBundleSecretRef"
+		nameField = refField + ".name"
+	)
+	managed := func(tls *commonv1.CacheTLSSpec) *commonv1.CacheSpec {
+		return &commonv1.CacheSpec{ClusterRef: &corev1.LocalObjectReference{Name: "memcached"}, TLS: tls}
+	}
+	brownfield := func(tls *commonv1.CacheTLSSpec) *commonv1.CacheSpec {
+		return &commonv1.CacheSpec{Servers: []string{"mc-0:11211"}, TLS: tls}
+	}
+	bundle := func(mode commonv1.CacheTLSMode, name string) *commonv1.CacheTLSSpec {
+		return &commonv1.CacheTLSSpec{Mode: mode, CABundleSecretRef: &commonv1.SecretRefSpec{Name: name}}
+	}
+
+	for _, tc := range []struct {
+		name  string
+		cache *commonv1.CacheSpec
+		// wantField is the field of the one Required error, empty when none is due.
+		wantField string
+	}{
+		{name: "nil cache"},
+		{name: "clusterRef without a block", cache: managed(nil)},
+		{name: "clusterRef with an empty block", cache: managed(&commonv1.CacheTLSSpec{})},
+		{name: "clusterRef disabled", cache: managed(&commonv1.CacheTLSSpec{Mode: commonv1.CacheTLSModeDisabled})},
+		{name: "clusterRef with a bundle", cache: managed(bundle("", "cache-ca"))},
+		{name: "clusterRef with a nameless bundle", cache: managed(bundle("", "")), wantField: nameField},
+		{name: "servers without a block", cache: brownfield(nil)},
+		{name: "servers with a bundle", cache: brownfield(bundle("", "cache-ca"))},
+		{name: "servers with a bundle and verify-full", cache: brownfield(bundle(commonv1.CacheTLSModeVerifyFull, "cache-ca"))},
+		{name: "servers disabled without a bundle", cache: brownfield(&commonv1.CacheTLSSpec{Mode: commonv1.CacheTLSModeDisabled})},
+		{name: "servers with an empty block", cache: brownfield(&commonv1.CacheTLSSpec{}), wantField: refField},
+		{
+			name:      "servers with verify-full and no bundle",
+			cache:     brownfield(&commonv1.CacheTLSSpec{Mode: commonv1.CacheTLSModeVerifyFull}),
+			wantField: refField,
+		},
+		{name: "servers with a nameless bundle", cache: brownfield(bundle("", "")), wantField: nameField},
+		{
+			name:      "servers disabled with a nameless bundle",
+			cache:     brownfield(bundle(commonv1.CacheTLSModeDisabled, "")),
+			wantField: nameField,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			errs := CacheTLS(testPath, tc.cache)
+			if tc.wantField == "" {
+				g.Expect(errs).To(gomega.BeEmpty())
+				return
+			}
+			g.Expect(errs).To(gomega.HaveLen(1))
+			g.Expect(errs[0].Type).To(gomega.Equal(field.ErrorTypeRequired))
+			g.Expect(errs[0].Field).To(gomega.Equal(tc.wantField))
+		})
+	}
+}
+
 // TestDatabaseTLS backs the shared webhook twin of the DatabaseTLSSpec schema
 // rules: an absent block and an empty mode pass, an out-of-enum mode is
 // NotSupported, an enabled block needs a CA bundle name on a host database
