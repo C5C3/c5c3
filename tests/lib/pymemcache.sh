@@ -3,10 +3,10 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# Shared checks of the dogpile.cache pymemcache client of a Nix-built service
-# image, for the verify scripts under tests/container-images/ of the services
-# that read [cache]: that oslo.cache's [cache] socket_timeout bounds it, and
-# that a delete reaches every Memcached server.
+# Shared checks of the Memcached clients of a Nix-built service image, for the
+# verify scripts under tests/container-images/: that oslo.cache's [cache]
+# socket_timeout bounds the pymemcache client, that a delete reaches every
+# Memcached server, and that the clients verify a Memcached that serves TLS.
 #
 # assert_pymemcache_backend_bounded proves the image build applied
 # nix/lib/patches/dogpile-cache-1.5.0-pymemcache-timeouts.patch (#1560),
@@ -31,10 +31,18 @@
 # servers, and upstream's delete asks only the one its own ring names. The
 # check runs three small Memcached servers (MINI_MEMCACHED_PY) and deletes
 # keys that all three hold.
+#
+# assert_pymemcache_over_tls and assert_token_cache_over_tls cover the options
+# the service operators render while a Memcached serves TLS (#2073): [cache]
+# tls_enabled and tls_cafile, and [keystone_authtoken] use_oslo_cache of
+# nix/lib/patches/keystonemiddleware-use-oslo-cache.patch. A handshake that
+# fails is a cache miss without a log line, so the checks look at what the
+# server holds and count what the client had to ask again.
 
 # MINI_MEMCACHED_PY
 # Python source of the class Server, a small Memcached on 127.0.0.1, for a
-# program that runs in an image. It answers get, set and delete.
+# program that runs in an image. It answers get, set and delete, and serves TLS
+# alone when it gets an ssl.SSLContext.
 # data maps a key to its (flags, value), and commands lists what it was sent.
 # stop() closes the listener and every open connection. start() listens on the
 # same port again, without the old entries unless keep is set. The source
@@ -44,7 +52,8 @@ import threading
 
 
 class Server:
-    def __init__(self):
+    def __init__(self, tls=None):
+        self.tls = tls
         self.data = {}
         self.commands = []
         self.address = ("127.0.0.1", 0)
@@ -84,13 +93,16 @@ class Server:
 
     def serve(self, connection):
         try:
+            if self.tls:
+                connection = self.tls.wrap_socket(connection,
+                                                  server_side=True)
             with connection.makefile("rb") as lines:
                 for line in lines:
                     self.commands.append(line.decode().split())
                     connection.sendall(
                         self.answer(lines, *self.commands[-1]))
         except OSError:
-            pass  # stop() or the client closed the connection.
+            pass  # stop() or the client closed it, or no TLS came of it.
 
     def answer(self, lines, command, key, *rest):
         if command == "get":
@@ -438,4 +450,260 @@ expect("a server whose name resolves again after the skip: servers that still "
   [ "$exit_code" -eq 0 ] || echo "    $err"
 
   assert_eq "a delete reaches every Memcached server" "0" "$exit_code"
+}
+
+# MEMCACHED_TLS_PY
+# Python source that follows MINI_MEMCACHED_PY in a program run by
+# run_with_memcached_tls. server is a Memcached with TLS whose certificate names
+# localhost, and address its port under that name. RIGHT_CA verifies it, and
+# OTHER_CA is a certificate it does not chain to. It holds no single quote.
+MEMCACHED_TLS_PY='
+import os
+import signal
+import ssl
+import sys
+
+
+def write(name, content):
+    path = "/tmp/" + name
+    with open(path, "w") as target:
+        target.write(content)
+    return path
+
+
+def still_blocked(signum, frame):
+    sys.exit("the check was still blocked after 30 s")
+
+
+signal.signal(signal.SIGALRM, still_blocked)
+signal.alarm(30)
+
+RIGHT_CA = write("right.crt", os.environ["MEMCACHED_TLS_CRT"])
+OTHER_CA = write("other.crt", os.environ["MEMCACHED_TLS_OTHER_CRT"])
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.load_cert_chain(RIGHT_CA,
+                        write("tls.key", os.environ["MEMCACHED_TLS_KEY"]))
+server = Server(context)
+address = "localhost:%d" % server.address[1]
+'
+
+# run_with_memcached_tls <python source> [docker run option]...
+# Run the source in $IMAGE after MINI_MEMCACHED_PY and MEMCACHED_TLS_PY, and
+# print its stderr. The two self-signed certificates are made with the openssl
+# of the host.
+run_with_memcached_tls() {
+  local program="$MINI_MEMCACHED_PY$MEMCACHED_TLS_PY$1" dir name exit_code=0
+  shift
+  dir=$(mktemp -d)
+  for name in right other; do
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
+      -subj "/CN=$name" -addext subjectAltName=DNS:localhost \
+      -keyout "$dir/$name.key" -out "$dir/$name.crt" 2>/dev/null
+  done
+  { docker run --rm -e MEMCACHED_TLS_CRT="$(cat "$dir/right.crt")" \
+    -e MEMCACHED_TLS_KEY="$(cat "$dir/right.key")" \
+    -e MEMCACHED_TLS_OTHER_CRT="$(cat "$dir/other.crt")" "$@" "$IMAGE" \
+    /var/lib/openstack/bin/python -W ignore -c "$program" >/dev/null || exit_code=$?; } 2>&1
+  rm -r "$dir"
+  return "$exit_code"
+}
+
+# assert_pymemcache_over_tls
+# Assert that a region built from the [cache] section the operators render for
+# a Memcached with TLS reads what it wrote, and that a region with another CA,
+# with a host name the certificate lacks, or in clear text never gets an entry.
+# Needs $IMAGE and the caller's PASS/FAIL counters.
+assert_pymemcache_over_tls() {
+  local exit_code=0 err=""
+  err=$(run_with_memcached_tls '
+from dogpile.cache.api import NO_VALUE
+from oslo_cache import core
+from oslo_config import cfg
+
+
+def region(cafile, servers):
+    conf = cfg.ConfigOpts()
+    core.configure(conf)
+    section = {"enabled": "true", "backend": "dogpile.cache.pymemcache",
+               "memcache_servers": servers, "socket_timeout": "0.25"}
+    if cafile:
+        section.update(tls_enabled="true", tls_cafile=cafile)
+    path = write("cache.conf", "[cache]\n" + "".join(
+        "%s = %s\n" % option for option in section.items()))
+    conf([], default_config_files=[path])
+    region = core.create_region()
+    core.configure_cache_region(conf, region)
+    return region
+
+
+verified = region(RIGHT_CA, address)
+verified.set("k", "value")
+if verified.get("k") != "value":
+    sys.exit("the region with the CA of the server got %r"
+             % (verified.get("k"),))
+stored = dict(server.data)
+if len(stored) != 1:
+    sys.exit("the server holds %d entries, expected 1" % len(stored))
+
+for case, cafile, servers in (
+        ("another CA", OTHER_CA, address),
+        ("a host name the certificate lacks", RIGHT_CA, server.name),
+        ("clear text", None, address)):
+    client = region(cafile, servers)
+    value = client.get("k")
+    if value is not NO_VALUE:
+        sys.exit("%s: got %r, expected a miss" % (case, value))
+    client.set("k", "forged")
+    if server.data != stored:
+        sys.exit("%s: a set reached the server" % case)
+') || exit_code=$?
+  [ "$exit_code" -eq 0 ] || echo "    $err"
+
+  assert_eq "a cache region verifies a Memcached with TLS" "0" "$exit_code"
+}
+
+# assert_token_cache_over_tls
+# Assert that the auth_token middleware of $IMAGE caches a validated token on a
+# Memcached with TLS: three requests with one token cause one validation at
+# Keystone, and the entry is on the server with token_cache_time as its expiry.
+# An entry older than that is a miss, although this server never drops one. With
+# another CA, or with [cache] enabled = false, the cache never hits, so three
+# requests cause three validations and are still answered. Needs $IMAGE and the
+# caller's PASS/FAIL counters.
+assert_token_cache_over_tls() {
+  local exit_code=0 err=""
+  err=$(run_with_memcached_tls '
+import datetime
+import http.server
+import json
+import time
+
+from keystonemiddleware import auth_token
+from oslo_config import cfg
+import webob
+
+
+class Keystone(http.server.BaseHTTPRequestHandler):
+    """Issues the token of the service and validates every other one."""
+
+    validations = 0
+
+    def answer(self, status, body):
+        content = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(content)))
+        self.send_header("X-Subject-Token", "service-token")
+        self.end_headers()
+        self.wfile.write(content)
+
+    def token(self):
+        now = datetime.datetime.now(datetime.timezone.utc)
+        times = [(now + datetime.timedelta(hours=h)).strftime(
+            "%Y-%m-%dT%H:%M:%S.000000Z") for h in (0, 1)]
+        domain = {"id": "default", "name": "Default"}
+        return {"token": {
+            "methods": ["password"], "issued_at": times[0],
+            "expires_at": times[1], "audit_ids": ["audit"],
+            "user": {"id": "user", "name": "user", "domain": domain},
+            "project": {"id": "project", "name": "project", "domain": domain},
+            "roles": [{"id": "member", "name": "member"}],
+            "catalog": [{"id": "keystone", "type": "identity",
+                         "name": "keystone", "endpoints": [
+                             {"id": "internal", "interface": "internal",
+                              "region": "RegionOne", "region_id": "RegionOne",
+                              "url": self.url()}]}]}}
+
+    def url(self):
+        return "http://127.0.0.1:%d/v3/" % self.server.server_port
+
+    def do_GET(self):
+        if self.path.startswith("/v3/auth/tokens"):
+            Keystone.validations += 1
+            return self.answer(200, self.token())
+        self.answer(200, {"version": {
+            "id": "v3.14", "status": "stable",
+            "links": [{"rel": "self", "href": self.url()}]}})
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.answer(201, self.token())
+
+    def log_message(self, *args):
+        pass
+
+
+keystone = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Keystone)
+threading.Thread(target=keystone.serve_forever, daemon=True).start()
+
+
+def application(environ, start_response):
+    start_response("200 OK", [("Content-Length", "0")])
+    return []
+
+
+def validations(cafile, cache_time=300, pause=0, enabled="true"):
+    conf = cfg.ConfigOpts()
+    conf([], default_config_files=[write("service.conf", """
+[keystone_authtoken]
+auth_type = password
+auth_url = http://127.0.0.1:%d/v3
+username = service
+password = secret
+project_name = service
+user_domain_name = Default
+project_domain_name = Default
+http_connect_timeout = 10
+use_oslo_cache = true
+token_cache_time = %d
+
+[cache]
+enabled = %s
+backend = dogpile.cache.pymemcache
+memcache_servers = %s
+socket_timeout = 0.25
+tls_enabled = true
+tls_cafile = %s
+""" % (keystone.server_port, cache_time, enabled, address, cafile))])
+    server.data.clear()
+    server.commands.clear()
+    Keystone.validations = 0
+    middleware = auth_token.AuthProtocol(application,
+                                         {"oslo_config_config": conf})
+    for _ in range(3):
+        time.sleep(pause)
+        request = webob.Request.blank("/", headers={"X-Auth-Token": "token"})
+        response = request.get_response(middleware)
+        if response.status_int != 200:
+            sys.exit("a request was answered with %s" % response.status)
+    return Keystone.validations
+
+
+found = validations(RIGHT_CA), len(server.data)
+if found != (1, 1):
+    sys.exit("three requests with one token caused %d validations and left "
+             "%d entries on the server, expected 1 and 1" % found)
+expiries = [command[3] for command in server.commands if command[0] == "set"]
+if expiries != ["300"]:
+    sys.exit("the entry was stored with the expiry %s, expected the 300 s of "
+             "token_cache_time" % expiries)
+found = validations(RIGHT_CA, cache_time=1, pause=1.5), len(server.data)
+if found != (3, 1):
+    sys.exit("with entries older than token_cache_time three requests with "
+             "one token caused %d validations and left %d entries on the "
+             "server, expected 3 and 1" % found)
+found = validations(OTHER_CA), len(server.data)
+if found != (3, 0):
+    sys.exit("with another CA three requests with one token caused %d "
+             "validations and left %d entries on the server, expected 3 and 0"
+             % found)
+found = validations(RIGHT_CA, enabled="false"), len(server.data)
+if found != (3, 0):
+    sys.exit("with [cache] enabled = false three requests with one token "
+             "caused %d validations and left %d entries on the server, "
+             "expected 3 and 0" % found)
+') || exit_code=$?
+  [ "$exit_code" -eq 0 ] || echo "    $err"
+
+  assert_eq "the token cache verifies a Memcached with TLS" "0" "$exit_code"
 }

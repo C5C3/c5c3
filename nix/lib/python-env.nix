@@ -124,6 +124,16 @@ let
       patch -p1 --fuzz=0 --no-backup-if-mismatch -d "$out/${python.sitePackages}" \
         < ${./patches/dogpile-cache-1.5.0-pymemcache-delete-on-every-server.patch}
     '';
+    # keystonemiddleware caches validated tokens with a client that speaks no
+    # TLS. Upstream's option use_oslo_cache moves them into an oslo.cache region
+    # built from [cache], which verifies a Memcached with TLS (#2073). One patch
+    # fits 12.1.1 (2026.1) and 13.0.3 (2026.2). The build of the first lock with
+    # 14.0.0, which has the option, fails here with "Hunk #N FAILED": delete the
+    # row and the patch then.
+    keystonemiddleware.attrs.postInstall = ''
+      patch -p1 --fuzz=0 --no-backup-if-mismatch -d "$out/${python.sitePackages}" \
+        < ${./patches/keystonemiddleware-use-oslo-cache.patch}
+    '';
     # castellan registers [barbican] timeout and builds the session of every
     # Barbican call without it, so a key read whose Keystone or Barbican stops
     # answering waited out the kernel's retransmission limit, about 15

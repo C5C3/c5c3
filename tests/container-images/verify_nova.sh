@@ -1159,6 +1159,19 @@ test_tls_error_stays_on_its_connection() {
   assert_tls_error_stays_on_its_connection
 }
 
+# --- Test 31: a cache region verifies a Memcached with TLS ---
+test_pymemcache_over_tls() {
+  echo "Test: a cache region verifies a Memcached with TLS"
+  # nova/cache_utils.py builds such a region.
+  assert_pymemcache_over_tls
+}
+
+# --- Test 32: the token cache verifies a Memcached with TLS ---
+test_token_cache_over_tls() {
+  echo "Test: the token cache verifies a Memcached with TLS"
+  assert_token_cache_over_tls
+}
+
 # --- Run all tests ---
 echo "=== nova container verification tests ==="
 echo "Image: $IMAGE"
@@ -1222,6 +1235,10 @@ echo ""
 test_rabbit_hostname_verification_option
 echo ""
 test_tls_error_stays_on_its_connection
+echo ""
+test_pymemcache_over_tls
+echo ""
+test_token_cache_over_tls
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

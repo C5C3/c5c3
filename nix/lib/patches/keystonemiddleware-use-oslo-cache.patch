@@ -1,0 +1,132 @@
+SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+SPDX-License-Identifier: Apache-2.0
+
+Let the auth_token middleware cache tokens in oslo.cache
+
+keystonemiddleware caches validated tokens in Memcached with python-memcached,
+which speaks no TLS. Its option `memcache_tls_enabled` switches to
+python-binary-memcached, which our images do not have and which waits 3 seconds
+on a server that does not answer. Upstream commit 9e018d8fa6 adds the option
+`use_oslo_cache`, which stores the tokens in an oslo.cache region built from the
+`[cache]` section of the service. That region uses pymemcache, takes `[cache]
+tls_enabled` and `tls_cafile`, and is bounded by `[cache] socket_timeout`
+(dogpile-cache-1.5.0-pymemcache-timeouts.patch). The service operators render
+the option while the Memcached of a resource serves TLS (#2073).
+
+The upstream commit follows a refactoring that neither 12.1.1 nor 13.0.3 has, so
+this is a port. The option has the name, the default and the help text of the
+commit. `_OsloCacheClient` gives the region the interface of the clients that
+`TokenCache` draws from its pool, which keeps `SecureTokenCache` working as it
+is. As upstream, an entry older than `token_cache_time` is a miss, and the
+option wins over `cache` and `memcached_servers`. With pymemcache the port also
+gives the server that time as the expiry of an entry, as the former clients do.
+Without it a server keeps every token until it runs out of memory. The commit
+gives the option to the external_oauth2_token middleware too, which no service
+here uses, and has unit tests and a release note. The port leaves these out.
+
+A connection that fails verification is a cache miss: the middleware then
+validates the token with Keystone and answers the request.
+
+`assert_token_cache_over_tls` in tests/lib/pymemcache.sh, which the verify
+scripts of glance, placement, barbican, neutron, cinder and nova call, sends
+requests through the middleware of the built images.
+
+nix/lib/python-env.nix applies the patch to the installed wheel of every lock
+with `patch --fuzz=0`. The build of the first release whose lock carries
+keystonemiddleware 14.0.0 fails there, because that version has the option.
+Delete the patch and its row with that release, once no older one is built.
+
+Applies to keystonemiddleware 12.1.1 (2026.1) and 13.0.3 (2026.2).
+
+Upstream status: merged as 9e018d8fa6, released in 14.0.0 (2026-12-17).
+
+diff --git a/keystonemiddleware/auth_token/__init__.py b/keystonemiddleware/auth_token/__init__.py
+--- a/keystonemiddleware/auth_token/__init__.py
++++ b/keystonemiddleware/auth_token/__init__.py
+@@ -863,6 +863,9 @@
+             tls_enabled=self._conf.get('memcache_tls_enabled'),
+         )
+ 
++        if self._conf.get('use_oslo_cache'):
++            cache_kwargs['oslo_conf'] = self._conf.oslo_conf_obj
++
+         if self._conf.get('memcache_tls_enabled'):
+             tls_cafile = self._conf.get('memcache_tls_cafile')
+             tls_certfile = self._conf.get('memcache_tls_certfile')
+diff --git a/keystonemiddleware/auth_token/_cache.py b/keystonemiddleware/auth_token/_cache.py
+--- a/keystonemiddleware/auth_token/_cache.py
++++ b/keystonemiddleware/auth_token/_cache.py
+@@ -13,6 +13,7 @@
+ import contextlib
+ import hashlib
+ 
++import oslo_cache
+ from oslo_serialization import jsonutils
+ from oslo_utils import timeutils
+ 
+@@ -123,6 +124,31 @@
+             yield client
+ 
+ 
++class _OsloCacheClient(object):
++    """A cache client on an oslo.cache region built from [cache]."""
++
++    def __init__(self, conf, cache_time):
++        self._cache_time = cache_time
++        oslo_cache.configure(conf)
++        self._region = oslo_cache.create_region()
++        oslo_cache.configure_cache_region(conf, self._region)
++        if (conf.cache.enabled and cache_time and cache_time > 0 and
++                conf.cache.backend == 'dogpile.cache.pymemcache'):
++            # The server drops an entry once get() does not accept it any more.
++            backend = self._region.actual_backend
++            backend.set_arguments = dict(backend.set_arguments,
++                                         expire=cache_time)
++
++    def get(self, key):
++        value = self._region.get(key, self._cache_time)
++        return None if value is oslo_cache.NO_VALUE else value
++
++    def set(self, key, value, time):
++        # The region has one expiration time for all of its entries, so the
++        # age of an entry is checked in get().
++        self._region.set(key, value)
++
++
+ class TokenCache(object):
+     """Encapsulates the auth_token token cache functionality.
+ 
+@@ -159,13 +185,18 @@
+             'tls_enabled': kwargs.pop("tls_enabled", False),
+             'tls_context': tls_context
+         }
++        self._oslo_conf = kwargs.pop("oslo_conf", None)
+         self._memcache_pool_options = kwargs
+ 
+         self._cache_pool = None
+         self._initialized = False
+ 
+     def _get_cache_pool(self, cache):
+-        if cache:
++        if self._oslo_conf is not None:
++            return _EnvCachePool(_OsloCacheClient(self._oslo_conf,
++                                                  self._cache_time))
++
++        elif cache:
+             return _EnvCachePool(cache)
+ 
+         elif self._use_advanced_pool and self._memcached_servers:
+diff --git a/keystonemiddleware/auth_token/_opts.py b/keystonemiddleware/auth_token/_opts.py
+--- a/keystonemiddleware/auth_token/_opts.py
++++ b/keystonemiddleware/auth_token/_opts.py
+@@ -143,6 +143,10 @@
+                 default=True,
+                 help='(Optional) Use the advanced (eventlet safe) memcached '
+                      'client pool.'),
++    cfg.BoolOpt('use_oslo_cache',
++                default=False,
++                help='(Optional) Use oslo.cache backend for token data '
++                     'caching.'),
+     cfg.BoolOpt('include_service_catalog',
+                 default=True,
+                 help='(Optional) Indicate whether to set the X-Service-Catalog'
