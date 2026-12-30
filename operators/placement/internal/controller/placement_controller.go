@@ -49,23 +49,23 @@ import (
 	placementmetrics "github.com/c5c3/cobaltcore/operators/placement/internal/metrics"
 )
 
-// PlacementSecretNameIndexKey is the field-indexer key under which Placement
-// CRs are indexed by the union of their referenced Secret names
-// (spec.serviceUser.secretRef.name, spec.database.secretRef.name,
-// spec.trustBundleSecretRef.name and spec.errorTracking.dsnSecretRef.name). Used
-// by SetupWithManager to register the indexer and by secretToPlacementMapper to
-// perform an O(1) reverse lookup instead of an unfiltered List of all Placement
-// CRs in the namespace.
+// PlacementSecretNameIndexKey is the field-indexer key under which Placement CRs are indexed
+// by the union of their referenced Secret names (spec.serviceUser.secretRef.name,
+// spec.database.secretRef.name, spec.trustBundleSecretRef.name,
+// spec.errorTracking.dsnSecretRef.name, spec.cache.tls.caBundleSecretRef.name and
+// status.cacheTLS.caBundleSecretName). Used by SetupWithManager to register the indexer and
+// by secretToPlacementMapper to perform an O(1) reverse lookup instead of an unfiltered List
+// of all Placement CRs in the namespace.
 // #nosec G101 -- field-indexer key (a JSONPath-like field selector), not a credential.
 const PlacementSecretNameIndexKey = "spec.secretRefs.name"
 
-// placementSecretNameExtractor is the controller-runtime IndexerFunc registered
-// under PlacementSecretNameIndexKey. It returns the deduplicated, non-empty
-// union of Secret names referenced by a Placement CR —
-// spec.serviceUser.secretRef.name, spec.database.secretRef.name,
-// spec.trustBundleSecretRef.name and spec.errorTracking.dsnSecretRef.name — so
-// the field indexer can resolve a Secret event to the referencing CR(s) without
-// listing every Placement in the namespace.
+// placementSecretNameExtractor is the controller-runtime IndexerFunc registered under
+// PlacementSecretNameIndexKey. It returns the deduplicated, non-empty union of Secret names
+// referenced by a Placement CR — spec.serviceUser.secretRef.name,
+// spec.database.secretRef.name, spec.trustBundleSecretRef.name,
+// spec.errorTracking.dsnSecretRef.name and the CA of the cache in spec.cache.tls and
+// status.cacheTLS — so the field indexer can resolve a Secret event to the referencing
+// CR(s) without listing every Placement in the namespace.
 func placementSecretNameExtractor(obj client.Object) []string {
 	p, ok := obj.(*placementv1alpha1.Placement)
 	if !ok {
@@ -80,6 +80,7 @@ func placementSecretNameExtractor(obj client.Object) []string {
 	if p.Spec.ErrorTracking != nil {
 		referenced = append(referenced, p.Spec.ErrorTracking.DSNSecretRef.Name)
 	}
+	referenced = append(referenced, cache.CASecretNames(&p.Spec.Cache, p.Status.CacheTLS)...)
 
 	names := make([]string, 0, len(referenced))
 	for _, name := range referenced {
@@ -115,6 +116,7 @@ var subConditionTypes = []string{
 	"SecretsReady",
 	"DatabaseReady",
 	conditionTypeDatabaseTLSReady,
+	cache.ConditionTypeCacheTLSReady,
 	"DeploymentReady",
 	"PlacementAPIReady",
 	"HPAReady",
@@ -465,6 +467,12 @@ func (r *PlacementReconciler) pipelineSteps(children client.Client, placement *p
 		{Name: "DBConnectionSecret", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
 			res, dsnDigest, err = r.reconcileDBConnectionSecret(ctx, children, placement)
 			return res, err
+		}},
+		// reconcileCacheTLS resolves how the token cache connects to Memcached
+		// into status.cacheTLS. Config and every later step render from that status; a
+		// cache that is not ready for the connection stops the pipeline here.
+		{Name: "CacheTLS", Fn: func(ctx context.Context) (ctrl.Result, error) {
+			return r.reconcileCacheTLS(ctx, children, placement)
 		}},
 		// reconcileConfig renders placement.conf into an immutable ConfigMap. It
 		// self-marks SecretsReady=False on failure via markConfigFailed, so the

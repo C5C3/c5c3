@@ -392,9 +392,13 @@ func TestReconcileConfig_SpecChangeRotatesConfigMap(t *testing.T) {
 // rendered (reverse), so the registry and the renderer cannot drift apart.
 func TestOperatorDefaults_RegistryDriftGuard(t *testing.T) {
 	placement := placementForConfig()
-	// placementForConfig already sets Region (emits region_name) and
-	// Cache.Servers (emits memcached_servers). Add json logging with per-logger
+	// placementForConfig already sets Region (emits region_name). Turn the TLS of
+	// the cache on, so [cache] renders and [keystone_authtoken] use_oslo_cache
+	// takes the place of memcached_servers. Add json logging with per-logger
 	// levels so log_config_append and default_log_levels render too.
+	placement.Status.CacheTLS = &commonv1.CacheTLSStatus{
+		Enabled: true, CABundleSecretName: "memcached-ca", CABundleSecretKey: "ca.crt",
+	}
 	placement.Spec.Logging = &placementv1alpha1.LoggingSpec{
 		Format:          "json",
 		Debug:           ptr.To(true),
@@ -433,6 +437,8 @@ func TestOperatorDefaults_RegistryDriftGuard(t *testing.T) {
 		{"keystone_authtoken", "insecure"}: {},
 		{"keystone_authtoken", "password"}: {},
 		{"DEFAULT", "auth_strategy"}:       {},
+		// Rendered only for a cache in clear text, in place of use_oslo_cache.
+		{"keystone_authtoken", "memcached_servers"}: {},
 	}
 	for _, o := range placementv1alpha1.OwnedConfigKeys {
 		if _, ok := defaults[o.Section][o.Key]; ok {

@@ -15,6 +15,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
@@ -339,6 +340,7 @@ func placementJobSetParams(placement *placementv1alpha1.Placement, configMapName
 		extraVolumes = append(extraVolumes, tlsVol)
 		extraMounts = append(extraMounts, tlsMount)
 	}
+	extraVolumes, extraMounts = cache.AppendCAVolume(extraVolumes, extraMounts, placement.Status.CacheTLS)
 	return database.JobSetParams{
 		InstanceName:    placement.Name,
 		Namespace:       placement.Namespace,

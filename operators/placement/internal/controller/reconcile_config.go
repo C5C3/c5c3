@@ -107,8 +107,9 @@ func renderPlacementConfig(placement *placementv1alpha1.Placement, cacheServers,
 	if policyYAML != "" {
 		policyPath = policyFilePath
 	}
+	extraConfig := cache.WithoutTLSKeys(placement.Spec.ExtraConfig, placement.Status.CacheTLS)
 	data := map[string]string{
-		"placement.conf": config.RenderServiceINI(operatorDefaults(placement, cacheServers), nil, placement.Spec.ExtraConfig, policyPath),
+		"placement.conf": config.RenderServiceINI(operatorDefaults(placement, cacheServers), nil, extraConfig, policyPath),
 	}
 	if policyYAML != "" {
 		data["policy.yaml"] = policyYAML
@@ -187,9 +188,16 @@ func operatorDefaults(placement *placementv1alpha1.Placement, cacheServers strin
 			ProjectDomainName:  user.ProjectDomainName,
 			RegionName:         placement.Spec.Region,
 			MemcachedServers:   cacheServers,
+			UseOsloCache:       placement.Status.CacheTLS.IsEnabled(),
 		}),
 	}
 
+	// The token cache of keystonemiddleware is an oslo.cache region while the cache
+	// serves TLS, and reads its servers and its CA from this section. Nothing reads
+	// the section in clear text.
+	if tls := placement.Status.CacheTLS; tls.IsEnabled() {
+		defaults["cache"] = cache.OsloSection(&placement.Spec.Cache, cacheServers, tls)
+	}
 	// PerLoggerLevels render into oslo.log's default_log_levels CSV; empty omits
 	// the key so oslo.log keeps its compiled-in defaults.
 	if v := config.RenderSortedPairs(logging.PerLoggerLevels, "="); v != "" {
