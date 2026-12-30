@@ -1340,3 +1340,36 @@ func listenerTLSWalk(t *testing.T, ctx context.Context, c client.Client) commont
 		},
 	}
 }
+
+// TestIntegration_CacheTLS_FollowsTheMemcached gives the Memcached of a running
+// Cinder TLS. The pods keep their clear-text connection until the CR says that it
+// wants TLS and the Memcached serves it.
+func TestIntegration_CacheTLS_FollowsTheMemcached(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+
+	c, ctx, _ := setupEnvTestWithController(t)
+	ns := createTestNamespace(t, ctx, c)
+	createCinderPrerequisites(t, ctx, c, ns)
+	g.Expect(c.Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "cinder-service-user", Namespace: ns},
+		Data:       map[string][]byte{"password": []byte("svc-pw")},
+	})).To(Succeed(), "create the service-user Secret")
+	g.Expect(c.Create(ctx, commontestutil.CacheTLSServer(ns, "memcached", false))).To(Succeed(), "create the Memcached")
+	cinder := integrationCinderCR(integrationCinderName, ns, nil)
+	cinder.Spec.Database.ClusterRef = nil
+	cinder.Spec.Database.Host = "db.example.com"
+	cinder.Spec.KeystoneEndpoint = "http://keystone.openstack.svc.cluster.local:5000/v3"
+	cinder.Spec.ServiceUser = &cinderv1alpha1.ServiceUserSpec{SecretRef: commonv1.SecretRefSpec{Name: "cinder-service-user"}}
+	cinder.Spec.Cache = commonv1.CacheSpec{
+		Backend: commonv1.DefaultCacheBackend, ClusterRef: &corev1.LocalObjectReference{Name: "memcached"},
+		TLS: &commonv1.CacheTLSSpec{Mode: commonv1.CacheTLSModeDisabled},
+	}
+	g.Expect(c.Create(ctx, cinder)).To(Succeed(), "create the Cinder CR")
+	g.Expect(c.Create(ctx, integrationBackendCR(integrationBackendName, ns, integrationCinderName))).
+		To(Succeed(), "create the CinderBackend CR")
+
+	commontestutil.ExpectCacheTLSFollowsMemcached(t, ctx, commontestutil.CacheTLSFollow{
+		Client: c, CR: cinder, Memcached: "memcached", Deployment: integrationCinderName,
+	})
+}

@@ -70,6 +70,7 @@ var subConditionTypes = []string{
 	conditionTypeBackupBackendReady,
 	"DatabaseReady",
 	conditionTypeDatabaseTLSReady,
+	cache.ConditionTypeCacheTLSReady,
 	"SchedulerReady",
 	"VolumeServicesReady",
 	"BackupServiceReady",
@@ -592,6 +593,12 @@ func (r *CinderReconciler) pipelineSteps(children client.Client, cinder *cinderv
 		{Name: "NetworkPolicy", Fn: func(ctx context.Context) (ctrl.Result, error) {
 			return r.reconcileNetworkPolicy(ctx, children, cinder, state.egressPort, state.policyShareHosts(),
 				state.cephNetworks())
+		}},
+		// reconcileCacheTLS resolves how the token cache connects to Memcached
+		// into status.cacheTLS. Config and every later step render from that status; a
+		// cache that is not ready for the connection stops the pipeline here.
+		{Name: "CacheTLS", Fn: func(ctx context.Context) (ctrl.Result, error) {
+			return r.reconcileCacheTLS(ctx, children, cinder)
 		}},
 		// reconcileConfig renders cinder.conf and scheduler.conf into an immutable
 		// ConfigMap. It self-marks SecretsReady=False on failure via

@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
@@ -294,7 +295,7 @@ func buildCinderDeployment(cinder *cinderv1alpha1.Cinder, art configArtifacts,
 		Labels:         componentLabels(cinder, naming.ComponentAPI),
 		SelectorLabels: apiSelectorLabels(cinder),
 		Annotations:    map[string]string{deployment.SQLConnectionCapAnnotation: cinderConnectionCapSizing(cinder, volumeDeployments)},
-		PodAnnotations: cinderPodAnnotations(digests),
+		PodAnnotations: cinderPodAnnotations(cinder, digests),
 		Deployment:     &cinder.Spec.API.Deployment,
 		Autoscaling:    cinder.Spec.Autoscaling,
 		DefaultMemory:  commonv1.MemoryForProcesses(commonv1.DefaultMemoryPerProcess(), apiProcesses, apiThreads),
@@ -418,9 +419,11 @@ func buildPodDisruptionBudget(cinder *cinderv1alpha1.Cinder) *policyv1.PodDisrup
 // cinderPodAnnotations assembles the pod-template annotations every Cinder
 // workload carries, stamping each content digest only when non-empty so the
 // requeue and error paths upstream leave the annotation off and cause no
-// spurious rollout. It returns nil when every digest is empty and the Cinder
-// names no trust bundle, so the pod template carries no annotations at all.
-func cinderPodAnnotations(digests workloadDigests) map[string]string {
+// spurious rollout, and the hash of the CA bundle of the cache while
+// status.cacheTLS is enabled. It returns nil when every digest is empty, the
+// Cinder names no trust bundle and the cache is in clear text, so the pod
+// template carries no annotations at all.
+func cinderPodAnnotations(cinder *cinderv1alpha1.Cinder, digests workloadDigests) map[string]string {
 	annotations := map[string]string{}
 	if digests.dsn != "" {
 		annotations[dbConnectionHashAnnotation] = digests.dsn
@@ -437,7 +440,7 @@ func cinderPodAnnotations(digests workloadDigests) map[string]string {
 	if len(annotations) == 0 {
 		annotations = nil
 	}
-	return digests.trust.PodAnnotations(annotations)
+	return cache.CAHashAnnotations(digests.trust.PodAnnotations(annotations), cinder.Status.CacheTLS)
 }
 
 // cinderRPCPodAnnotations are the pod-template annotations of the three
@@ -451,7 +454,7 @@ func cinderPodAnnotations(digests workloadDigests) map[string]string {
 // in the old one. The API needs no such stamp: it rolled during the
 // RollingUpdate phase and came up holding the new minimum.
 func cinderRPCPodAnnotations(cinder *cinderv1alpha1.Cinder, digests workloadDigests) map[string]string {
-	annotations := cinderPodAnnotations(digests)
+	annotations := cinderPodAnnotations(cinder, digests)
 	if annotations == nil {
 		annotations = map[string]string{}
 	}
@@ -461,9 +464,8 @@ func cinderRPCPodAnnotations(cinder *cinderv1alpha1.Cinder, digests workloadDige
 
 // cinderWorkloadVolumes returns the volumes and the matching container mounts
 // every Cinder workload carries: the rendered config, the writable state
-// directory [DEFAULT] state_path names, a writable /tmp, and the two TLS
-// projections: the database files while status.databaseTLS is enabled, the broker
-// CA bundle while spec.messaging.tls is set. The API, the scheduler, the volume
+// directory [DEFAULT] state_path names, a writable /tmp, and the TLS projections
+// of cinderTLSVolumesAndMounts. The API, the scheduler, the volume
 // services and the backup service share it, so the file layout a pod sees is the
 // layout the rendered config describes, whichever workload reads it.
 func cinderWorkloadVolumes(cinder *cinderv1alpha1.Cinder, art configArtifacts) ([]corev1.Volume, []corev1.VolumeMount) {
@@ -495,8 +497,9 @@ func cinderWorkloadVolumes(cinder *cinderv1alpha1.Cinder, art configArtifacts) (
 // cinderTLSVolumesAndMounts returns the TLS projections every pod that mounts
 // the rendered config carries, in this order: the database TLS files while
 // status.databaseTLS is enabled, whose files the DSN names as
-// ssl_ca/ssl_cert/ssl_key, and the broker CA bundle while status.messagingTLS is
-// enabled, which [oslo_messaging_rabbit] ssl_ca_file names. The workloads, the
+// ssl_ca/ssl_cert/ssl_key, the broker CA bundle while status.messagingTLS is
+// enabled, which [oslo_messaging_rabbit] ssl_ca_file names, and the CA bundle of the
+// cache while status.cacheTLS is, which [cache] tls_cafile names. The workloads, the
 // migration Jobs, the service-remove Job and the db-purge CronJob all take
 // them from here, so no pod reads a config that names a file it does not carry.
 func cinderTLSVolumesAndMounts(cinder *cinderv1alpha1.Cinder) ([]corev1.Volume, []corev1.VolumeMount) {
@@ -512,7 +515,7 @@ func cinderTLSVolumesAndMounts(cinder *cinderv1alpha1.Cinder) ([]corev1.Volume, 
 		volumes = append(volumes, caVol)
 		mounts = append(mounts, caMount)
 	}
-	return volumes, mounts
+	return cache.AppendCAVolume(volumes, mounts, cinder.Status.CacheTLS)
 }
 
 // configVolumeAndMount projects the rendered config ConfigMap read-only at

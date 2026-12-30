@@ -6,7 +6,7 @@ quadrant: operator
 # Cinder Reconciler Architecture
 
 The Cinder controller runs the shared table-driven pipeline
-(`internal/common/reconcile`) with fifteen sequential sub-reconcilers and a
+(`internal/common/reconcile`) with sixteen sequential sub-reconcilers and a
 parallel group of four. Every step is instrumented under the `cinder_operator`
 metrics prefix. A sequential step that returns a non-zero result or an error
 stops the pipeline; all members of the parallel group run before its combined
@@ -37,7 +37,7 @@ writer of its own CR's status and creates nothing.
 
 ## Pipeline
 
-![The sub-reconciler pipeline of the Cinder operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, ListenerTLS, DatabaseTLS, DBConnectionSecret, TransportURLSecret, Backends, BackupBackend, NetworkPolicy, Config, Database, Scheduler, VolumeServices, BackupService, Deployment, DBPurge, then a parallel group of HTTPRoute, HealthCheck, HPA and VPA. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret, TransportURLSecret and Config report through SecretsReady. The three Secret steps hand on their digests, the trust bundle and the broker egress port, Backends the backends and the NFS share hosts, BackupBackend the backup backend, and Config the name of the ConfigMap. NetworkPolicy reads the egress port and both backend projections, Database reads the ConfigMap name and the backend count, the four workload steps read the digests and the trust bundle, Deployment sets status.endpoint, and DBPurge reads the ConfigMap name. Backends and BackupBackend never end the pass. DatabaseTLS writes status.databaseTLS, which DBConnectionSecret and every step that builds a pod read, and TransportURLSecret status.messagingTLS, which Config and every step that builds a pod read. ListenerTLS writes status.tls and hands on what the API serves, which Deployment and HealthCheck read. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions without ListenerTLSReady and writes the status only when it changed.](../../diagrams/service-cinder-pipeline.svg)
+![The sub-reconciler pipeline of the Cinder operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, ListenerTLS, DatabaseTLS, DBConnectionSecret, TransportURLSecret, Backends, BackupBackend, NetworkPolicy, CacheTLS, Config, Database, Scheduler, VolumeServices, BackupService, Deployment, DBPurge, then a parallel group of HTTPRoute, HealthCheck, HPA and VPA. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret, TransportURLSecret and Config report through SecretsReady. The three Secret steps hand on their digests, the trust bundle and the broker egress port, Backends the backends and the NFS share hosts, BackupBackend the backup backend, and Config the name of the ConfigMap. NetworkPolicy reads the egress port and both backend projections, Database reads the ConfigMap name and the backend count, the four workload steps read the digests and the trust bundle, Deployment sets status.endpoint, and DBPurge reads the ConfigMap name. Backends and BackupBackend never end the pass. DatabaseTLS writes status.databaseTLS, which DBConnectionSecret and every step that builds a pod read, and TransportURLSecret status.messagingTLS, which Config and every step that builds a pod read. CacheTLS writes status.cacheTLS, which the same steps read. ListenerTLS writes status.tls and hands on what the API serves, which Deployment and HealthCheck read. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions without ListenerTLSReady and writes the status only when it changed.](../../diagrams/service-cinder-pipeline.svg)
 
 The figure draws the pattern the Keystone operator set: a lane of steps that
 ends the pass at the first requeue or error, and a group whose members all run.
@@ -54,6 +54,7 @@ describes that pattern in full.
 | Backends | Renders every attached, credential-ready `CinderBackend` into its own content-hashed Secret and sweeps the base names nothing projects anymore. Waiting states never short-circuit the pipeline: with no backends, this step returns zero so later steps run; the `VolumeServices` step reports `VolumeServicesReady=False` with reason `NoBackends`. A backend's status flip re-enqueues through the watch | `BackendsReady` |
 | BackupBackend | Renders the single attached, credential-ready `CinderBackupBackend`, under the same never-short-circuit contract | `BackupBackendReady` |
 | NetworkPolicy | Creates and deletes the NetworkPolicy (auto-derived egress, including the broker port, one rule for the NFS exports and one rule for the networks the RBD backends name); refuses an empty ingress list (fail-closed) | `NetworkPolicyReady` |
+| CacheTLS | Resolves the TLS of the cache connection from the Memcached `spec.cache.clusterRef` names or from `spec.cache.tls` and writes the result to `status.cacheTLS`. [Resolution](../keystone/keystone-crd.md#cache-tls-resolution) lists the rules | `CacheTLSReady` |
 | Config | Renders `cinder.conf` and `scheduler.conf` (plus `logging.ini` and `policy.yaml` when applicable) into an immutable content-addressed ConfigMap, and maintains the informational `ExtraConfigHealthy` condition. It deletes no earlier revision; see [Artefact history](#artefact-history). A failed read of the policy ConfigMap or the managed cache's server list writes no ConfigMap and ends the pass. A section carrying a control character is not re-rendered: the step returns the artefacts the live API Deployment currently mounts, so the running pods keep their last-good config. Failures report through `SecretsReady` with the reason `ConfigError` | `SecretsReady` |
 | Database | Provisions and migrates the schema (MariaDB gate, `Database`/`User`/`Grant`, one `cinder-manage db sync` Job); a release bump instead runs the expand-migrate-contract flow; promotes `installedRelease`; sizes the SQL user's connection cap | `DatabaseReady` |
 | Scheduler | Ensures the `{name}-scheduler` Deployment. No Service, no PodDisruptionBudget, no autoscaling: the scheduler takes its work off the bus. `SchedulerReady` turns True only once every replica runs the current pod template; a rollout still in progress reports `WaitingForScheduler` and one past its progress deadline `ProgressDeadlineExceeded`, without ending the pass | `SchedulerReady` |
@@ -84,10 +85,10 @@ the conditions back before the status write.
 
 ## Conditions
 
-The aggregate `Ready` is True (reason `AllReady`) when all fifteen
+The aggregate `Ready` is True (reason `AllReady`) when all sixteen
 sub-conditions are True for the current generation and the pass succeeds. A
 missing, stale or unready condition gives `NotAllReady`, and a failed pass with
-all fifteen conditions current and true gives `ReconcileError`; see
+all sixteen conditions current and true gives `ReconcileError`; see
 [Ready aggregation](../operator-contracts.md#ready-aggregation). `ExtraConfigHealthy`
 is outside the aggregate: it reports on an overlay the user owns
 and must not depool a Cinder whose API serves fine.
@@ -96,6 +97,7 @@ and must not depool a Cinder whose API serves fine.
 | --- | --- | --- |
 | `SecretsReady` | `SecretsAvailable` | `TargetClusterUnavailable`, `SecretStoreNotReady`, `ClusterSecretStoreUnsupported`, `WaitingForDBCredentials`, `WaitingForServiceUserCredentials`, `WaitingForErrorTrackingDSN`, `WaitingForMessagingCredentials`, `MessagingServesNoTLS`, `MessagingCANotAvailable`, `TransportURLRejected`, `ConfigError`, `WaitingForTrustBundle` |
 | `DatabaseTLSReady` | `ServerVerified`, `CertificateIssued`, `ExternallyManaged`, `NotRequired` | `DatabaseNotFound`, `DatabaseServesNoTLS`, `WaitingForCABundle`, `CertificatePending`, `CertificateError`, `MissingCertificateRefs`, `DatabaseLookupFailed`, `CapabilityProbeFailed` |
+| `CacheTLSReady` | `ServerVerified`, `NotRequired` | `WaitingForCache`, `CacheServesNoTLS`, `CacheRequiresClientCertificate`, `CacheCANotAvailable`, `CacheBackendWithoutTLS`, `CacheTLSError` |
 | `BackendsReady` | `AllBackendsProjected`, `NoBackends` | `WaitingForBackends` |
 | `BackupBackendReady` | `BackupBackendProjected`, `NoBackupBackend` | `WaitingForBackupBackend`, `MultipleBackupBackends` |
 | `DatabaseReady` | `DatabaseSynced` | `ClusterNotReady`, `WaitingForDatabase`, `WaitingForConfig`, `ImageReleaseMismatch`, `DBSyncFailed`, `DBSyncInProgress`, `VersionParseError`, `DowngradeNotSupported`, `UpgradePathInvalid`, `UpgradeTargetChanged`, `ExpandInProgress`, `MigrateInProgress`, `UpgradeRollingUpdate`, `ContractInProgress`, `ExpandFailed`, `MigrateFailed`, `ContractFailed` |
@@ -416,6 +418,25 @@ The projection Secrets of a backend or backup target this Cinder no longer
 projects are swept whole by the Backends and BackupBackend steps, with no
 history, since they name an export the Cinder no longer serves.
 
+## Cache TLS
+
+Cinder takes the TLS of its cache connection from the Memcached that
+`spec.cache.clusterRef` names, or from the bundle a `servers` block names. The CacheTLS
+step reads both on the cluster of the pods and writes the answer to `status.cacheTLS`.
+While the cache is not ready for the block, `CacheTLSReady` is `False`, the step
+requeues after 15 s and ends the pass, and the pods keep their configuration. The step
+never falls back to clear text;
+[`tls.mode: disabled`](../keystone/keystone-crd.md#cachetlsspec) asks for it.
+
+With TLS, `cinder.conf` carries `[keystone_authtoken] use_oslo_cache = true` and a
+`[cache]` section with the servers, `socket_timeout`, `tls_enabled` and `tls_cafile`.
+With a clear-text connection the file has none of these options.
+
+The CA is mounted at `/etc/c5c3/cache-ca/ca.crt` in every pod that mounts the
+configuration. The pod templates of the API, scheduler, volume and backup Deployments
+carry its hash, so a new CA rolls them. Jobs and CronJobs mount the file without the
+hash.
+
 ## Trust bundle
 
 `spec.trustBundleSecretRef` names a Secret with a PEM bundle of CA certificates.
@@ -466,7 +487,7 @@ applied; the next pass stops at the gate.
 | --- | --- | --- |
 | 1s | `RequeueNextPass` | After a finalizer add, and after the `RollingUpdate` to `Contracting` flip |
 | 10s | `RequeueDeploymentPolling` | Deployment readiness polling, the rollout wait of every workload step, a rollout ListenerTLS waits for, and each stage of a detach |
-| 15s | `RequeueSecretPolling` | The secret-store and credential gates, every wait of the DatabaseTLS step, the wait of ListenerTLS for a certificate, the derived-Secret steps, an unresolvable target cluster, and the satellite controllers' projection backstop |
+| 15s | `RequeueSecretPolling` | The secret-store and credential gates, every wait of the DatabaseTLS and CacheTLS steps, the wait of ListenerTLS for a certificate, the derived-Secret steps, an unresolvable target cluster, and the satellite controllers' projection backstop |
 | 30s | `policyPolling` in `listenertls` | The wait of ListenerTLS for the Gateway to apply its policy |
 | 30s | `RequeueDatabaseWait` | The MariaDB gate, the db-sync wait, the config wait, and the finalizer hold on the pass that issued a MariaDB Delete |
 | 30s | `RequeueUpgradeWait` | The expand, migrate and contract phase Jobs |
@@ -497,8 +518,9 @@ Beyond the owned set it watches:
   `spec.secretRefs.name` field index (the union of
   `spec.database.secretRef.name`, `spec.serviceUser.secretRef.name`,
   `spec.messaging.secretRef.name`, `spec.messaging.tls.caBundleSecretRef.name`,
-  `spec.trustBundleSecretRef.name` and `spec.errorTracking.dsnSecretRef.name`) or own them through an owner
-  reference, and to the parent Cinder of every `CinderBackend` whose key Secret
+  `spec.trustBundleSecretRef.name`, `spec.errorTracking.dsnSecretRef.name`,
+  `spec.cache.tls.caBundleSecretRef.name` and `status.cacheTLS.caBundleSecretName`) or own them
+  through an owner reference, and to the parent Cinder of every `CinderBackend` whose key Secret
   they are, through the CinderBackend `spec.secretRefs.name` field index
   (`spec.rbd.keySecretRef.name`), and to the
   parent Cinder of the `CinderBackupBackend` whose key Secret they are, through
@@ -513,6 +535,9 @@ Beyond the owned set it watches:
   database outage reflects in `DatabaseReady` without waiting for a periodic
   requeue. A change of the MariaDB's `spec.tls` runs `DatabaseTLS` again at
   once.
+- Memcached, named by `spec.cache.clusterRef`, when the cluster serves the
+  kind. A changed `status.serverList` renders the configuration again, and a
+  change of `spec.security.tls` runs `CacheTLS` again.
 - Both the cluster-scoped `ClusterSecretStore` and the namespaced `SecretStore`
   a Cinder can select, so a store-backend outage reflects in `SecretsReady`.
   The `ClusterSecretStore` watch is not registered when the operator runs with

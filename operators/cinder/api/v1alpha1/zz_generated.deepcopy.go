@@ -535,6 +535,11 @@ func (in *CinderStatus) DeepCopyInto(out *CinderStatus) {
 		*out = new(types.MessagingTLSStatus)
 		**out = **in
 	}
+	if in.CacheTLS != nil {
+		in, out := &in.CacheTLS, &out.CacheTLS
+		*out = new(types.CacheTLSStatus)
+		**out = **in
+	}
 	if in.TLS != nil {
 		in, out := &in.TLS, &out.TLS
 		*out = new(types.ListenerTLSStatus)

@@ -102,6 +102,7 @@ FIGURES = {
             seq("Backends", "sets BackendsReady", "hands on the backends and shareHosts", "never ends the pass"),
             seq("BackupBackend", "sets BackupBackendReady", "hands on the backup backend", "never ends the pass"),
             seq("NetworkPolicy", "sets NetworkPolicyReady", "reads egressPort and the backends"),
+            seq("CacheTLS", "sets CacheTLSReady", "writes status.cacheTLS"),
             seq("Config", "reports through SecretsReady", "hands on configMapName"),
             seq("Database", "sets DatabaseReady", "reads configMapName and the backend count"),
             seq("Scheduler", "sets SchedulerReady", "reads the digests, egressPort and the trust bundle"),

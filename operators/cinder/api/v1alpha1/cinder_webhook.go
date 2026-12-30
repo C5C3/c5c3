@@ -325,6 +325,7 @@ func (w *CinderWebhook) validate(ctx context.Context, c *Cinder, oldExtraConfig 
 	allErrs = append(allErrs, validation.DynamicCredentialsRequireClusterRef(specPath.Child("database"), &c.Spec.Database)...)
 	allErrs = append(allErrs, validation.DatabaseTLS(specPath.Child("database"), &c.Spec.Database)...)
 	allErrs = append(allErrs, validation.CacheXOR(specPath.Child("cache"), &c.Spec.Cache)...)
+	allErrs = append(allErrs, validation.CacheTLS(specPath.Child("cache"), &c.Spec.Cache)...)
 	// spec.cache reaches the verbatim INI renderer the same way the typed fields
 	// below do: cache.ResolveServers derives the [coordination] backend_url and
 	// [keystone_authtoken] memcached_servers from spec.cache.servers or
