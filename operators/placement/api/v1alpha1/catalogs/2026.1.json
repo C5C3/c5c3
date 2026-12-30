@@ -49,6 +49,58 @@
         "auth_strategy"
       ]
     },
+    "cache": {
+      "deprecated": {
+        "dead_timeout": "[cache] hashclient_dead_timeout",
+        "hashclient_retry_delay": "[cache] hashclient_retry_timeout",
+        "memcache_password": "[cache] password",
+        "memcache_socket_timeout": "[cache] socket_timeout",
+        "memcache_username": "[cache] username",
+        "redis_password": "[cache] password",
+        "redis_socket_timeout": "[cache] socket_timeout",
+        "redis_username": "[cache] username"
+      },
+      "opts": [
+        "backend",
+        "backend_argument",
+        "backend_expiration_time",
+        "config_prefix",
+        "debug_cache_backend",
+        "enable_retry_client",
+        "enable_socket_keepalive",
+        "enabled",
+        "enforce_fips_mode",
+        "expiration_time",
+        "hashclient_dead_timeout",
+        "hashclient_retry_attempts",
+        "hashclient_retry_timeout",
+        "memcache_dead_retry",
+        "memcache_pool_connection_get_timeout",
+        "memcache_pool_flush_on_reconnect",
+        "memcache_pool_maxsize",
+        "memcache_pool_unused_timeout",
+        "memcache_sasl_enabled",
+        "memcache_servers",
+        "password",
+        "proxies",
+        "redis_db",
+        "redis_sentinel_service_name",
+        "redis_sentinels",
+        "redis_server",
+        "retry_attempts",
+        "retry_delay",
+        "socket_keepalive_count",
+        "socket_keepalive_idle",
+        "socket_keepalive_interval",
+        "socket_timeout",
+        "tls_allowed_ciphers",
+        "tls_cafile",
+        "tls_certfile",
+        "tls_enabled",
+        "tls_keyfile",
+        "username"
+      ]
+    },
     "cors": {
       "deprecated": {},
       "opts": [
@@ -103,6 +155,7 @@
         "service_token_roles_required",
         "service_type",
         "token_cache_time",
+        "use_oslo_cache",
         "www_authenticate_uri"
       ]
     },

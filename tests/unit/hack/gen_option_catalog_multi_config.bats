@@ -9,8 +9,9 @@
 # the oslo.log namespace all three list must reach the generator once. A
 # service that maps to a single path yields a generator config holding the
 # [DEFAULT] header and that file's namespace lines only. The deduplicated
-# union is also what the DROP_NAMESPACES filter consumes, so barbican's kmip
-# entry is checked here too. Without SOURCE_DIR the same files come from GitHub,
+# union is also what the DROP_NAMESPACES and ADD_NAMESPACES entries change, so
+# barbican's kmip namespace and the oslo.cache namespace of four services are
+# checked here too. Without SOURCE_DIR the same files come from GitHub,
 # and a download that fails for a moment is repeated.
 #
 # The script is exercised with a recording docker stub prepended to PATH: at
@@ -245,6 +246,55 @@ EOF
   require_gen_conf "$gen_conf"
   assert_file_not_matches "the kmip namespace is dropped" "$gen_conf" "kmip"
   assert_eq "the surviving namespaces keep their order" \
-    "namespace = barbican.common.config,namespace = oslo.log" \
+    "namespace = barbican.common.config,namespace = oslo.log,namespace = oslo.cache" \
     "$(grep '^namespace' "$gen_conf" | paste -sd, -)"
+}
+
+# namespaces_of <service> <path> <namespace>...
+# Runs the script for the service on a generator config at path that lists the
+# namespaces, and prints those of the config the generator gets, comma-joined.
+namespaces_of() {
+  local service="$1" path="$2" src_dir gen_conf namespace
+  shift 2
+  src_dir="$(mktemp -d "$BATS_TEST_TMPDIR/src.XXXXXX")" || fail_mktemp
+  gen_conf="$src_dir/gen.conf"
+  mkdir -p "$src_dir/$(dirname "$path")"
+  {
+    echo "[DEFAULT]"
+    for namespace in "$@"; do echo "namespace = $namespace"; done
+  } > "$src_dir/$path"
+  GEN_CONF_LOG="$gen_conf" SOURCE_DIR="$src_dir" run with_stubs \
+    bash "$GEN_CATALOG_SH" "$service" 2026.1 "ghcr.io/c5c3/$service:test"
+  require_gen_conf "$gen_conf"
+  sed -n 's/^namespace = //p' "$gen_conf" | paste -sd, -
+}
+
+@test "the generator config of four services names oslo.cache once" {
+  local service path
+  make_stubs
+  while read -r service path; do
+    soft assert_eq "$service gains the namespace" \
+      "$service.conf,oslo.log,oslo.cache" \
+      "$(namespaces_of "$service" "$path" "$service.conf" oslo.log)"
+    soft assert_eq "$service keeps one that upstream lists" \
+      "oslo.cache,$service.conf" \
+      "$(namespaces_of "$service" "$path" oslo.cache "$service.conf")"
+  done <<'EOF'
+glance etc/oslo-config-generator/glance-api.conf
+placement etc/placement/config-generator.conf
+barbican etc/oslo-config-generator/barbican.conf
+cinder tools/config/cinder-config-generator.conf
+EOF
+}
+
+@test "the generator config of the other services gains no namespace" {
+  local service path
+  make_stubs
+  while read -r service path; do
+    soft assert_eq "$service" "$service.conf,oslo.log" \
+      "$(namespaces_of "$service" "$path" "$service.conf" oslo.log)"
+  done <<'EOF'
+keystone config-generator/keystone.conf
+nova etc/nova/nova-config-generator.conf
+EOF
 }
