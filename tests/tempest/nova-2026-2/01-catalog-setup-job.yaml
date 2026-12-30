@@ -21,16 +21,14 @@
 # this leg names as its service user. Nova sends a service token beside the
 # user token on every call to Neutron and Glance ([service_user]
 # send_service_user_token = true, internal/common/keystoneauth), and
-# keystonemiddleware 13.0.0, the 2026.2 pin, answers 401 to a service token
-# that carries none of its [keystone_authtoken] service_token_roles ("service"
-# by default): service_token_roles_required moved to true in that release.
+# keystonemiddleware answers 401 to a service token that carries none of its
+# [keystone_authtoken] service_token_roles ("service" by default).
 # Without the grant every server show and delete fails
 # (NeutronAdminCredentialConfigurationInvalid in the nova-compute log).
 # keystone-manage bootstrap creates the role but assigns it to nobody, and the
 # ControlPlane grants it to every service account it registers
 # (operators/c5c3/internal/controller/builtin_registrations.go), so the leg
-# mirrors that grant. The 2026.1 leg runs keystonemiddleware 12, whose default
-# is false, and keeps the plain catalog Job.
+# mirrors that grant.
 #
 # It authenticates as the bootstrap admin (keystone-admin Secret) and every step
 # is idempotent, so a Job retry converges rather than erroring on a duplicate.

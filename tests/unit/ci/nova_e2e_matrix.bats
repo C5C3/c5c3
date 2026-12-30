@@ -1584,24 +1584,6 @@ STUB
     soft assert_eq "$dir names the catalog Job the workflow waits on" \
       "nova-tempest-catalog-setup" \
       "$(yq -r '.metadata.name' "$fixtures/01-catalog-setup-job.yaml")"
-    # From 2026.2 on, keystonemiddleware (13.0.0) answers 401 to a service
-    # token that carries none of its service_token_roles ("service" by
-    # default), and nova sends one beside the user token on every call to
-    # Neutron and Glance. The leg's CRs name the bootstrap admin as their
-    # service user, and bootstrap assigns that role to nobody, so the Job
-    # grants it; without it every server show and delete fails
-    # (NeutronAdminCredentialConfigurationInvalid in the nova-compute log).
-    case "$release" in
-      2026.1) ;;
-      *)
-        soft assert_file_matches "$dir grants the service role to the service user" \
-          "$fixtures/01-catalog-setup-job.yaml" \
-          "openstack role add --user admin --user-domain Default"
-        soft assert_file_matches "$dir grants it on the admin project" \
-          "$fixtures/01-catalog-setup-job.yaml" \
-          "project admin --project-domain Default service"
-        ;;
-    esac
     soft assert_eq "$dir names the image-seed Job the workflow waits on" \
       "nova-tempest-image-seed" \
       "$(yq -r '.metadata.name' "$fixtures/08-image-seed-job.yaml")"
@@ -1609,6 +1591,32 @@ STUB
       "nova-tempest-flavor-seed" \
       "$(yq -r '.metadata.name' "$fixtures/14-flavor-seed-job.yaml")"
   done <<<"$legs"
+}
+
+@test "every catalog Job of a Nova beside a Neutron grants the service role" {
+  # Nova sends a service token beside the user token on every call to Neutron,
+  # and keystonemiddleware answers 401 to one that carries none of its
+  # service_token_roles ("service" by default). The CRs of these fixtures name
+  # the bootstrap admin as their service user, and bootstrap assigns that role
+  # to nobody, so the Job grants it. The CRs of a directory decide whether its
+  # Job is checked, not the command the Job registers its services with. A Nova
+  # without a Neutron beside it needs no grant.
+  local cr dir catalog name checked=0
+  while IFS= read -r cr; do
+    [ -n "$cr" ] || continue
+    dir=$(dirname "$cr")
+    compgen -G "$dir/*-neutron-cr.yaml" >/dev/null || continue
+    checked=$((checked + 1))
+    name="${dir#"$PROJECT_ROOT"/}"
+    # Empty without a Job, which assert_file_matches reports.
+    catalog=$(compgen -G "$dir/*-catalog-setup-job.yaml") || true
+    soft assert_file_matches "$name grants the role to the service user" \
+      "$catalog" '^ *openstack role add --user admin --user-domain Default \\$'
+    # Anchored at the end: a trailing `|| true` would hide a refused grant.
+    soft assert_file_matches "$name grants service on the admin project" \
+      "$catalog" '^ *--project admin --project-domain Default service$'
+  done <<<"$(find "$PROJECT_ROOT/tests" -name '*-nova-cr.yaml' | LC_ALL=C sort)"
+  assert_gte "at least 16 directories hold a Nova and a Neutron" "$checked" 16
 }
 
 @test "every compute-stack suffix glob matches one fixture per directory" {

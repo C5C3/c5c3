@@ -61,6 +61,11 @@ compute. `release-upgrade` sits between the tiers with a Keystone and a
 Placement: the expand phase runs `nova-status upgrade check`, and that check
 reads Placement as an authenticated client.
 
+The catalog Job of the five suites also grants the role `service` to the
+bootstrap admin, the service user every CR of a suite names. Nova sends a
+service token on every call to Neutron and Glance, and keystonemiddleware
+answers 401 to a service token without that role.
+
 Each of those six Keystones has a Memcached CR of its own, applied from the
 same `00-keystone-cr.yaml` and named `<keystone>-cache`. Keystone caches the
 lookup of a user by name under a key that carries no instance identity, so two
@@ -475,17 +480,14 @@ renders reads `spec.openStackRelease`, so the suite asserts the same conditions,
 the same workload shapes and the same `nova.conf` against the 2026.2 image, and
 a difference between the two suites is the failure it exists to catch. The
 two suites are hand-maintained copies, and the helper CRs of this one run at
-2026.2 as well. Its catalog Job also grants the bootstrap admin the `service`
-role: Nova sends a service token on every call to Neutron and Glance, and
-keystonemiddleware 13.0.1, the 2026.2 pin, answers 401 to a service token
-without that role.
+2026.2 as well.
 
 **Steps:**
 
 | # | Step Name | Type | Details |
 | --- | --- | --- | --- |
 | 1 | Give the suite its vhost, then bring up Keystone | `script` (2m) + `apply` + `assert` | `broker-vhost.sh create nova-basic-2026-2 nova-basic-2026-2-messaging openstack` and `keystone-nova-basic-2026-2` Ready |
-| 2 | Register the four services in the catalog | `script` + `assert` | `01-catalog-setup-job.yaml`, which also grants the `service` role, `succeeded: 1` |
+| 2 | Register the four services in the catalog | `script` + `assert` | `01-catalog-setup-job.yaml`, `succeeded: 1` |
 | 3 | Bring up the four services the boot path depends on | `apply` + `assert` | `nova-basic-2026-2-ovn`, `neutron-nova-basic-2026-2`, `placement-nova-basic-2026-2`, `glance-nova-basic-2026-2` and `glance-nova-basic-2026-2-s3`, each Ready |
 | 4 | Seed the image the server boots from | `script` + `assert` | `08-image-seed-job.yaml`, `succeeded: 1` |
 | 5 | Assert the conditions, the children and the config | `apply` + `assert` (10m) + `script` | The same fifteen sub-conditions and children as `basic-deployment`, with `installedRelease: "2026.2"` and the API container pinned to `ghcr.io/c5c3/nova:2026.2`, so a release bump that forgot the tag fails here |
@@ -1295,7 +1297,7 @@ tests/e2e/nova/
 ├── basic-deployment/
 │   ├── chainsaw-test.yaml             Happy path on 2026.1 with a booted server
 │   ├── 00-keystone-cr.yaml            Keystone keystone-nova-basic
-│   ├── 01-catalog-setup-job.yaml      Compute, placement, image and network catalog rows
+│   ├── 01-catalog-setup-job.yaml      Catalog rows and the service role grant
 │   ├── 02-messaging-secret.yaml       Transport URL for the Neutron beside the Nova
 │   ├── 03-ovncentral-cr.yaml          OVNCentral nova-basic-ovn
 │   ├── 04-neutron-cr.yaml             Neutron neutron-nova-basic
@@ -1337,7 +1339,7 @@ tests/e2e/nova/
 ├── console-proxy/
 │   ├── chainsaw-test.yaml             Console URL, token handshake and rejection
 │   ├── 00-keystone-cr.yaml            Keystone keystone-nova-vnc
-│   ├── 01-catalog-setup-job.yaml      Catalog rows for this suite's services
+│   ├── 01-catalog-setup-job.yaml      Catalog rows and the service role grant
 │   ├── 02-messaging-secret.yaml       Transport URL for the Neutron beside the Nova
 │   ├── 03-ovncentral-cr.yaml          OVNCentral nova-vnc-ovn
 │   ├── 04-neutron-cr.yaml             Neutron neutron-nova-vnc
@@ -1353,7 +1355,7 @@ tests/e2e/nova/
 ├── db-archive/
 │   ├── chainsaw-test.yaml             The archive CronJob moves rows to the shadow tables
 │   ├── 00-keystone-cr.yaml            Keystone keystone-nova-archive
-│   ├── 01-catalog-setup-job.yaml      Catalog rows for this suite's services
+│   ├── 01-catalog-setup-job.yaml      Catalog rows and the service role grant
 │   ├── 02-messaging-secret.yaml       Transport URL for the Neutron beside the Nova
 │   ├── 03-ovncentral-cr.yaml          OVNCentral nova-archive-ovn
 │   ├── 04-neutron-cr.yaml             Neutron neutron-nova-archive
