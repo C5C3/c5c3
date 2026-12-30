@@ -6,7 +6,7 @@ quadrant: operator
 # Placement Reconciler Architecture
 
 The Placement controller runs the shared table-driven pipeline
-(`internal/common/reconcile`) with twelve sub-reconcilers. Every step is
+(`internal/common/reconcile`) with thirteen sub-reconcilers. Every step is
 instrumented under the `placement_operator` metrics prefix, and the first step to
 return a non-zero result or an error short-circuits the chain. Conditions and the
 requeue are persisted on every exit path through the shared status skeleton,
@@ -32,7 +32,7 @@ that CR's finalizer completes.
 
 ## Pipeline
 
-![The sub-reconciler pipeline of the Placement operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: NetworkPolicy, Secrets, ListenerTLS, DatabaseTLS, DBConnectionSecret, Config, Database, Deployment, then a parallel group of HTTPRoute, HealthCheck, HPA and VPA. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret and Config report through SecretsReady. Secrets hands on the digest of the service-user password and the trust bundle, DBConnectionSecret the digest of the DSN, and Config the name of the ConfigMap, which Database reads. Deployment reads the ConfigMap name, the two digests and the trust bundle and sets status.endpoint. DatabaseTLS writes status.databaseTLS, which DBConnectionSecret and every step that builds a pod read. ListenerTLS writes status.tls and hands on what the API serves, which Deployment and HealthCheck read. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions without ListenerTLSReady and writes the status only when it changed.](../../diagrams/service-placement-pipeline.svg)
+![The sub-reconciler pipeline of the Placement operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: NetworkPolicy, Secrets, ListenerTLS, DatabaseTLS, DBConnectionSecret, CacheTLS, Config, Database, Deployment, then a parallel group of HTTPRoute, HealthCheck, HPA and VPA. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret and Config report through SecretsReady. Secrets hands on the digest of the service-user password and the trust bundle, DBConnectionSecret the digest of the DSN, and Config the name of the ConfigMap, which Database reads. Deployment reads the ConfigMap name, the two digests and the trust bundle and sets status.endpoint. DatabaseTLS writes status.databaseTLS, which DBConnectionSecret and every step that builds a pod read. CacheTLS writes status.cacheTLS, which Config and every step that builds a pod read. ListenerTLS writes status.tls and hands on what the API serves, which Deployment and HealthCheck read. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions without ListenerTLSReady and writes the status only when it changed.](../../diagrams/service-placement-pipeline.svg)
 
 The figure draws the pattern the Keystone operator set: a lane of steps that
 ends the pass at the first requeue or error, and a group whose members all run.
@@ -46,6 +46,7 @@ describes that pattern in full.
 | ListenerTLS | Compares [`spec.tls`](../keystone/keystone-crd.md#listenertlsspec) with the live Deployment, requests the certificate of the listener, picks the protocols the API serves next and writes what every pod serves to `status.tls` | `ListenerTLSReady`, not in `Ready` |
 | DatabaseTLS | Resolves the TLS of the database connection from the MariaDB `spec.database.clusterRef` names or from `spec.database.tls`, issues the client certificate and writes the result to `status.databaseTLS`. [Resolution](../keystone/keystone-crd.md#database-tls-resolution) lists the rules | `DatabaseTLSReady` |
 | DBConnectionSecret | Creates the pymysql DSN in the derived `{name}-db-connection` Secret and digests it; **reports through `SecretsReady`** | `SecretsReady` |
+| CacheTLS | Resolves the TLS of the cache connection from the Memcached `spec.cache.clusterRef` names or from `spec.cache.tls` and writes the result to `status.cacheTLS`. [Resolution](../keystone/keystone-crd.md#cache-tls-resolution) lists the rules | `CacheTLSReady` |
 | Config | Renders `placement.conf` (plus `policy.yaml` / `logging.conf` when applicable) into an immutable content-addressed ConfigMap and records the `ExtraConfigHealthy` guard. The history is pruned down to three only once the pass has converged. **Reports through `SecretsReady`** (failure reason `ConfigError`) | `SecretsReady` |
 | Database | Provisions the schema (MariaDB cluster gate, `Database`/`User`/`Grant` in managed mode), gates the requested release against the installed one, runs the `{name}-db-sync` Job, and promotes `installedRelease` | `DatabaseReady` |
 | Deployment | Ensures the API Deployment, Service (port 8778), and PDB, narrows the Service selector to the API component once the rollout has converged, and stamps `status.endpoint` once every replica runs the current pod template (`deployment.RolledOut`); until then `DeploymentReady` stays `False` with `WaitingForDeployment` | `DeploymentReady` |
@@ -70,16 +71,17 @@ autoscaling still resolves the aggregate through the `NotRequired` reasons.
 
 ## Conditions
 
-The aggregate `Ready` condition is `True` (reason `AllReady`) when all nine
+The aggregate `Ready` condition is `True` (reason `AllReady`) when all ten
 sub-conditions are `True` for the current generation and the pass succeeds. A
 missing, stale or unready condition gives `NotAllReady`, and a failed pass with
-all nine conditions current and true gives `ReconcileError`; see
+all ten conditions current and true gives `ReconcileError`; see
 [Ready aggregation](../operator-contracts.md#ready-aggregation).
 
 | Type | True reasons | False reasons |
 | --- | --- | --- |
 | `SecretsReady` | `SecretsAvailable` | `TargetClusterUnavailable`, `SecretStoreNotReady`, `ClusterSecretStoreUnsupported`, `WaitingForDBCredentials`, `WaitingForServiceUserCredentials`, `WaitingForErrorTrackingDSN`, `ConfigError`, `WaitingForTrustBundle` |
 | `DatabaseTLSReady` | `ServerVerified`, `CertificateIssued`, `ExternallyManaged`, `NotRequired` | `DatabaseNotFound`, `DatabaseServesNoTLS`, `WaitingForCABundle`, `CertificatePending`, `CertificateError`, `MissingCertificateRefs`, `DatabaseLookupFailed`, `CapabilityProbeFailed` |
+| `CacheTLSReady` | `ServerVerified`, `NotRequired` | `WaitingForCache`, `CacheServesNoTLS`, `CacheRequiresClientCertificate`, `CacheCANotAvailable`, `CacheBackendWithoutTLS`, `CacheTLSError` |
 | `DatabaseReady` | `DatabaseSynced` | `ClusterNotReady`, `WaitingForDatabase`, `DBSyncInProgress`, `DBSyncFailed`, `VersionParseError`, `DowngradeNotSupported`, `UpgradePathInvalid`, `ImageReleaseMismatch` |
 | `DeploymentReady` | `DeploymentReady` | `WaitingForDeployment` |
 | `PlacementAPIReady` | `APIHealthy` | `APIUnhealthy`, `EndpointNotReady`, `HealthCheckTimeout`, `ConnectionFailed`, `HealthCheckFailed`, `WaitingForTrustBundle` |
@@ -272,6 +274,24 @@ on, the default from Kubernetes 1.35. Without it, the hold ends once the
 rollout has finished and the replica count is down, while a pod on its way out
 can still hold its connections.
 
+## Cache TLS
+
+Placement takes the TLS of its cache connection from the Memcached that
+`spec.cache.clusterRef` names, or from the bundle a `servers` block names. The CacheTLS
+step reads both on the cluster of the pods and writes the answer to `status.cacheTLS`.
+While the cache is not ready for the block, `CacheTLSReady` is `False`, the step
+requeues after 15 s and ends the pass, and the pods keep their configuration. The step
+never falls back to clear text;
+[`tls.mode: disabled`](../keystone/keystone-crd.md#cachetlsspec) asks for it.
+
+With TLS, `placement.conf` carries `[keystone_authtoken] use_oslo_cache = true` and a
+`[cache]` section with the servers, `socket_timeout`, `tls_enabled` and `tls_cafile`.
+With a clear-text connection the file has none of these options.
+
+The CA is mounted at `/etc/c5c3/cache-ca/ca.crt` in every pod that mounts the
+configuration. The pod template of the API Deployment carries its hash, so a new CA
+rolls the pods. The Jobs of a Placement mount the file without the hash.
+
 ## Trust bundle
 
 `spec.trustBundleSecretRef` names a Secret with a PEM bundle of CA certificates.
@@ -320,7 +340,7 @@ next pass stops at the gate.
 | Interval | Used by |
 | --- | --- |
 | 10s | Deployment readiness polling, HTTPRoute acceptance, health-check retry, a rollout ListenerTLS waits for |
-| 15s | ESO secret-gate polling (Secrets, DBConnectionSecret), the wait for the trust bundle, every wait of DatabaseTLS, and the wait of ListenerTLS for a certificate |
+| 15s | ESO secret-gate polling (Secrets, DBConnectionSecret), the wait for the trust bundle, every wait of DatabaseTLS and CacheTLS, and the wait of ListenerTLS for a certificate |
 | 30s | MariaDB and db-sync database wait, the wait of ListenerTLS for the Gateway to apply its policy, and the finalizer hold on the pass that issued a MariaDB Delete |
 | 30s TTL | Health-probe cache (a passing `/` probe is reused within the TTL); a converged pass requeues when the entry expires, so the API is probed again |
 
@@ -393,7 +413,8 @@ Beyond the owned set it watches:
 - **Secrets**, mapped to the Placement CRs that reference them. The
   `spec.secretRefs.name` field index holds the deduplicated union of
   `spec.serviceUser.secretRef.name`, `spec.database.secretRef.name`,
-  `spec.trustBundleSecretRef.name` and `spec.errorTracking.dsnSecretRef.name`,
+  `spec.trustBundleSecretRef.name`, `spec.errorTracking.dsnSecretRef.name`,
+  `spec.cache.tls.caBundleSecretRef.name` and `status.cacheTLS.caBundleSecretName`,
   so a Secret event resolves in one lookup instead of listing every Placement in
   the namespace. ESO-managed Secrets are owned by the ExternalSecret controller,
   so an owner-reference watch alone would never match them.
@@ -410,6 +431,9 @@ Beyond the owned set it watches:
   database outage reflects in `DatabaseReady` without waiting for the periodic
   requeue. A change of the MariaDB's `spec.tls` runs `DatabaseTLS` again at
   once.
+- **Memcached**, named by `spec.cache.clusterRef`, when the cluster serves the
+  kind. A changed `status.serverList` renders the configuration again, and a
+  change of `spec.security.tls` runs `CacheTLS` again.
 - Both the cluster-scoped `ClusterSecretStore` and the namespaced `SecretStore` a
   Placement can select, so a store-backend outage reflects in `SecretsReady` as
   soon as ESO flips the store's Ready condition. A Placement that omits

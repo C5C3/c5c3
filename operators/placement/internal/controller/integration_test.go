@@ -418,3 +418,26 @@ func TestIntegration_ListenerTLS_WalksToHTTPSAndBack(t *testing.T) {
 		},
 	}.Run(t, ctx)
 }
+
+// TestIntegration_CacheTLS_FollowsTheMemcached gives the Memcached of a running
+// Placement TLS. The pods keep their clear-text connection until the CR says that it
+// wants TLS and the Memcached serves it.
+func TestIntegration_CacheTLS_FollowsTheMemcached(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+
+	c, ctx, _ := setupEnvTestWithController(t)
+	ns := createTestNamespace(t, ctx, c)
+	createPlacementPrerequisites(t, ctx, c, ns)
+	g.Expect(c.Create(ctx, commontestutil.CacheTLSServer(ns, "memcached", false))).To(Succeed(), "create the Memcached")
+	placement := integrationPlacement("placement", ns)
+	placement.Spec.Cache = commonv1.CacheSpec{
+		Backend: commonv1.DefaultCacheBackend, ClusterRef: &corev1.LocalObjectReference{Name: "memcached"},
+		TLS: &commonv1.CacheTLSSpec{Mode: commonv1.CacheTLSModeDisabled},
+	}
+	g.Expect(c.Create(ctx, placement)).To(Succeed(), "create Placement CR")
+
+	commontestutil.ExpectCacheTLSFollowsMemcached(t, ctx, commontestutil.CacheTLSFollow{
+		Client: c, CR: placement, Memcached: "memcached", Deployment: "placement",
+	})
+}

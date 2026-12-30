@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
@@ -259,7 +260,7 @@ func buildPlacementDeployment(placement *placementv1alpha1.Placement, configMapN
 		Labels:         componentLabels(placement, naming.ComponentAPI),
 		SelectorLabels: selectorLabels(placement),
 		Annotations:    map[string]string{deployment.SQLConnectionCapAnnotation: placementConnectionCapSizing(placement)},
-		PodAnnotations: trust.PodAnnotations(placementPodAnnotations(dsnDigest, authtokenDigest)),
+		PodAnnotations: cache.CAHashAnnotations(trust.PodAnnotations(placementPodAnnotations(dsnDigest, authtokenDigest)), placement.Status.CacheTLS),
 		Deployment:     &placement.Spec.Deployment,
 		Autoscaling:    placement.Spec.Autoscaling,
 		DefaultMemory:  placementAPIMemory(placement),
@@ -347,6 +348,8 @@ func buildPlacementDeployment(placement *placementv1alpha1.Placement, configMapN
 			deploy.Spec.Template.Spec.Containers[0].VolumeMounts, tlsMount,
 		)
 	}
+	pod := &deploy.Spec.Template.Spec
+	pod.Volumes, pod.Containers[0].VolumeMounts = cache.AppendCAVolume(pod.Volumes, pod.Containers[0].VolumeMounts, placement.Status.CacheTLS)
 	trust.ApplyToPodSpec(&deploy.Spec.Template.Spec)
 	return deploy
 }

@@ -385,6 +385,15 @@ func TestPlacementValidateCreate_RejectionTable(t *testing.T) {
 			wantSub: "spec.cache.clusterRef.name",
 		},
 		{
+			name: "cache servers with verify-full and no CA bundle rejected",
+			mutate: func(o *Placement) {
+				o.Spec.Cache.ClusterRef = nil
+				o.Spec.Cache.Servers = []string{"memcached-0:11211"}
+				o.Spec.Cache.TLS = &commonv1.CacheTLSSpec{Mode: commonv1.CacheTLSModeVerifyFull}
+			},
+			wantSub: "spec.cache.tls.caBundleSecretRef: Required value",
+		},
+		{
 			name: "perLoggerLevels logger name with a newline rejected",
 			mutate: func(o *Placement) {
 				o.Spec.Logging = &LoggingSpec{PerLoggerLevels: map[string]string{
@@ -1353,5 +1362,8 @@ func TestPlacementValidate_RefusesOptionsThatSkipVerification(t *testing.T) {
 			return cr
 		},
 		testutil.RejectedOption{Section: "keystone_authtoken", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+		testutil.RejectedOption{Section: "keystone_authtoken", Key: "use_oslo_cache", Value: "false", Owner: "spec.cache.tls"},
+		testutil.RejectedOption{Section: "cache", Key: "tls_enabled", Value: "false", Owner: "spec.cache.tls"},
+		testutil.RejectedOption{Section: "cache", Key: "tls_cafile", Value: "/tmp/ca.crt", Owner: "spec.cache.tls"},
 	)
 }

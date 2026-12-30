@@ -13,8 +13,9 @@ import "github.com/c5c3/cobaltcore/internal/common/config"
 // Two rules govern what belongs here:
 //
 //   - The registry is static. Conditionally rendered keys — the
-//     [keystone_authtoken] region_name / memcached_servers pair, which
-//     keystoneauth.Section emits only for a CR that configures them, the
+//     [keystone_authtoken] region_name / memcached_servers / use_oslo_cache
+//     keys, which keystoneauth.Section emits only for a CR that configures them,
+//     the [cache] section, which is rendered only for a cache with TLS, the
 //     [DEFAULT] default_log_levels / log_config_append pair, which the renderer
 //     emits only for a CR that sets spec.logging.perLoggerLevels or selects the
 //     json format, and the [oslo_policy] policy_file, which is injected only
@@ -25,15 +26,19 @@ import "github.com/c5c3/cobaltcore/internal/common/config"
 //   - An entry is Reported (honored-but-surfaced through the ExtraConfigHealthy
 //     condition) unless honoring the override would already have done the damage
 //     by the time the condition surfaces it. The Rejected entries are
-//     [keystone_authtoken] password and insecure, and auth_strategy in both of
-//     its spellings, blocked by the validating webhook at admission.
+//     [keystone_authtoken] password and insecure, auth_strategy in both of its
+//     spellings, and the three keys that decide on the TLS of the token cache:
+//     [keystone_authtoken] use_oslo_cache and [cache] tls_enabled and
+//     tls_cafile. The validating webhook blocks them at admission.
 
 // OwnedConfigKeys is the registry of placement.conf keys the operator owns.
 // Reported entries are honored-but-surfaced when overridden in spec.extraConfig;
-// the Rejected entries ([keystone_authtoken] password and insecure, and both
-// auth_strategy spellings) are blocked at admission instead. The [keystone_authtoken] entries
-// mirror the map keystoneauth.Section renders, and [oslo_policy] policy_file
-// mirrors what config.InjectOsloPolicyConfig injects.
+// the Rejected entries ([keystone_authtoken] password, insecure and
+// use_oslo_cache, [cache] tls_enabled and tls_cafile, and both auth_strategy
+// spellings) are blocked at admission instead. The [keystone_authtoken] entries
+// mirror the map keystoneauth.Section renders, the [cache] entries the one
+// cache.OsloSection renders, and [oslo_policy] policy_file mirrors what
+// config.InjectOsloPolicyConfig injects.
 var OwnedConfigKeys = []config.OwnedKey{
 	// [DEFAULT]
 	{Section: "DEFAULT", Key: "use_stderr", OwnedBy: "operator-computed"},
@@ -86,6 +91,18 @@ var OwnedConfigKeys = []config.OwnedKey{
 	// ConfigMap before the ExtraConfigHealthy condition could surface it.
 	{Section: "keystone_authtoken", Key: "password", Rejected: true, OwnedBy: "spec.serviceUser.secretRef", Impact: "the middleware password is env-injected via OS_KEYSTONE_AUTHTOKEN__PASSWORD; a file override is ignored at runtime and leaks credential material into a namespace-readable ConfigMap"},
 	{Section: "keystone_authtoken", Key: "insecure", Rejected: true, OwnedBy: "spec.trustBundleSecretRef", Impact: "true turns off the verification of the Keystone certificate, so any server on the way to it can answer in its place"},
+	{Section: "keystone_authtoken", Key: "use_oslo_cache", Rejected: true, OwnedBy: "spec.cache.tls", Impact: "the middleware reaches a Memcached with TLS only through the [cache] section, so false drops the token cache every process shares"},
+
+	// [cache] is rendered only while status.cacheTLS is enabled: the token cache
+	// of the middleware then takes its connection from here. The two TLS keys are
+	// Rejected, because an override turns off the encryption or the verification
+	// of the cache. The renderer drops them from a CR that was stored with them.
+	{Section: "cache", Key: "enabled", OwnedBy: "spec.cache", Impact: "with the cache off every request re-validates its token against Keystone"},
+	{Section: "cache", Key: "backend", OwnedBy: "spec.cache.backend"},
+	{Section: "cache", Key: "memcache_servers", OwnedBy: "spec.cache"},
+	{Section: "cache", Key: "socket_timeout", OwnedBy: "operator-computed", Impact: "every request thread waits out the timeout while Memcached does not answer, so a longer one stalls more requests during a Memcached outage"},
+	{Section: "cache", Key: "tls_enabled", Rejected: true, OwnedBy: "spec.cache.tls", Impact: "it follows the TLS of the Memcached, so an override either drops the encryption or fails every call to the cache"},
+	{Section: "cache", Key: "tls_cafile", Rejected: true, OwnedBy: "spec.cache.tls", Impact: "the operator mounts the CA bundle at this path; another path trusts a certificate authority the cache block does not name"},
 
 	// [oslo_policy]
 	{Section: "oslo_policy", Key: "policy_file", OwnedBy: "operator-computed"},

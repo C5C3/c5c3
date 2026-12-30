@@ -207,6 +207,7 @@ func (w *PlacementWebhook) validate(
 	allErrs = append(allErrs, validation.DynamicCredentialsRequireClusterRef(specPath.Child("database"), &p.Spec.Database)...)
 	allErrs = append(allErrs, validation.DatabaseTLS(specPath.Child("database"), &p.Spec.Database)...)
 	allErrs = append(allErrs, validation.CacheXOR(specPath.Child("cache"), &p.Spec.Cache)...)
+	allErrs = append(allErrs, validation.CacheTLS(specPath.Child("cache"), &p.Spec.Cache)...)
 	// spec.cache reaches the verbatim INI renderer the same way the typed fields
 	// below do: cache.ResolveServers derives [keystone_authtoken].memcached_servers
 	// from spec.cache.servers or spec.cache.clusterRef.name. This is the

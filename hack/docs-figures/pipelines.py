@@ -69,6 +69,7 @@ FIGURES = {
             seq("ListenerTLS", "sets ListenerTLSReady, which Ready leaves out", "writes status.tls", "hands on what the API serves"),
             seq("DatabaseTLS", "sets DatabaseTLSReady", "writes status.databaseTLS"),
             seq("DBConnectionSecret", "reports through SecretsReady", "hands on dsnDigest"),
+            seq("CacheTLS", "sets CacheTLSReady", "writes status.cacheTLS"),
             seq("Config", "reports through SecretsReady", "hands on configMapName"),
             seq("Database", "sets DatabaseReady", "reads configMapName"),
             seq("Deployment", "sets DeploymentReady", "reads configMapName, the two digests and the trust bundle", "sets status.endpoint"),
