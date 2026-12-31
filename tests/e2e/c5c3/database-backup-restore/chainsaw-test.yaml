@@ -1,0 +1,446 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Chainsaw E2E test for the dumps of a managed MariaDB and the DatabaseRestore.
+# Its ControlPlane has a Keystone and a Placement on one MariaDB. The suite
+# checks in this order:
+#
+#   1. A DUMP       A Job made from the CronJob completes, and the condition, the
+#                   status and the metric show it. The API server admits the pod
+#                   of the CronJob with and without an S3 bucket.
+#   2. VERIFY       A DatabaseRestore in mode Verify reads the dump and leaves
+#                   the Deployments and their pods as they are.
+#   3. PLACEMENT    A restore of Placement alone brings a deleted resource class
+#                   back and removes one that was created after the dump.
+#   4. ACCOUNTS     A restore of Keystone from a dump that is older than the
+#                   credential of the admin and the password of Placement ends
+#                   with both of them signing in.
+#   5. UPGRADE      An upgrade waits for its dump, whose header names the release
+#                   before it.
+#   6. THE WAY BACK The webhook refuses the older release, admits it once the dump
+#                   is verified, and both services run it after the restore. No
+#                   pod of the newer release starts after the import.
+#   7. LOST VOLUME  The MariaDB is rebuilt on an empty volume. The next dump
+#                   fails with SchemaMissing, and a restore brings both services
+#                   back.
+#   8. THE CLAIM    The volume of the dumps is still there after the
+#                   ControlPlane was deleted.
+#
+# The unit and envtests in operators/c5c3/internal/controller cover each step of
+# a restore, its failures and S3, whose bucket has to speak https. This suite
+# covers what only live services show: that the data, the credentials and the
+# release are the ones of the dump, and that every Job runs under the restricted
+# Pod Security profile, which the namespace of the plane enforces.
+#
+# ── Its own ControlPlane, and the two seeds it needs ─────────────────────────
+# Like messaging-tls, the suite brings up its plane in chainsaw's ephemeral
+# namespace, because the webhook admits one ControlPlane per namespace. It seeds
+# the per-CR admin password and the database-engine roles with the scripts
+# deploy-infra runs.
+#
+# ── Presence guard ───────────────────────────────────────────────────────────
+# Mirrors the sibling c5c3 suites. The e2e-operator c5c3 matrix leg runs this
+# whole directory on a cluster carrying the stack's CRDs but none of its
+# operators, so the guard prints a SKIP line and exits 0 there, and the scripts
+# after it find no ControlPlane. E2E_REQUIRE_CONTROLPLANE_STACK=true flips the
+# guard from SKIP to a hard failure on the e2e-controlplane job, which IS meant
+# to carry the stack.
+---
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: c5c3-database-backup-restore
+spec:
+  # The bring-up of two services with the first dump, the metrics, five restores
+  # with an upgrade between them, and a bounded teardown: 25 + 2 + 45 + catch +
+  # finally + cleanup = 90m, the number
+  # .github/workflows/ci-e2e-controlplane.yaml budgets against.
+  timeouts:
+    assert: 5m
+    exec: 45m
+    cleanup: 8m
+  steps:
+  - try:
+    - script:
+        timeout: 25m
+        # Chainsaw defaults to `sh`, which rejects `set -o pipefail`.
+        shell: bash
+        content: |
+          set -euo pipefail
+          . ./suite.sh
+
+          REQUIRE_STACK="${E2E_REQUIRE_CONTROLPLANE_STACK:-false}"
+          skip_or_fail() { # <reason...>
+            if [ "${REQUIRE_STACK}" = "true" ]; then
+              echo "ERROR: $*"
+              echo "       E2E_REQUIRE_CONTROLPLANE_STACK=true — the ControlPlane"
+              echo "       stack is required on this job, so this is a hard failure."
+              exit 1
+            fi
+            echo "SKIP: $*"
+            exit 0
+          }
+
+          # ── Presence guard ────────────────────────────────────────────────
+          missing=""
+          for crd in \
+            controlplanes.c5c3.io \
+            databaserestores.c5c3.io \
+            credentialrotations.c5c3.io \
+            keystoneservices.c5c3.io \
+            keystones.keystone.openstack.c5c3.io \
+            placements.placement.openstack.c5c3.io \
+            mariadbs.k8s.mariadb.com \
+            memcacheds.memcached.c5c3.io \
+            applicationcredentials.openstack.k-orc.cloud \
+            users.openstack.k-orc.cloud \
+            projects.openstack.k-orc.cloud \
+            roles.openstack.k-orc.cloud \
+            roleassignments.openstack.k-orc.cloud \
+            services.openstack.k-orc.cloud \
+            endpoints.openstack.k-orc.cloud \
+            domains.openstack.k-orc.cloud \
+            regions.openstack.k-orc.cloud \
+            externalsecrets.external-secrets.io \
+            pushsecrets.external-secrets.io \
+            secretstores.external-secrets.io \
+            certificates.cert-manager.io; do
+            if ! kubectl get crd "$crd" >/dev/null 2>&1; then
+              missing="${missing} ${crd}"
+            fi
+          done
+          if [ -n "${missing}" ]; then
+            skip_or_fail "required CRDs not present:${missing}"
+          fi
+          if ! kubectl get clustersecretstore openbao-cluster-store >/dev/null 2>&1; then
+            skip_or_fail "openbao-cluster-store ClusterSecretStore not present."
+          fi
+          if ! kubectl get pod openbao-0 -n shared-services >/dev/null 2>&1; then
+            skip_or_fail "shared-services/openbao-0 not present."
+          fi
+          # The CRDs alone do not prove the stack: the e2e-operator (c5c3) leg
+          # installs them without the sibling operators. The probe captures via
+          # command substitution and retries, so a transient apiserver error is
+          # not read as "no pods".
+          operator_running() { # <app.kubernetes.io/name label value>
+            local pods
+            for _ in 1 2 3 4 5; do
+              if pods="$(kubectl get pods -A -l "app.kubernetes.io/name=$1" --no-headers 2>/dev/null)" \
+                && [ -n "${pods}" ]; then
+                return 0
+              fi
+              sleep 2
+            done
+            return 1
+          }
+          for operator in keystone-operator placement-operator c5c3-operator; do
+            if ! operator_running "${operator}"; then
+              skip_or_fail "no ${operator} is running; the cluster carries the stack's CRDs only."
+            fi
+          done
+
+          # The two bootstrap scripts read the root token from their
+          # environment.
+          export BAO_TOKEN
+          BAO_TOKEN="$(kubectl get secret openbao-init-keys -n shared-services \
+            -o jsonpath='{.data.init-output}' | base64 -d | jq -r '.root_token')"
+          if [ -z "${BAO_TOKEN}" ] || [ "${BAO_TOKEN}" = "null" ]; then
+            skip_or_fail "could not extract the OpenBao root token."
+          fi
+          echo "OK: prerequisites present — running the database-backup-restore suite."
+
+          # ── Bring-up ──────────────────────────────────────────────────────
+          # Every pod of the plane, and with them every Job on the volume of the
+          # dumps, is admitted under the restricted profile.
+          kubectl label namespace "${CP_NS}" --overwrite \
+            pod-security.kubernetes.io/enforce=restricted pod-security.kubernetes.io/enforce-version=latest
+          KORC_CONTROLPLANES="${CP_NS}/${CP_NAME}" \
+            ../../../../deploy/bases/shared-openbao/bootstrap/write-bootstrap-secrets.sh
+          kubectl apply -n "${CP_NS}" -f 00-controlplane-cr.yaml
+          wait_cp_condition InfrastructureReady 600
+          kubectl wait "mariadb/${MARIADB}" -n "${CP_NS}" --for=condition=Ready --timeout=120s
+          ../../../../deploy/bases/shared-openbao/bootstrap/setup-database-tenant.sh "${CP_NS}" "${CP_NAME}"
+          unset BAO_TOKEN
+          echo "OK: the database-engine roles are onboarded."
+          wait_cp_condition Ready 900
+
+          # ── 1. A dump ─────────────────────────────────────────────────────
+          wait_until "the dumps are scheduled" 60 \
+            condition_is "controlplane/${CP_NAME}" DatabaseBackupReady True BackupScheduled
+          assert_eq "the CronJob is not suspended" "false" "$(field "cronjob/${BACKUP}" '{.spec.suspend}')"
+          assert_eq "the volume of the dumps names its MariaDB" "${MARIADB}" \
+            "$(field "pvc/${BACKUP}" '{.metadata.labels.c5c3\.io/database-backup}')"
+          assert_eq "no dump is listed before the first run" "" "$(backup_field .dumps)"
+
+          # The API server decides on the pod of the CronJob without starting it.
+          # The refusal at the end shows that the namespace does enforce the
+          # profile.
+          dry_run_pod() { # <jq filter>
+            kubectl get cronjob "${BACKUP}" -n "${CP_NS}" -o json \
+              | jq "{apiVersion: \"v1\", kind: \"Pod\", metadata: {name: \"dump-dry-run\"},
+                  spec: .spec.jobTemplate.spec.template.spec} | $1" \
+              | kubectl create -n "${CP_NS}" --dry-run=server -f -
+          }
+          containers_are() { # <names of the init containers and the containers>
+            local names
+            names="$(field "cronjob/${BACKUP}" \
+              '{.spec.jobTemplate.spec.template.spec.initContainers[*].name} {.spec.jobTemplate.spec.template.spec.containers[*].name}')"
+            echo "containers '${names}'"
+            [ "${names}" = "$1" ]
+          }
+          assert_eq "the CronJob writes the dump" "containers ' dump'" "$(containers_are ' dump')"
+          dry_run_pod . || fail "the pod of a dump is refused"
+          kubectl create secret generic backup-bucket -n "${CP_NS}" \
+            --from-literal=access-key-id=nobody --from-literal=secret-access-key=nothing
+          kubectl patch controlplane "${CP_NAME}" -n "${CP_NS}" --type merge -p '{"spec":{"infrastructure":{"databaseBackup":
+            {"s3":{"endpoint":"https://bucket.example","bucket":"dumps","credentialsSecretRef":{"name":"backup-bucket"}}}}}}'
+          wait_until "the CronJob uploads the dump" 120 containers_are 'dump upload'
+          dry_run_pod . || fail "the pod of a dump with an upload is refused"
+          if refusal="$(dry_run_pod '.spec.containers[0].securityContext.allowPrivilegeEscalation = true' 2>&1)"; then
+            fail "the namespace admits a pod the restricted profile forbids"
+          fi
+          [[ "${refusal}" == *'violates PodSecurity "restricted:latest"'* ]] || fail "the pod is refused for another reason: ${refusal}"
+          echo "OK: the API server admits the pod of a dump with and without the upload"
+          kubectl patch controlplane "${CP_NAME}" -n "${CP_NS}" --type merge \
+            -p '{"spec":{"infrastructure":{"databaseBackup":{"s3":null}}}}'
+          wait_until "the CronJob writes the dump alone again" 120 containers_are ' dump'
+
+          resource_class create CUSTOM_IN_THE_DUMP
+          good_dump first
+          wait_until "the condition stays true after the run" 60 \
+            condition_is "controlplane/${CP_NAME}" DatabaseBackupReady True BackupScheduled
+    - script:
+        timeout: 120s
+        shell: bash
+        content: |
+          set -euo pipefail
+          if ! kubectl get controlplane cp -n "${NAMESPACE}" >/dev/null 2>&1; then
+            echo "SKIP: the presence guard created no ControlPlane."
+            exit 0
+          fi
+          ../../lib/assert-operator-metric-families.sh c5c3-system c5c3-operator c5c3_operator \
+            "c5c3_operator_database_backup_total{controlplane=\"cp\",namespace=\"${NAMESPACE}\",database=\"${NAMESPACE}/openstack-db\",reason=\"scheduled\",result=\"succeeded\"}" \
+            "c5c3_operator_database_backup_duration_seconds_count{controlplane=\"cp\",namespace=\"${NAMESPACE}\",database=\"${NAMESPACE}/openstack-db\"}"
+    - script:
+        timeout: 45m
+        shell: bash
+        content: |
+          set -euo pipefail
+          . ./suite.sh
+          . ../full-controlplane-keystone/pre-upgrade-backup.sh
+          if ! kubectl get controlplane "${CP_NAME}" -n "${CP_NS}" >/dev/null 2>&1; then
+            echo "SKIP: the presence guard created no ControlPlane."
+            exit 0
+          fi
+          FROM_RELEASE=2026.1
+          TO_RELEASE=2026.2
+          FIRST_DUMP="$(backup_field '.dumps[0].file')"
+          FIRST_TAKEN_AT="$(backup_field '.dumps[0].takenAt')"
+
+          # ── 2. Verify ─────────────────────────────────────────────────────
+          BEFORE="$(deployments)"
+          create_restore verify Verify "$(date -u +%Y-%m-%dT%H:%M:%SZ)" keystone placement
+          wait_restore verify Verified 300
+          assert_eq "the restore chose the newest dump" "${FIRST_DUMP}" "$(field databaserestore/verify '{.status.dumps[0].file}')"
+          assert_eq "the header names both services" "keystone=${FROM_RELEASE} placement=${FROM_RELEASE}" \
+            "$(field databaserestore/verify '{range .status.dumps[0].releases[*]}{.service}={.release} {end}' | xargs)"
+          assert_eq "a dump of the running release allows no return" "" "$(field databaserestore/verify '{.status.returnRelease}')"
+          assert_eq "the Deployments and their pods are the ones from before" "${BEFORE}" "$(deployments)"
+          kubectl delete databaserestore verify -n "${CP_NS}" --timeout=60s
+
+          # ── 3. Placement alone ────────────────────────────────────────────
+          resource_class delete CUSTOM_IN_THE_DUMP
+          resource_class create CUSTOM_AFTER_THE_DUMP
+          assert_classes "before the restore" CUSTOM_AFTER_THE_DUMP
+          KEYSTONE_PODS="$(deployments | grep "^${CP_NAME}-keystone")"
+          create_restore placement Restore "${FIRST_TAKEN_AT}" placement
+          wait_restore placement RestoreCompleted 600
+          assert_classes "after the restore" CUSTOM_IN_THE_DUMP
+          assert_eq "Keystone did not restart" "${KEYSTONE_PODS}" "$(deployments | grep "^${CP_NAME}-keystone")"
+          assert_eq "the accounts needed no repair" "KeystoneNotRestored" \
+            "$(condition databaserestore/placement AccountsRepaired reason)"
+          [[ "$(field databaserestore/placement '{.status.dumps[0].safetyFile}')" == *-safety.sql.gz ]] \
+            || fail "the status names no dump of the data the import replaced"
+
+          # ── 4. Accounts that are newer than the dump ──────────────────────
+          admin_credential() {
+            cp_field '{.status.adminApplicationCredential.id}'
+          }
+          FORMER_ADMIN="$(admin_credential)"
+          rotated() {
+            local id generation
+            id="$(admin_credential)"
+            generation="$(field "keystoneservice/${CP_NAME}-placement" '{.status.account.passwordGeneration}')"
+            echo "admin credential ${id}, password generation ${generation}"
+            [ -n "${id}" ] && [ "${id}" != "${FORMER_ADMIN}" ] && [ "${generation}" = "2" ]
+          }
+          kubectl apply -n "${CP_NS}" -f 01-credentialrotations.yaml
+          wait_until "both credentials are renewed" 300 rotated
+          wait_until "the account of Placement is Ready" 180 condition_is "keystoneservice/${CP_NAME}-placement" Ready True
+          wait_cp_condition AdminCredentialReady 180
+          wait_cp_condition Ready 300
+          kubectl delete -n "${CP_NS}" -f 01-credentialrotations.yaml
+          create_restore accounts Restore "${FIRST_TAKEN_AT}" keystone
+          wait_restore accounts RestoreCompleted 900
+          assert_eq "the accounts are repaired" "AccountsRepaired" \
+            "$(condition databaserestore/accounts AccountsRepaired reason)"
+          assert_logins "after the restore of Keystone"
+          assert_classes "with the renewed password of Placement" CUSTOM_IN_THE_DUMP
+
+          # ── 5. An upgrade waits for its dump ──────────────────────────────
+          wait_cp_condition Ready 300
+          kubectl patch controlplane "${CP_NAME}" -n "${CP_NS}" --type merge \
+            -p "{\"spec\":{\"openStackRelease\":\"${TO_RELEASE}\"}}"
+          wait_pre_upgrade_dump "${CP_NS}" "${CP_NAME}" "${MARIADB}" "${FROM_RELEASE}" "${TO_RELEASE}" "${KEYSTONE}" "${PLACEMENT}"
+          wait_until "both services run ${TO_RELEASE}" 900 installed "${TO_RELEASE}"
+          wait_cp_condition Ready 300
+          resource_class create CUSTOM_AFTER_THE_UPGRADE
+          [ -n "$(pulled "${TO_RELEASE}")" ] || fail "no Pulled event names an image of ${TO_RELEASE}, so check 6 cannot tell when one started"
+
+          # ── 6. The way back ───────────────────────────────────────────────
+          LOWER="{\"spec\":{\"openStackRelease\":\"${FROM_RELEASE}\"}}"
+          if refusal="$(kubectl patch controlplane "${CP_NAME}" -n "${CP_NS}" --type merge -p "${LOWER}" 2>&1)"; then
+            fail "the webhook admits ${FROM_RELEASE} without a restore"
+          fi
+          [[ "${refusal}" == *"is not permitted without a restore"* ]] || fail "the older release is refused for another reason: ${refusal}"
+          echo "OK: the webhook refuses ${FROM_RELEASE} without a restore"
+          create_restore way-back Verify "${PRE_UPGRADE_TAKEN_AT}" keystone placement
+          wait_restore way-back Verified 300
+          assert_eq "the restore chose the dump before the upgrade" "${PRE_UPGRADE_FILE}" \
+            "$(field databaserestore/way-back '{.status.dumps[0].file}')"
+          assert_eq "its header names the release before the upgrade" "keystone=${FROM_RELEASE} placement=${FROM_RELEASE}" \
+            "$(field databaserestore/way-back '{range .status.dumps[0].releases[*]}{.service}={.release} {end}' | xargs)"
+          assert_eq "the restore allows the return" "${FROM_RELEASE}" "$(field databaserestore/way-back '{.status.returnRelease}')"
+          kubectl patch controlplane "${CP_NAME}" -n "${CP_NS}" --type merge -p "${LOWER}"
+          echo "OK: the webhook admits ${FROM_RELEASE} after the verification"
+          sleep 20
+          RUNNING="$(kubectl get deployments "${CP_NAME}-keystone" "${CP_NAME}-placement" -n "${CP_NS}" \
+            -o jsonpath='{range .items[*]}{.spec.template.spec.containers[0].image} {.status.readyReplicas}{"\n"}{end}')"
+          assert_eq "both services keep running ${TO_RELEASE} until the mode is Restore" \
+            "ghcr.io/c5c3/keystone:${TO_RELEASE} 1 ghcr.io/c5c3/placement:${TO_RELEASE} 1" "$(xargs <<<"${RUNNING}")"
+          kubectl patch databaserestore way-back -n "${CP_NS}" --type merge -p '{"spec":{"mode":"Restore"}}'
+          wait_restore way-back RestoreCompleted 1200
+          installed "${FROM_RELEASE}" || fail "a service does not run ${FROM_RELEASE} at the end of the restore"
+          wait_cp_condition Ready 300
+          wait_until "no pod runs an image of ${TO_RELEASE}" 120 no_pod_on "${TO_RELEASE}"
+          IMPORTED_AT="$(field databaserestore/way-back '{.status.importStartedAt}')"
+          PULLED="$(pulled "${TO_RELEASE}")"
+          assert_eq "the events still show a pod of ${TO_RELEASE} from before the import" "true" \
+            "$([ -n "${PULLED}" ] && [[ "$(head -n 1 <<<"${PULLED}")" < "${IMPORTED_AT:0:19}" ]] && echo true)"
+          if [[ "$(tail -n 1 <<<"${PULLED}")" > "${IMPORTED_AT:0:19}" ]]; then
+            fail "a pod of ${TO_RELEASE} started after the import at ${IMPORTED_AT}: ${PULLED}"
+          fi
+          echo "OK: no pod of ${TO_RELEASE} started after the import"
+          assert_classes "after the way back" CUSTOM_IN_THE_DUMP
+          assert_logins "after the way back"
+
+          # ── 7. A MariaDB on an empty volume ───────────────────────────────
+          good_dump second
+          FORMER_MARIADB="$(field "mariadb/${MARIADB}" '{.metadata.uid}')"
+          # The claim goes first. The pod protects it until it ends, and the next
+          # pod of that name waits until the claim is gone.
+          kubectl delete pvc "storage-${MARIADB}-0" -n "${CP_NS}" --wait=false
+          kubectl delete mariadb "${MARIADB}" -n "${CP_NS}" --timeout=180s
+          rebuilt() {
+            local uid
+            uid="$(field "mariadb/${MARIADB}" '{.metadata.uid}')"
+            echo "MariaDB ${uid}"
+            [ -n "${uid}" ] && [ "${uid}" != "${FORMER_MARIADB}" ] && condition_is "mariadb/${MARIADB}" Ready True
+          }
+          wait_until "the operator has rebuilt the MariaDB" 600 rebuilt
+          # OpenBao signs in with the root password of the former MariaDB.
+          BAO_TOKEN="$(kubectl get secret openbao-init-keys -n shared-services \
+            -o jsonpath='{.data.init-output}' | base64 -d | jq -r '.root_token')" \
+            ../../../../deploy/bases/shared-openbao/bootstrap/setup-database-tenant.sh "${CP_NS}" "${CP_NAME}"
+          assert_eq "Job empty" Failed "$(dump_by_hand empty)"
+          wait_until "the status names Job empty as the last run" 120 last_run_is empty Failed
+          [[ "$(backup_field .lastRun.message)" == *"SchemaMissing: "* ]] \
+            || fail "the run failed for another reason: $(backup_field .lastRun.message)"
+          wait_until "the condition names the failed run" 60 \
+            condition_is "controlplane/${CP_NAME}" DatabaseBackupReady False BackupJobFailed
+          create_restore rebuilt Restore "$(date -u +%Y-%m-%dT%H:%M:%SZ)" keystone placement
+          wait_restore rebuilt RestoreCompleted 900
+          assert_eq "the restore used the dump from before the loss" "${DUMP_FILE}" \
+            "$(field databaserestore/rebuilt '{.status.dumps[0].file}')"
+          installed "${FROM_RELEASE}" || fail "a service does not run at the end of the restore"
+          assert_logins "after the volume was lost"
+          assert_classes "after the volume was lost" CUSTOM_IN_THE_DUMP
+          good_dump third
+          wait_until "the condition is true again" 60 \
+            condition_is "controlplane/${CP_NAME}" DatabaseBackupReady True BackupScheduled
+
+          # ── 8. The volume outlives the ControlPlane ───────────────────────
+          CLAIM="$(field "pvc/${BACKUP}" '{.metadata.uid}')"
+          kubectl delete controlplane "${CP_NAME}" -n "${CP_NS}" --timeout=300s
+          schedule_is_gone() {
+            local left
+            left="$(kubectl get cronjobs,jobs -n "${CP_NS}" -l "${BACKUP_LABEL}" -o name)" || return 1
+            echo "${left}"
+            [ -z "${left}" ]
+          }
+          wait_until "the CronJob and its Jobs are gone" 120 schedule_is_gone
+          assert_eq "the volume of the dumps is the same and not being deleted" "${CLAIM} " \
+            "$(field "pvc/${BACKUP}" '{.metadata.uid} {.metadata.deletionTimestamp}')"
+          echo "OK: the dumps bring back data, accounts, a release and a lost volume, and they outlive the ControlPlane."
+    catch:
+    - script:
+        # Pinned, because chainsaw applies the test's exec budget to every
+        # script operation, and an unpinned dump against a wedged apiserver
+        # would inherit 45m.
+        timeout: 5m
+        shell: bash
+        content: |
+          echo "=== ControlPlane ==="
+          kubectl get controlplane cp -n "${NAMESPACE}" -o yaml 2>&1 || true
+          echo "=== DatabaseRestores ==="
+          kubectl get databaserestores -n "${NAMESPACE}" -o yaml 2>&1 || true
+          echo "=== Service children ==="
+          kubectl get keystone,placement -n "${NAMESPACE}" -o yaml 2>&1 || true
+          echo "=== CronJob, Jobs and claims ==="
+          kubectl get cronjobs,jobs,pvc -n "${NAMESPACE}" -o wide 2>&1 || true
+          echo "=== Pods ==="
+          kubectl get pods -n "${NAMESPACE}" -o wide 2>&1 || true
+          for pod in $(kubectl get pods -n "${NAMESPACE}" -o name 2>/dev/null); do
+            echo "--- ${pod} ---"
+            kubectl logs -n "${NAMESPACE}" "${pod}" --all-containers --tail=60 2>&1 || true
+          done
+          echo "=== MariaDB, its users and the credentials ==="
+          kubectl get mariadb,databases.k8s.mariadb.com,users.k8s.mariadb.com,grants.k8s.mariadb.com -n "${NAMESPACE}" -o wide 2>&1 || true
+          kubectl get externalsecrets,secretstores -n "${NAMESPACE}" -o wide 2>&1 || true
+          echo "=== K-ORC resources ==="
+          kubectl get applicationcredentials.openstack.k-orc.cloud,users.openstack.k-orc.cloud,services.openstack.k-orc.cloud,endpoints.openstack.k-orc.cloud,roleassignments.openstack.k-orc.cloud -n "${NAMESPACE}" \
+            -o jsonpath='{range .items[*]}{.kind}/{.metadata.name}: {range .status.conditions[*]}{.type}={.status} ({.reason}: {.message}) {end}{"\n"}{end}' 2>&1 || true
+          echo "=== Operators ==="
+          for operator in c5c3 keystone placement; do
+            echo "--- ${operator}-operator ---"
+            kubectl logs -n "${operator}-system" -l "app.kubernetes.io/name=${operator}-operator" --tail=150 --all-containers 2>&1 || true
+          done
+          echo "=== K-ORC controller ==="
+          kubectl logs -n orc-system deploy/orc-controller-manager --pod-running-timeout=5s --tail=100 --all-containers 2>&1 || true
+          echo "=== Events ==="
+          kubectl get events -n "${NAMESPACE}" --sort-by='.lastTimestamp' 2>&1 | tail -60 || true
+    finally:
+    - script:
+        # Pinned for the same reason as catch. The waits below add up to 270 s.
+        timeout: 5m
+        shell: bash
+        content: |
+          # The ControlPlane goes before chainsaw deletes the namespace: its
+          # finalizer takes the K-ORC children out of a Keystone that still
+          # serves. What does not go in time is left to chainsaw's cleanup.
+          gone_within() { # <resource> <name> <timeoutSeconds>
+            local deadline
+            deadline=$(( $(date +%s) + $3 ))
+            while kubectl get "$1" "$2" -n "${NAMESPACE}" >/dev/null 2>&1; do
+              if [ "$(date +%s)" -ge "${deadline}" ]; then
+                echo "WARN: $1/$2 still present after $3s; leaving it to chainsaw cleanup"
+                return 1
+              fi
+              sleep 5
+            done
+            return 0
+          }
+          kubectl delete databaserestores --all -n "${NAMESPACE}" --timeout=60s 2>&1 || true
+          kubectl delete controlplane cp -n "${NAMESPACE}" --ignore-not-found --wait=false 2>&1 || true
+          gone_within controlplane cp 210 || true

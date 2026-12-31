@@ -195,11 +195,13 @@
 #                        additionalEgress admits GlitchTip. The link takes all
 #                        of it back.
 #   8a. Release patch  — 08-patch-upgrade.yaml moves spec.openStackRelease to
-#                        the next release; the webhook admits it, the new
-#                        generation reaches status.observedGeneration within
-#                        120s, and the nova entry of status.services stays
-#                        below the target while the Nova child has not
-#                        installed it.
+#                        the next release and the webhook admits it. All eight
+#                        children keep the start release until the dump of
+#                        openstack-db is recorded for the target
+#                        (pre-upgrade-backup.sh). The new generation reaches
+#                        status.observedGeneration within 120s, and the nova
+#                        entry of status.services stays below the target while
+#                        the Nova child has not installed it.
 #   8b. Children       — each of the seven database children reports the
 #                        target as installedRelease with no targetRelease or
 #                        upgradePhase left, Ready at its current generation,
@@ -303,9 +305,9 @@ spec:
         # 4. Link 7f waits at most 5 + 15 + 5 + 6 + 15 minutes (GlitchTip, the
         # rollouts with the DSN, the events, the NetworkPolicy, the rollouts
         # back), and no CI run has measured a pass yet. Link 8 waits at most
-        # 2 + 30 + 10 + 5 + 5 + 25 + 5 minutes (patch, children, rollouts,
-        # Ready, status.services, verify Job, cache sessions) and a pass needs
-        # about 20. 13 + 20 + 46 + 82 = 161.
+        # 5 + 2 + 30 + 10 + 5 + 5 + 25 + 5 minutes (dump, patch, children,
+        # rollouts, Ready, status.services, verify Job, cache sessions) and a
+        # pass needs about 20. 13 + 20 + 46 + 87 = 166.
         timeout: 170m
         # Chainsaw defaults to `sh`, which rejects `set -o pipefail`; every
         # infra/keystone e2e script pins bash for the same reason.
@@ -2203,6 +2205,13 @@ spec:
             echo "ERROR: the patch left metadata.generation at ${G0}; spec.openStackRelease did not change"; exit 1
           fi
           echo "OK: spec.openStackRelease patched to ${TO_RELEASE} (generation ${G0} -> ${G1})"
+          # The children wait for the dump. Sourced for the same cap.
+          . ./pre-upgrade-backup.sh
+          wait_pre_upgrade_dump "${CP_NS}" "${CP_NAME}" openstack-db "${FROM_RELEASE}" "${TO_RELEASE}" \
+            "keystones.keystone.openstack.c5c3.io/${KEYSTONE_CR}" "horizons.horizon.openstack.c5c3.io/${HORIZON_CR}" \
+            "glances.glance.openstack.c5c3.io/${GLANCE_CR}" "placements.placement.openstack.c5c3.io/${PLACEMENT_CR}" \
+            "barbicans.barbican.openstack.c5c3.io/${BARBICAN_CR}" "neutrons.neutron.openstack.c5c3.io/${NEUTRON_CR}" \
+            "cinders.cinder.openstack.c5c3.io/${CINDER_CR}" "novas.nova.openstack.c5c3.io/${NOVA_CR}"
           OBSERVED_DEADLINE=$(( $(date +%s) + 120 ))
           while true; do
             OBSERVED="$(kubectl get controlplane "${CP_NAME}" -n "${CP_NS}" \
@@ -2520,7 +2529,8 @@ spec:
           kubectl get horizons.horizon.openstack.c5c3.io controlplane-keystone-horizon -n openstack \
             -o jsonpath='{.spec.image.tag}{"\n"}' 2>&1 || true
           kubectl get jobs -n openstack -o wide 2>&1 || true
-          kubectl get controlplane controlplane-keystone -n openstack -o jsonpath='{.status.services}{"\n"}' 2>&1 || true
+          kubectl get controlplane controlplane-keystone -n openstack -o jsonpath='{.status.services}{"\n"}{.status.databaseBackups}{"\n"}' 2>&1 || true
+          kubectl logs -n openstack -l c5c3.io/database-backup=openstack-db --all-containers --tail=40 2>&1 || true
           kubectl logs -n openstack openstack-db-0 -c mariadb --tail=100 2>&1 || true
           echo "=== Events (openstack ns, last 30) ==="
           kubectl get events -n openstack --sort-by='.lastTimestamp' 2>&1 | tail -30 || true
