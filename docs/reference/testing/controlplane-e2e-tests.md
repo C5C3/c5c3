@@ -70,7 +70,9 @@ bus from clear text to TLS and back in a plane of its own. A thirteenth runs
 `remote-compute`, where a Nova client connects to the published bus with the login
 of the compute clusters. A fourteenth runs `api-tls`, which moves the service APIs of
 another plane to HTTPS and back. A fifteenth runs `cache-tls`, which moves a shared and
-a dedicated Memcached to TLS and back. The fifteen suites run in sequence because the
+a dedicated Memcached to TLS and back. A sixteenth runs `database-backup-restore`, which
+dumps and restores the databases of a plane of its own and takes it back from an upgrade.
+The sixteen suites run in sequence because the
 shared chainsaw config sets `failFast`, so one invocation over the directories would let
 a failure in any abort the others. See the
 [CI workflow reference](../ci-cd/ci-workflow.md) for the job definition.
@@ -128,12 +130,14 @@ images of that release as well as those of the start release: kind-loaded, as th
 | [remote-compute](#remote-compute) | `cp` (ephemeral namespace) | `services.nova.remoteCompute` beside a managed bus: a broker user without tags, the remote contract with the published address, a client that gets answers from the nova-conductor over TLS alone, a new password that a second client uses while the first keeps its connection, the removal of the user with its connections, and the deletion of the plane while the user exists |
 | [api-tls](#api-tls) | `cp` (ephemeral namespace) + `KeystoneUser` `walk` | The service APIs of an existing plane move to HTTPS while one client follows the catalog and another goes through the Gateway: every phase of `status.apiTLS`, a hold until `apiTLS.clearText: Refuse`, the wait for the old tokens, the way back with `apiTLS.mode: disabled`, and no failed request |
 | [cache-tls](#cache-tls) | `cp` (ephemeral namespace) | The Memcached instances of an existing plane move to TLS while a client gets an answer from Placement every second: every phase of `status.cacheTLS`, no bridge left at `Enforced`, clear text refused, the token cache and the Horizon sessions in the encrypted instances, the way back with `tls.mode: disabled`, and the same `Memcached` objects from start to end |
+| [database-backup-restore](#database-backup-restore) | `cp` (ephemeral namespace) + `DatabaseRestore` `verify` / `placement` / `accounts` / `way-back` / `rebuilt` | The dumps of a managed MariaDB and their restore under the restricted Pod Security profile: a dump by hand with its status and metric, a check of it, a restore of Placement alone, a restore of Keystone with an older admin credential, an upgrade that waits for its dump, the way back to the former release, and a MariaDB rebuilt on an empty volume |
 | [dedicated-namespaces](#dedicated-namespaces) | `cp` (ephemeral namespace) | Per-service dedicated namespaces: Managed/External lifecycles, backing-service placement, ownership labels, per-namespace tenant stores, a trust bundle, a copy of the CA and a Ready Issuer per dedicated namespace, and the deletion sweep |
 | [multi-controlplane](#multi-controlplane) | `controlplane-a`, `controlplane-b` | Per-CR admin-credential isolation across two tenants; rotation non-interference |
 | [c5c3-operator-metrics](#c5c3-operator-metrics) | — (operator-level) | A second chart release with `monitoring.serviceMonitor.enabled` renders the ServiceMonitor, the Service it selects serves the Prometheus exposition on port `metrics` at `/metrics`, and both go away on uninstall. It runs in the `e2e-operator (c5c3)` job and needs no stack |
 | env-key-material | — (operator-level) | The c5c3-operator pod in `c5c3-system` reads no Secret into env, and its manager's process environment, read from an ephemeral container by `tests/e2e/lib/assert-operator-env-clean.sh`, holds no key material. Unlike the ControlPlane suites it needs no stack: it runs on the `e2e-operator` c5c3 leg, which loads `keystone:2026.1` as the shell of the scan |
 | [secret-store-scoping](#secret-store-scoping) | — (namespace-only) | Per-ControlPlane OpenBao identity via a namespaced `SecretStore`; OpenBao-enforced cross-tenant isolation |
 | invalid-cr | multiple (rejected) | The `ControlPlane` admission rules, one rejected CR per rule (fixtures `00` to `250`), and the transitions between accepted revisions. Fixtures `215` to `228` cover error tracking: the schema and CEL rules on `spec.errorTracking` and on the Keystone override, and for every service an override whose `ignoreLoggers` list exceeds 64 entries only together with the shared list (`218` for Keystone, `222` to `228` for the others). Fixtures `235` to `238` cover the message bus: an unknown `tls.mode`, a `tls` block beside a `secretRef` without a CA bundle, an unknown `messagingClearText`, and a malformed `publishedMessagingTLSEndpoint`. Fixtures `241` and `242` cover the service APIs: an unknown `apiTLS.mode` and an unknown `apiTLS.clearText`. Fixtures `243` and `244` cover the cache: an unknown `tls.mode`, and a `tls` block beside `servers` without a CA bundle. Fixtures `245` to `250` cover `infrastructure.databaseBackup`: a schedule that is no cron expression, an unknown `beforeUpgrade`, a retention of zero days, a storage size with a decimal unit, a bucket endpoint without TLS, and an empty bucket name. Generated by its `_generate.py` and guarded by `make verify-invalid-cr-fixtures` |
+| invalid-databaserestore-cr | multiple (rejected) | Every `DatabaseRestore` CRD rule pinned to a deterministic admission failure (fixtures `00` to `08`), the immutable fields and the way of the mode included; the kind has no webhook. Generated by its `_generate.py` and guarded by `make verify-invalid-cr-fixtures` |
 | invalid-keystoneservice-cr | multiple (rejected) | Every `KeystoneService` CEL `XValidation` and webhook rejection path pinned to a deterministic admission failure. Generated by its `_generate.py` and guarded by `make verify-invalid-cr-fixtures` |
 | invalid-keystoneuser-cr | multiple (rejected) | Every `KeystoneUser` CRD rule pinned to a deterministic admission failure (fixtures `00` to `11`); the kind has no webhook. Generated by its `_generate.py` and guarded by `make verify-invalid-cr-fixtures` |
 | invalid-keystoneproject-cr | multiple (rejected) | Every `KeystoneProject` CRD rule pinned to a deterministic admission failure (fixtures `00` to `09`); the kind has no webhook. Generated by its `_generate.py` and guarded by `make verify-invalid-cr-fixtures` |
@@ -527,8 +531,12 @@ paths any other chassis or metadata agent would share.
    [Adding a New Release](../../contributing/adding-a-new-release.md#upgrade-path).
    It applies the patch
    with `kubectl patch --type merge --patch-file`, which the webhook admits only
-   for the sequential successor, and waits up to 120 seconds for the new
-   generation in `status.observedGeneration`. It then reads the `nova` entry of
+   for the sequential successor. `pre-upgrade-backup.sh` then watches for up to 300
+   seconds that all eight children keep the start release until
+   `status.databaseBackups[].preUpgrade` names the dump of `openstack-db` for the target.
+   It reads the children before the record, so a child that got the release early fails the
+   link. The suite then waits up to 120 seconds for the new generation in
+   `status.observedGeneration`. It reads the `nova` entry of
    `status.services` and, after it, the Nova child's `installedRelease`; an entry
    at the target beside a child below it fails the link. The two reads cannot
    race: the entry reaches the target only after the child did, and a child
@@ -607,7 +615,7 @@ advertises a chassis role nothing serves. With the shared
 `170 + 5 + 5 + 2 + 5 + 3 = 190` minutes. A green pass spends about 13 minutes
 before Link 7e, about 4 in it and about 20 in Link 8; no CI run has measured
 Link 7f yet. The waits of Link 7e are bounded at 10 + 10 minutes, those of Link 7f
-at 5 + 15 + 5 + 6 + 15 = 46 and those of Link 8 at 82. Every one
+at 5 + 15 + 5 + 6 + 15 = 46 and those of Link 8 at 87. Every one
 of those timeouts is pinned
 rather than inherited: chainsaw applies the suite's `exec` budget to each script
 operation, so an unpinned `catch` or `finally` would each carry 30 minutes of
@@ -1419,6 +1427,43 @@ stack. Without them it prints a SKIP line, or fails under
 `E2E_REQUIRE_CONTROLPLANE_STACK=true`. It is the fifteenth chainsaw step of the
 `e2e-controlplane` CI job, reporting as `chainsaw-report-cache-tls`, and its `exec` budget
 is 60 minutes.
+
+### database-backup-restore
+
+Dumps the MariaDB of a plane with a Keystone and a Placement and restores it in five ways.
+The namespace enforces the `restricted` Pod Security profile, so every Job on the backup
+volume has to pass it. The suite creates one custom resource class of Placement before and
+one after a dump. After a restore the first one exists and the second one does not. The
+eight checks run in this order:
+
+1. **A dump**: a Job made from the CronJob completes. `DatabaseBackupReady` is `True`,
+   `status.databaseBackups` lists the dump, and the two metrics count the run. A dry run on
+   the API server admits the pod of the CronJob with and without an S3 bucket, and it
+   refuses the same pod with `allowPrivilegeEscalation: true`.
+2. **Verify**: a `DatabaseRestore` in mode `Verify` ends as `Verified`. The Deployments and
+   their pods are the same as before.
+3. **Placement alone**: the restore brings a deleted resource class back. The pods of
+   Keystone stay, and the status names the safety dump.
+4. **Accounts**: two `CredentialRotation` CRs renew the admin application credential and the
+   password of Placement. Keystone is then restored from the older dump, and the new admin
+   credential and the account of Placement sign in.
+5. **Upgrade**: both services keep their release until the dump is recorded, and its header
+   names that release.
+6. **The way back**: the webhook refuses the older release, and it admits it once a restore
+   has verified the dump. The services run the newer release until the mode is `Restore`.
+   No `Pulled` event names an image of the newer release after the import began.
+7. **Lost volume**: the suite deletes the MariaDB and its data volume. The next dump fails
+   with `SchemaMissing`, and a restore brings both services back.
+8. **The volume of the dumps**: the PersistentVolumeClaim is still there after the
+   ControlPlane was deleted, and the CronJob and its Jobs are gone.
+
+No check copies a dump to a bucket, because the endpoint has to use `https` and the S3
+server of the stack serves clear text. The unit tests run the two rclone scripts against a
+stub.
+
+It is the sixteenth chainsaw step of the `e2e-controlplane` CI job, reporting as
+`chainsaw-report-database-backup-restore`. Its scripts have a budget of 25, 2 and 45
+minutes.
 
 ### dedicated-namespaces
 
@@ -2261,6 +2306,12 @@ tests/e2e/c5c3/
 │   ├── 00-controlplane-cr.yaml         Keystone-only ControlPlane without spec.certificateAuthority (controlplane; ephemeral namespace)
 │   ├── endpoint.yaml                   Certificate, HTTPS server and Service, applied once per issuer
 │   └── clients.py                      The calls of urllib, requests and keystoneauth1
+├── database-backup-restore/
+│   ├── chainsaw-test.yaml              Dumps and restores of a two-service plane, eight checks
+│   ├── suite.sh                        The functions the scripts of the suite share
+│   ├── 00-controlplane-cr.yaml         ControlPlane CR (cp; Keystone and Placement; ephemeral namespace)
+│   ├── 01-credentialrotations.yaml     The rotations between the dump and the restore of Keystone
+│   └── 02-databaserestore.yaml         The DatabaseRestore, which each check gives its own name, mode, services and time
 ├── db-credential-scoping/
 │   ├── chainsaw-test.yaml              Per-CR DB-credential projection
 │   └── 00-controlplane-cr.yaml         ControlPlane CR (controlplane; ephemeral namespace)
@@ -2310,6 +2361,7 @@ tests/e2e/c5c3/
 │   ├── 06-fake-compute.yaml            nova-compute built out of the published compute contract
 │   ├── 07-hypervisor-operator-verify-job.yaml  Calls as the hypervisor operator's user
 │   ├── 08-patch-upgrade.yaml           Link 8's merge patch (the target release)
+│   ├── pre-upgrade-backup.sh           Link 8a's wait for the dump before the upgrade, sourced for the same cap and by database-backup-restore
 │   ├── extraconfig-edit.sh             Link 7e, sourced by the step 1 script (inline, it passes the 128 KiB argument cap)
 │   ├── error-tracking.sh               Link 7f, sourced for the same cap
 │   ├── secret-store-checks.sh          The verify Job's vault_index and OpenBao sizing checks, sourced for the same cap
@@ -2322,6 +2374,11 @@ tests/e2e/c5c3/
 │   ├── _generate.py                    Canonical scaffold + generator for the fixtures
 │   ├── test_generate.py                Generator unit tests (make verify-invalid-cr-fixtures)
 │   └── NN-*.yaml                       One rejected ControlPlane CR per rule
+├── invalid-databaserestore-cr/
+│   ├── chainsaw-test.yaml              DatabaseRestore admission rejections (no webhook)
+│   ├── _generate.py                    Canonical scaffold + generator for the fixtures
+│   ├── test_generate.py                Generator unit tests (make verify-invalid-cr-fixtures)
+│   └── NN-*.yaml                       One rejected DatabaseRestore per rule
 ├── invalid-keystoneservice-cr/
 │   ├── chainsaw-test.yaml              KeystoneService admission rejections
 │   ├── _generate.py                    Canonical scaffold + generator for the fixtures

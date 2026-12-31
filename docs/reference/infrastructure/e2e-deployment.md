@@ -180,9 +180,10 @@ before its delete. Then:
    `net.ipv4.ip_local_reserved_ports` until a node reboots.
 1. When the `controlplanes.c5c3.io` CRD exists, the orders of the
    c5c3-operator first, in every namespace: every CR of the group `c5c3.io`
-   whose `spec.controlPlaneRef` names a ControlPlane. Those are the eight
+   whose `spec.controlPlaneRef` names a ControlPlane. Those are every
+   `DatabaseRestore` and the eight
    order kinds the [Quick Start (Orders)](../../quick-start-orders.md) applies
-   in `workflow`. Each keeps children in the ControlPlane's namespace, beside
+   in `workflow`. Each order keeps children in the ControlPlane's namespace, beside
    its Secrets, that only the stack can finalize:
 
    | Order kind | Children its teardown removes through the stack |
@@ -195,13 +196,14 @@ before its delete. Then:
    | `KeystoneService` of a foreign service | K-ORC User, Project, Role, RoleAssignment, Service, Region and Endpoints |
    | `MariaDBDatabase` | OpenBao database role, ExternalSecret, VaultDynamicSecret, mariadb-operator Database |
    | `RabbitMQVhost` | backup PushSecret, topology operator Permissions, Users and Vhost |
+   | `DatabaseRestore` | the Jobs of the restore, which the ControlPlane owns |
 
    The teardown reads every namespaced `c5c3.io` kind but `ControlPlane`, so
    an order kind added later is covered without a change. Each order is
    logged as `Order: <namespace>/<kind>.c5c3.io/<name>`, and one delete per
    namespace, bounded by `TEARDOWN_TIMEOUT`, removes them. The holds of a
    user, a project and an assignment wait for the orders that use them. None
-   of the children carries an owner reference to the ControlPlane, so its
+   of the other children carries an owner reference to the ControlPlane, so its
    finalizer leaves them. Deleted after the ControlPlane, they could no longer
    be finalized: Keystone and the `eso-tenant-auth` ServiceAccount are gone,
    ESO keeps the SecretStore `openbao-tenant-store` while a PushSecret with

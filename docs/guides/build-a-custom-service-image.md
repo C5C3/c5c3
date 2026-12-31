@@ -278,8 +278,8 @@ is refused or unsafe in three cases:
   ([ExpandFailed / MigrateFailed / ContractFailed](../reference/keystone/keystone-upgrade-flow.md#expandfailed-migratefailed-contractfailed)).
   To return to published images, raise `spec.openStackRelease` to the later
   release before you remove the override. This upgrades every service of the
-  ControlPlane, and the ControlPlane refuses to lower `spec.openStackRelease`
-  again.
+  ControlPlane, and the ControlPlane lowers `spec.openStackRelease` again only
+  with a [restore](./restore-the-service-databases.md#_3-go-back-to-the-former-release).
 - A downstream source patch added a database migration. The db-sync Job of the
   published image does not know the migrated schema and fails, and Keystone
   stays at `DatabaseReady=False`.

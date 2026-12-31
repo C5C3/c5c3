@@ -608,11 +608,11 @@ push it always runs. The arm64 image is built on a push only.
 
 ### build-backup-shifter / merge-backup-shifter-image
 
-The rclone shifter that copies OVN database backups from a PVC to S3, the first
+The rclone shifter that copies database backups between a PVC and S3, the first
 Nix-built image: the root flake builds it from `images/backup-shifter/image.nix`
-([Nix Image Build](./nix-image-build.md)). It runs as the `shifter` container of the
-`OVNCentral` backup CronJob, which the operator renders only when `spec.backup.s3` is
-set. Like the federation proxy, the image carries no OpenStack code, so the job pair
+([Nix Image Build](./nix-image-build.md)). It runs in the backup CronJob of an
+`OVNCentral` and in the dump and restore Jobs of a `ControlPlane`, each only when a bucket
+is configured ([backup-shifter](./container-images.md#backup-shifter)). Like the federation proxy, the image carries no OpenStack code, so the job pair
 has no release matrix. The two-platform build job depends on `changes`,
 `nix-flake-check` and `prepare`, installs Nix, adds the Cachix cache `c5c3` and
 calls [`build-nix-image`](#build-nix-image) with the attribute `backup-shifter-image`.

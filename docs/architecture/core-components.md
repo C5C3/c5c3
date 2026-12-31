@@ -23,6 +23,7 @@ resources, and aggregates their readiness.
 | --- | --- | --- |
 | `ControlPlane` | `c5c3.io/v1alpha1` | Top-level resource for a whole control plane: infrastructure, services, identity plane ([CRD reference](../reference/c5c3/controlplane-crd.md)) |
 | `CredentialRotation` | `c5c3.io/v1alpha1` | Rotates the admin application credential, or the service-account password of a KeystoneService, once on request ([reconciler reference](../reference/c5c3/controlplane-reconciler.md)) |
+| `DatabaseRestore` | `c5c3.io/v1alpha1` | Checks one database dump of a ControlPlane, and restores the named services from it ([CRD reference](../reference/c5c3/databaserestore-crd.md)) |
 | `SizingProfile` | `c5c3.io/v1alpha1` | Cluster-scoped sizing a ControlPlane references between its built-in base profile and its own `spec.sizing`; it has no controller of its own ([CRD reference](../reference/c5c3/controlplane-crd.md#sizingprofile)) |
 | `SecretAggregate` | `c5c3.io/v1alpha1` | Reserved for aggregating secrets into one consumer Secret; the kind ships its types only, with no controller yet ([CRD reference](../reference/c5c3/controlplane-crd.md#secretaggregate)) |
 | `KeystoneService` | `c5c3.io/v1alpha1` | Registers one service against a ControlPlane's identity plane: catalog entry and service account, from the service's own namespace ([CRD reference](../reference/c5c3/keystoneservice-crd.md)) |

@@ -156,6 +156,13 @@ The figure shows the three paths and the store each one uses.
 
 ![Secret flow on the management cluster. OpenBao in shared-services holds a KV engine and a database engine, and the External Secrets Operator moves three kinds of secret. Read: an ExternalSecret copies a value from the KV engine through a secret store into a Secret that pods and Jobs consume. Write-back: a PushSecret copies a Secret an operator wrote through the store into the KV engine. Dynamic: a VaultDynamicSecret generator draws a short-lived MariaDB user from the database engine with a login of its own and no store. A ControlPlane namespace uses the SecretStore openbao-tenant-store, which the c5c3-operator creates and which logs in with the role eso-tenant. The ClusterSecretStore openbao-cluster-store, with the role eso-management, serves standalone service CRs in the openstack namespace.](../diagrams/secrets-flow.svg)
 
+## Database backup
+
+The c5c3-operator dumps every MariaDB it creates once a day and before every OpenStack
+release upgrade. A `DatabaseRestore` CR restores the services it names from one of these
+dumps. The concept, and what a dump does not cover, is on
+[Database Backup and Restore](./database-backup-and-restore.md).
+
 ## Service exposure
 
 Service CRs opt into external exposure through the Gateway API: when

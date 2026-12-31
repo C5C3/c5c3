@@ -30,6 +30,7 @@ names below carry the `<service>.openstack.c5c3.io/` prefix.
 | NovaCompute | hand-wired: the drain runs pipeline steps | no | current generation | `NovaReady` | `compute-drain`: confirmed node drain and compute-service delete |
 | [ControlPlane](./c5c3/controlplane-reconciler.md) | hand-wired | yes | current generation | the failing step's | `c5c3.io/orc-teardown`: ordered teardown; remote once any target resolves |
 | KeystoneService, the seven [order kinds](./c5c3/keystone-orders-reconciler.md#the-shared-scaffold) | hand-wired; orders share `reconcileOrder` | no | status only, KeystoneService current generation | n/a | `c5c3.io/<kind>-teardown`: confirmed while the ControlPlane exists, abandoned after |
+| [DatabaseRestore](./c5c3/databaserestore-reconciler.md) | hand-wired: runs once | no | current generation | n/a | `c5c3.io/database-restore`: withdraws the stop of the services before the import began |
 | CredentialRotation; SizingProfile, SecretAggregate | hand-wired; no controller | no | n/a | n/a | none |
 
 The ControlPlane gates each service with `deferUntilPrerequisitesReady` and

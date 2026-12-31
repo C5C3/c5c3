@@ -322,11 +322,13 @@ for those. The Deployments still keep running the target image until the patch
 rolls `spec.image.digest` back too.
 
 The recipe is for a Nova you own. A Nova a ControlPlane projects has no abort
-path: the ControlPlane's webhook rejects any `spec.openStackRelease` downgrade
-(see [ControlPlane CRD](../c5c3/controlplane-crd.md#controlplanespec)), and the
+path: the ControlPlane's webhook rejects a lower `spec.openStackRelease` without a
+restore (see [ControlPlane CRD](../c5c3/controlplane-crd.md#controlplanespec)), and the
 plane re-asserts both fields on its child on every reconcile, so a patch applied
 to the child directly is taken back. On a ControlPlane an upgrade that stalls is
-repaired forward, by fixing what its failing phase reports.
+repaired forward, by fixing what its failing phase reports. The other way is to
+[restore the dump](../../guides/restore-the-service-databases.md#_3-go-back-to-the-former-release)
+the ControlPlane took before the upgrade, which takes every service back.
 
 ::: warning Abort is only safe before the contract phase
 Expand and migrate are additive: they add schema elements and read the database
