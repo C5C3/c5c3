@@ -585,6 +585,40 @@ func TestReconcileDatabaseTLS_LeavesTheTrustSecretOfACutover(t *testing.T) {
 	g.Expect(trust().Data).NotTo(Equal(before.Data))
 }
 
+// TestReconcileDatabaseTLS_WaitsForADatabaseRestore pins that no rollout and no changed
+// trust Secret restarts the MariaDB a restore writes to. A restore that has not begun is
+// no reason to wait: it waits for a steady MariaDB itself.
+func TestReconcileDatabaseTLS_WaitsForADatabaseRestore(t *testing.T) {
+	g := NewGomegaWithT(t)
+	h := newDatabaseTLSHarness(t, engineTestConnections...)
+	h.pass()
+	h.expectPhase(c5c3v1alpha1.DatabaseTLSPhaseEnforced)
+	trust := func() map[string][]byte {
+		secret := &corev1.Secret{}
+		g.Expect(h.Get(t.Context(), client.ObjectKey{Namespace: "openstack", Name: "openstack-db-ca-trust"}, secret)).To(Succeed())
+		return secret.Data
+	}
+	before := trust()
+	restore := runningDatabaseRestoreOf(h.cp)
+	g.Expect(h.Create(t.Context(), restore)).To(Succeed())
+	h.predate(1)
+	server := h.mariaDB().Spec.TLS
+
+	h.replace(certifyByIssuer(t, h.cp, newTestCA(t, "company"), h.ca)...)
+	g.Expect(h.pass().RequeueAfter).NotTo(BeZero())
+	h.expectPhase(c5c3v1alpha1.DatabaseTLSPhaseTrustRollout, "waits until DatabaseRestore back has ended")
+	g.Expect(trust()).To(Equal(before))
+	g.Expect(h.mariaDB().Spec.TLS).To(Equal(server))
+
+	restore.Status.Conditions = []metav1.Condition{
+		{Type: "DumpsVerified", Status: metav1.ConditionFalse, Reason: "WaitingForDatabase"},
+	}
+	g.Expect(h.Update(t.Context(), restore)).To(Succeed())
+	h.pass()
+	g.Expect(trust()).NotTo(Equal(before))
+	g.Expect(h.mariaDB().Spec.TLS).NotTo(Equal(server))
+}
+
 // TestReconcileDatabaseTLS_LeavesPodsAnAdministratorHolds pins that an instance with
 // updateStrategy Never of an administrator keeps it, that no change starts under it, and
 // that a rollout under way neither ends nor counts its time.

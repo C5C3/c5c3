@@ -105,7 +105,10 @@ func (h *databaseBackupHarness) project() {
 		live := child.DeepCopyObject().(client.Object)
 		h.Expect(h.r.Get(h.t.Context(), client.ObjectKeyFromObject(child), live)).To(Succeed())
 		child.SetResourceVersion(live.GetResourceVersion())
-		h.Expect(h.r.Update(h.t.Context(), child)).To(Succeed())
+		projected := child.DeepCopyObject().(client.Object)
+		h.Expect(h.r.Update(h.t.Context(), projected)).To(Succeed())
+		child.SetResourceVersion(projected.GetResourceVersion())
+		h.Expect(h.r.Status().Update(h.t.Context(), child)).To(Succeed())
 	}
 }
 

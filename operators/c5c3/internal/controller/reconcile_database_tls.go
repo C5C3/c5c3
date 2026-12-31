@@ -332,7 +332,11 @@ func (s *instanceTLSStep) advance(ctx context.Context) (databaseTLSReport, error
 		return databaseTLSReport{}, err
 	}
 	cutover := databaseCutoverRuns(s.cp, s.instance)
-	if !cutover {
+	restore, err := s.r.stoppingDatabaseRestore(ctx, s.cp)
+	if err != nil {
+		return databaseTLSReport{}, err
+	}
+	if !cutover && restore == "" {
 		// The mariadb-operator restarts the pods for a changed trust Secret.
 		if err := s.r.ensureDatabaseTrust(ctx, s.c, s.cp, s.instance.NamespacedName, s.anchors); err != nil {
 			return databaseTLSReport{}, err
@@ -345,6 +349,8 @@ func (s *instanceTLSStep) advance(ctx context.Context) (databaseTLSReport, error
 	switch {
 	case cutover:
 		s.busy = "waits until the cutover of the database move ends"
+	case restore != "":
+		s.busy = "waits until DatabaseRestore " + restore + " has ended"
 	case databasePodsFrozen(s.mariadb):
 		s.busy = databasePodsFrozenDetail
 	case !mariaDBSteady(s.mariadb):

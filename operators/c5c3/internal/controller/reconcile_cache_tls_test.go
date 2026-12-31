@@ -679,6 +679,24 @@ func TestReconcileCacheTLS_DatabaseMove(t *testing.T) {
 	h.expectMoved(h.check(), cacheClearTextRollout)
 }
 
+// TestReconcileCacheTLS_DatabaseRestore covers the same pause for a restore that has stopped
+// services.
+func TestReconcileCacheTLS_DatabaseRestore(t *testing.T) {
+	const held = "the phase stays until DatabaseRestore back has ended"
+	g := NewWithT(t)
+	h := cacheTLSHarnessAt(t, cacheWaitingForServices)
+	restore := runningDatabaseRestoreOf(h.cp)
+	g.Expect(h.Create(t.Context(), restore)).To(Succeed())
+	h.expectHeld(h.check(), cacheWaitingForServices, held)
+	h.disable()
+	h.expectHeld(h.check(), cacheWaitingForServices, held)
+
+	g.Expect(h.Get(t.Context(), client.ObjectKeyFromObject(restore), restore)).To(Succeed())
+	restore.Status.FinishedAt = new(metav1.NewTime(h.now))
+	g.Expect(h.Update(t.Context(), restore)).To(Succeed())
+	h.expectMoved(h.check(), cacheClearTextRollout)
+}
+
 // startCutover freezes the source of a declared database move of cp.
 func startCutover(cp *c5c3v1alpha1.ControlPlane) {
 	cp.Spec.Services.Keystone.Adoption = &c5c3v1alpha1.KeystoneAdoptionSpec{DatabaseMove: &c5c3v1alpha1.KeystoneDatabaseMoveSpec{}}

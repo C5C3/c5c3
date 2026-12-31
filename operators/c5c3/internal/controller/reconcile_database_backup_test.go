@@ -64,10 +64,10 @@ func newDatabaseBackupHarness(
 	s := korcTestScheme(t)
 	registerServiceKinds(t, s)
 	h := &databaseBackupHarness{WithT: NewWithT(t), t: t, cp: cp, events: record.NewFakeRecorder(50), calls: &interceptor.Funcs{}}
+	subresources := append(databaseServiceChildren(cp, ""), &c5c3v1alpha1.ControlPlane{}, &c5c3v1alpha1.DatabaseRestore{})
 	build := func(objs []client.Object) client.Client {
 		return interceptor.NewClient(
-			fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).
-				WithStatusSubresource(&c5c3v1alpha1.ControlPlane{}, &c5c3v1alpha1.DatabaseRestore{}).Build(),
+			fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).WithStatusSubresource(subresources...).Build(),
 			interceptor.Funcs{
 				List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 					if h.calls.List != nil {
@@ -624,10 +624,13 @@ func TestReconcileDatabaseBackup_Suspended(t *testing.T) {
 				keystone := &keystonev1alpha1.Keystone{}
 				h.Expect(h.find(h.r.Client, "openstack", keystoneName(h.cp), keystone)).To(BeTrue())
 				change(h, keystone)
+				status := keystone.Status.DeepCopy()
 				h.Expect(h.r.Update(t.Context(), keystone)).To(Succeed())
-				status := h.cp.Status.DeepCopy()
+				keystone.Status = *status
+				h.Expect(h.r.Status().Update(t.Context(), keystone)).To(Succeed())
+				planeStatus := h.cp.Status.DeepCopy()
 				h.Expect(h.r.Update(t.Context(), h.cp)).To(Succeed())
-				h.cp.Status = *status
+				h.cp.Status = *planeStatus
 				return h.converge()
 			}
 			condition := step(tc.start)

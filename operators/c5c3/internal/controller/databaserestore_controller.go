@@ -13,7 +13,6 @@ import (
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -21,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -34,23 +34,35 @@ import (
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
 )
 
-// databaseRestoreMark is the finalizer of a DatabaseRestore. It is also the label of the
-// Jobs a restore runs, with the UID of the restore as value.
+// databaseRestoreMark is the finalizer of a DatabaseRestore. With the UID of the restore
+// as value it is also the label of the Jobs a restore runs, and the annotation of what it
+// has changed: a service whose schemas an import replaces, and the resources of the
+// mariadb-operator it asked to look again.
 const databaseRestoreMark = "c5c3.io/database-restore"
+
+// databaseRestoreFieldManager owns spec.suspend of the services a restore has stopped. It
+// is not the field manager of the projections, which write the rest of the spec.
+const databaseRestoreFieldManager = "c5c3-database-restore"
 
 // The conditions of a DatabaseRestore beside Ready.
 const (
-	conditionTypeDumpsVerified = "DumpsVerified"
+	conditionTypeDumpsVerified     = "DumpsVerified"
+	conditionTypeServicesStopped   = "ServicesStopped"
+	conditionTypeSafetyBackupReady = "SafetyBackupReady"
+	conditionTypeDataImported      = "DataImported"
+	conditionTypeServicesStarted   = "ServicesStarted"
 )
 
 // databaseRestoreConditionTypes lists them in the order a restore goes through them.
 var databaseRestoreConditionTypes = []string{
-	conditionTypeDumpsVerified,
+	conditionTypeDumpsVerified, conditionTypeServicesStopped, conditionTypeSafetyBackupReady,
+	conditionTypeDataImported, conditionTypeServicesStarted,
 }
 
 // The reasons of Ready that no other condition carries.
 const (
-	conditionReasonRestoreVerified = "Verified"
+	conditionReasonRestoreVerified  = "Verified"
+	conditionReasonRestoreCompleted = "RestoreCompleted"
 	// conditionReasonRestoreError is the reason of the condition a Kubernetes request
 	// failed for.
 	conditionReasonRestoreError = "RestoreError"
@@ -62,12 +74,38 @@ const (
 	conditionReasonRestoreControlPlaneNotFound  = "ControlPlaneNotFound"
 	conditionReasonRestoreControlPlaneSuspended = "ControlPlaneSuspended"
 	conditionReasonAnotherRestoreRuns           = "AnotherRestoreRuns"
+	conditionReasonWaitingForBackupRun          = "WaitingForBackupRun"
 	conditionReasonVerifyingDumps               = "VerifyingDumps"
 	conditionReasonDumpReadFailed               = "DumpReadFailed"
 )
 
-// conditionReasonRestoreDumpsVerified is the reason of DumpsVerified once it is True.
-const conditionReasonRestoreDumpsVerified = "DumpsVerified"
+// The reasons of the conditions that are True.
+const (
+	conditionReasonRestoreDumpsVerified   = "DumpsVerified"
+	conditionReasonRestoreServicesStopped = "ServicesStopped"
+	conditionReasonSafetyBackupReady      = "SafetyBackupReady"
+	conditionReasonSafetyBackupSkipped    = "SafetyBackupSkipped"
+	conditionReasonDataImported           = "DataImported"
+	conditionReasonServicesStarted        = "ServicesStarted"
+)
+
+// The reasons a restore waits with after its check.
+const (
+	conditionReasonStoppingServices              = "StoppingServices"
+	conditionReasonSafetyBackupRunning           = "SafetyBackupRunning"
+	conditionReasonImportingData                 = "ImportingData"
+	conditionReasonImportFailed                  = "ImportFailed"
+	conditionReasonWaitingForDatabaseCredentials = "WaitingForDatabaseCredentials"
+	conditionReasonStartingServices              = "StartingServices"
+	conditionReasonServiceStaysSuspended         = "ServiceStaysSuspended"
+)
+
+// conditionReasonSafetyBackupFailed ends a restore whose services run again.
+const conditionReasonSafetyBackupFailed = "SafetyBackupFailed"
+
+// eventReasonRestoreAborted is sent for a ControlPlane whose restore was deleted after its
+// import had started.
+const eventReasonRestoreAborted = "RestoreAborted"
 
 // The reasons that end a restore before it changes a service.
 const (
@@ -99,6 +137,21 @@ type DatabaseRestoreReconciler struct {
 // The reconciler reads a restore and updates it to add and remove its finalizer.
 // +kubebuilder:rbac:groups=c5c3.io,resources=databaserestores,verbs=get;list;watch;update
 // +kubebuilder:rbac:groups=c5c3.io,resources=databaserestores/status,verbs=get;update
+// deleteWorkloads lists the Deployments of a named service through the uncached reader and
+// deletes them, so that no pod writes into a schema that is being replaced. The grant is
+// cluster-wide because a service can be in any namespace. No other verb is needed: the
+// service operator creates its Deployments again.
+// +kubebuilder:rbac:groups=apps,resources=deployments,verbs=list;delete
+// renewDatabaseAccess annotates the users and grants of a MariaDB after an import.
+// +kubebuilder:rbac:groups=k8s.mariadb.com,resources=users;grants,verbs=list;patch
+// recordRestoredRelease writes the release of the dump into the status of a service.
+// +kubebuilder:rbac:groups=keystone.openstack.c5c3.io,resources=keystones/status,verbs=patch
+// +kubebuilder:rbac:groups=glance.openstack.c5c3.io,resources=glances/status,verbs=patch
+// +kubebuilder:rbac:groups=placement.openstack.c5c3.io,resources=placements/status,verbs=patch
+// +kubebuilder:rbac:groups=barbican.openstack.c5c3.io,resources=barbicans/status,verbs=patch
+// +kubebuilder:rbac:groups=neutron.openstack.c5c3.io,resources=neutrons/status,verbs=patch
+// +kubebuilder:rbac:groups=cinder.openstack.c5c3.io,resources=cinders/status,verbs=patch
+// +kubebuilder:rbac:groups=nova.openstack.c5c3.io,resources=novas/status,verbs=patch
 
 // Reconcile runs one pass over a DatabaseRestore. A finished one is left alone.
 //
@@ -149,14 +202,17 @@ type databaseRestorePass struct {
 	plane *ControlPlaneReconciler
 
 	cp *c5c3v1alpha1.ControlPlane
-	// services are all services of cp with a database, and named those to restore.
+	// services are all services of cp with a database, and named those to restore. Once
+	// the restore has begun, named leaves out a service that is gone.
 	services, named []databaseServiceState
-	targets         []*databaseBackupTarget
 }
 
 // databaseRestoreOutcome is what a step of a restore has reached.
 type databaseRestoreOutcome struct {
 	reason, message string
+	// condition is the condition the outcome is reported on, when that is not the one of
+	// the step.
+	condition string
 	// done lets the next step run.
 	done bool
 	// ends finishes the restore without success.
@@ -178,33 +234,69 @@ func restoreEnds(reason, format string, args ...any) databaseRestoreOutcome {
 	return databaseRestoreOutcome{reason: reason, message: fmt.Sprintf(format, args...), ends: true}
 }
 
+// databaseRestoreStep is one step of a restore. It is settled once its condition is True,
+// and does not run again. The first step of a pass is the exception: it reads the
+// ControlPlane and the services for the steps after it, so it runs in every pass.
+type databaseRestoreStep struct {
+	condition string
+	run       func(context.Context) (databaseRestoreOutcome, error)
+}
+
 // advance runs the steps in their order until one waits, ends the restore or fails.
 func (p *databaseRestorePass) advance(ctx context.Context) (ctrl.Result, error) {
-	for _, step := range []struct {
-		condition string
-		run       func(context.Context) (databaseRestoreOutcome, error)
-	}{
-		{conditionTypeDumpsVerified, p.verifyDumps},
-	} {
+	begun := databaseRestoreBegun(p.restore)
+	steps := []databaseRestoreStep{{conditionTypeDumpsVerified, p.check}}
+	if begun {
+		steps = []databaseRestoreStep{{p.current(), p.resume}}
+	}
+	if p.restore.Spec.Mode == c5c3v1alpha1.DatabaseRestoreModeRestore {
+		steps = append(steps,
+			databaseRestoreStep{conditionTypeServicesStopped, p.stopServices},
+			databaseRestoreStep{conditionTypeSafetyBackupReady, p.saveData},
+			databaseRestoreStep{conditionTypeDataImported, p.importData},
+			databaseRestoreStep{conditionTypeServicesStarted, p.startServices})
+	}
+	for i, step := range steps {
+		if i > 0 && meta.IsStatusConditionTrue(p.restore.Status.Conditions, step.condition) {
+			continue
+		}
 		outcome, err := step.run(ctx)
+		condition := cmp.Or(outcome.condition, step.condition)
 		if err != nil {
-			p.set(step.condition, metav1.ConditionFalse, conditionReasonRestoreError, err.Error())
+			p.set(condition, metav1.ConditionFalse, cmp.Or(outcome.reason, conditionReasonRestoreError), err.Error())
 			return ctrl.Result{}, err
 		}
 		if outcome.done {
-			p.set(step.condition, metav1.ConditionTrue, outcome.reason, outcome.message)
+			if outcome.reason != "" {
+				p.set(condition, metav1.ConditionTrue, outcome.reason, outcome.message)
+			}
 			continue
 		}
-		p.set(step.condition, metav1.ConditionFalse, outcome.reason, outcome.message)
+		p.set(condition, metav1.ConditionFalse, outcome.reason, outcome.message)
 		if outcome.ends {
 			p.restore.Status.FinishedAt = p.now()
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{RequeueAfter: cmp.Or(outcome.requeueAfter, databaseRestorePollInterval)}, nil
 	}
+	if p.restore.Spec.Mode == c5c3v1alpha1.DatabaseRestoreModeRestore {
+		p.restore.Status.FinishedAt = p.now()
+		return ctrl.Result{}, nil
+	}
 	return ctrl.Result{RequeueAfter: databaseRestorePollInterval}, nil
 }
 
+// current is the condition of the step a restore that has begun is at.
+func (p *databaseRestorePass) current() string {
+	for _, conditionType := range databaseRestoreConditionTypes {
+		if !meta.IsStatusConditionTrue(p.restore.Status.Conditions, conditionType) {
+			return conditionType
+		}
+	}
+	return conditionTypeServicesStarted
+}
+
+// now is the time in the resolution the status keeps.
 func (p *databaseRestorePass) now() *metav1.Time {
 	return &metav1.Time{Time: time.Now().Truncate(time.Second)}
 }
@@ -218,13 +310,14 @@ func (p *databaseRestorePass) set(condition string, status metav1.ConditionStatu
 func (p *databaseRestorePass) setReady() {
 	for _, conditionType := range databaseRestoreConditionTypes {
 		condition := meta.FindStatusCondition(p.restore.Status.Conditions, conditionType)
-		if condition == nil {
-			break
-		}
-		if condition.Status != metav1.ConditionTrue {
+		if condition != nil && condition.Status != metav1.ConditionTrue {
 			p.set(conditionTypeReady, metav1.ConditionFalse, condition.Reason, condition.Message)
 			return
 		}
+	}
+	if p.restore.Spec.Mode == c5c3v1alpha1.DatabaseRestoreModeRestore {
+		p.set(conditionTypeReady, metav1.ConditionTrue, conditionReasonRestoreCompleted, "the services run on the restored data")
+		return
 	}
 	message := "the dump is complete. Set spec.mode to Restore to stop the services and import it"
 	if release := p.restore.Status.ReturnRelease; release != "" {
@@ -233,11 +326,25 @@ func (p *databaseRestorePass) setReady() {
 	p.set(conditionTypeReady, metav1.ConditionFalse, conditionReasonRestoreVerified, message)
 }
 
-// verifyDumps finds the dump of every MariaDB with a named service and reads it to its
-// end. Nothing is changed before all of them are complete and fit the services.
-func (p *databaseRestorePass) verifyDumps(ctx context.Context) (databaseRestoreOutcome, error) {
+// databaseRestoreBegun reports whether a restore has started to stop services. From then
+// on it is the one that runs for its ControlPlane, and it stops waiting for what holds a
+// restore back at the start. ServicesStopped exists from that moment: what a restore waits
+// for before it, and every error until then, is on DumpsVerified.
+func databaseRestoreBegun(restore *c5c3v1alpha1.DatabaseRestore) bool {
+	return meta.FindStatusCondition(restore.Status.Conditions, conditionTypeServicesStopped) != nil
+}
+
+// check finds the dump of every MariaDB with a named service and reads it to its end.
+// Nothing is changed before all of them are complete and fit the services. In mode Restore
+// it first waits until nothing else works on the backup volumes and until the MariaDBs are
+// steady: no service stops for a database that is down.
+func (p *databaseRestorePass) check(ctx context.Context) (databaseRestoreOutcome, error) {
 	if outcome, err := p.open(ctx); err != nil || outcome != nil {
-		return *cmp.Or(outcome, &databaseRestoreOutcome{}), err
+		return ptr.Deref(outcome, databaseRestoreOutcome{}), err
+	}
+	targets, hold, err := p.targets(ctx)
+	if err != nil || hold != nil {
+		return ptr.Deref(hold, databaseRestoreOutcome{}), err
 	}
 	verify := p.restore.Spec.Mode != c5c3v1alpha1.DatabaseRestoreModeRestore
 	condition := meta.FindStatusCondition(p.restore.Status.Conditions, conditionTypeDumpsVerified)
@@ -245,81 +352,134 @@ func (p *databaseRestorePass) verifyDumps(ctx context.Context) (databaseRestoreO
 		p.restore.Status.ReturnRelease = p.returnRelease()
 		return restoreDone(condition.Reason, condition.Message), nil
 	}
+	if !verify {
+		// A dump deletes what is older than the retention, so the file is checked after the
+		// last one.
+		for _, target := range targets {
+			if outcome, err := p.awaitTarget(ctx, target); err != nil || !outcome.done {
+				return outcome, err
+			}
+		}
+	}
 	if err := p.protect(ctx); err != nil {
 		return databaseRestoreOutcome{}, err
 	}
+	outcome, err := p.each(targets, conditionReasonRestoreDumpsVerified, func(target *databaseBackupTarget) (databaseRestoreOutcome, error) {
+		return p.verifyDump(ctx, target)
+	})
+	if verify && err == nil && outcome.done {
+		p.restore.Status.ReturnRelease = p.returnRelease()
+	}
+	return outcome, err
+}
 
-	var waiting *databaseRestoreOutcome
-	messages := make([]string, 0, len(p.targets))
-	for _, target := range p.targets {
-		outcome, err := p.verifyDump(ctx, target)
-		if err != nil {
+// each runs step on the targets one after the other. An error and an outcome that ends the
+// restore stop it. Otherwise the result has the reason of the first MariaDB that waits, the
+// shortest requeue and the messages of all, or doneReason when none waits.
+func (p *databaseRestorePass) each(
+	targets []*databaseBackupTarget, doneReason string, step func(*databaseBackupTarget) (databaseRestoreOutcome, error),
+) (databaseRestoreOutcome, error) {
+	combined := restoreDone(doneReason, "")
+	messages := make([]string, 0, len(targets))
+	for _, target := range targets {
+		outcome, err := step(target)
+		if err != nil || outcome.ends {
 			return outcome, err
-		}
-		if outcome.ends {
-			return outcome, nil
 		}
 		messages = append(messages, fmt.Sprintf("MariaDB %s: %s", target, outcome.message))
 		if outcome.done {
 			continue
 		}
 		outcome.requeueAfter = cmp.Or(outcome.requeueAfter, databaseRestorePollInterval)
-		if waiting == nil || outcome.requeueAfter < waiting.requeueAfter {
-			waiting = &outcome
+		if combined.done {
+			combined = outcome
 		}
+		combined.requeueAfter = min(combined.requeueAfter, outcome.requeueAfter)
 	}
-	message := strings.Join(messages, "; ")
-	if waiting != nil {
-		waiting.message = message
-		return *waiting, nil
-	}
-	if verify {
-		p.restore.Status.ReturnRelease = p.returnRelease()
-	}
-	return restoreDone(conditionReasonRestoreDumpsVerified, message), nil
+	combined.message = strings.Join(messages, "; ")
+	return combined, nil
 }
 
-// open reads the ControlPlane, its services and their MariaDBs, and returns what keeps
-// the restore from starting.
+// open reads the ControlPlane and its services, and returns what keeps the restore from
+// starting.
 func (p *databaseRestorePass) open(ctx context.Context) (*databaseRestoreOutcome, error) {
-	answer := func(outcome databaseRestoreOutcome) (*databaseRestoreOutcome, error) { return &outcome, nil }
-
-	key := types.NamespacedName{Namespace: p.restore.Namespace, Name: p.restore.Spec.ControlPlaneRef.Name}
-	p.cp = &c5c3v1alpha1.ControlPlane{}
-	if err := p.r.Get(ctx, key, p.cp); apierrors.IsNotFound(err) {
-		return answer(restoreWaits(conditionReasonRestoreControlPlaneNotFound, "ControlPlane %s not found", key))
-	} else if err != nil {
-		return nil, fmt.Errorf("reading ControlPlane %s: %w", key, err)
+	outcome, err := p.readControlPlane(ctx)
+	if err != nil || outcome != nil {
+		return outcome, err
 	}
-	if !p.cp.DeletionTimestamp.IsZero() {
-		return answer(restoreEnds(conditionReasonControlPlaneDeleted, "ControlPlane %s is being deleted", key))
-	}
+	hold := func(outcome databaseRestoreOutcome) (*databaseRestoreOutcome, error) { return &outcome, nil }
 	if p.restore.Spec.Mode == c5c3v1alpha1.DatabaseRestoreModeRestore {
 		if p.cp.Spec.Suspend {
-			return answer(restoreWaits(conditionReasonRestoreControlPlaneSuspended,
-				"spec.suspend of ControlPlane %s is true, so nothing would start the services again", key))
+			return hold(restoreWaits(conditionReasonRestoreControlPlaneSuspended,
+				"spec.suspend of ControlPlane %s is true, so nothing would start the services again", client.ObjectKeyFromObject(p.cp)))
 		}
 		other, err := p.restoreAhead(ctx)
 		if err != nil {
 			return nil, err
 		}
 		if other != "" {
-			return answer(restoreWaits(conditionReasonAnotherRestoreRuns, "DatabaseRestore %s goes first", other))
+			return hold(restoreWaits(conditionReasonAnotherRestoreRuns, "DatabaseRestore %s goes first", other))
 		}
 	}
 	if databaseMovePending(p.cp) {
-		return answer(restoreEnds(conditionReasonDatabaseMoveRunning,
+		return hold(restoreEnds(conditionReasonDatabaseMoveRunning,
 			"the database move of Keystone has not switched yet, so the data is on two databases"))
 	}
-	if outcome, err := p.openServices(ctx); err != nil || outcome != nil {
-		return outcome, err
+	return p.openServices(ctx)
+}
+
+// resume reads the ControlPlane and its services for a restore that has begun. It takes a
+// service for gone that is no longer declared or has no resource any more.
+func (p *databaseRestorePass) resume(ctx context.Context) (databaseRestoreOutcome, error) {
+	outcome, err := p.readControlPlane(ctx)
+	if err != nil || outcome != nil {
+		return ptr.Deref(outcome, databaseRestoreOutcome{}), err
 	}
-	return p.openTargets(ctx)
+	if p.services, err = readDatabaseServices(ctx, p.r.Client, p.cp); err != nil {
+		return databaseRestoreOutcome{}, err
+	}
+	for _, state := range p.services {
+		if state.child != nil && p.names(state) {
+			p.named = append(p.named, state)
+		}
+	}
+	return databaseRestoreOutcome{done: true}, nil
+}
+
+// readControlPlane reads the ControlPlane. One that goes ends the restore, and one that
+// does not exist yet holds a restore that has not begun.
+func (p *databaseRestorePass) readControlPlane(ctx context.Context) (*databaseRestoreOutcome, error) {
+	key := p.controlPlane()
+	var outcome databaseRestoreOutcome
+	p.cp = &c5c3v1alpha1.ControlPlane{}
+	switch err := p.r.Get(ctx, key, p.cp); {
+	case apierrors.IsNotFound(err) && !databaseRestoreBegun(p.restore):
+		outcome = restoreWaits(conditionReasonRestoreControlPlaneNotFound, "ControlPlane %s not found", key)
+	case apierrors.IsNotFound(err):
+		outcome = restoreEnds(conditionReasonControlPlaneDeleted, "ControlPlane %s was deleted", key)
+	case err != nil:
+		return nil, fmt.Errorf("reading ControlPlane %s: %w", key, err)
+	case !p.cp.DeletionTimestamp.IsZero():
+		outcome = restoreEnds(conditionReasonControlPlaneDeleted, "ControlPlane %s is being deleted", key)
+	default:
+		return nil, nil
+	}
+	return &outcome, nil
+}
+
+func (p *databaseRestorePass) controlPlane() types.NamespacedName {
+	return types.NamespacedName{Namespace: p.restore.Namespace, Name: p.restore.Spec.ControlPlaneRef.Name}
+}
+
+// names reports whether the restore covers the service of state.
+func (p *databaseRestorePass) names(state databaseServiceState) bool {
+	return slices.Contains(p.restore.Spec.Services, c5c3v1alpha1.DatabaseServiceName(state.service))
 }
 
 // restoreAhead names a restore of the same ControlPlane that this one waits for: the
-// oldest one in mode Restore goes first. The list is a live one, so it holds what the last
-// pass over the other restore wrote.
+// oldest one in mode Restore goes first, and one that has begun is not interrupted by an
+// older one that joins later. The list is a live one, so it holds what the last pass over
+// the other restore wrote.
 func (p *databaseRestorePass) restoreAhead(ctx context.Context) (string, error) {
 	restores := &c5c3v1alpha1.DatabaseRestoreList{}
 	if err := p.r.APIReader.List(ctx, restores, client.InNamespace(p.restore.Namespace)); err != nil {
@@ -331,7 +491,7 @@ func (p *databaseRestorePass) restoreAhead(ctx context.Context) (string, error) 
 			continue
 		}
 		age := cmp.Or(other.CreationTimestamp.Compare(p.restore.CreationTimestamp.Time), strings.Compare(other.Name, p.restore.Name))
-		if age < 0 {
+		if databaseRestoreBegun(other) || age < 0 {
 			return other.Name, nil
 		}
 	}
@@ -353,7 +513,7 @@ func (p *databaseRestorePass) openServices(ctx context.Context) (*databaseRestor
 	}
 	// The order of readDatabaseServices starts Keystone first.
 	for _, state := range p.services {
-		if slices.Contains(p.restore.Spec.Services, c5c3v1alpha1.DatabaseServiceName(state.service)) {
+		if p.names(state) {
 			p.named = append(p.named, state)
 		}
 	}
@@ -376,30 +536,42 @@ func (p *databaseRestorePass) openServices(ctx context.Context) (*databaseRestor
 	return nil, nil
 }
 
-// openTargets resolves the MariaDBs of the named services.
-func (p *databaseRestorePass) openTargets(ctx context.Context) (*databaseRestoreOutcome, error) {
+// targets resolves the MariaDBs of the named services, and returns what it waits for when
+// one of them cannot be read.
+func (p *databaseRestorePass) targets(ctx context.Context) ([]*databaseBackupTarget, *databaseRestoreOutcome, error) {
+	var targets []*databaseBackupTarget
 	for _, state := range p.named {
-		i := slices.IndexFunc(p.targets, func(t *databaseBackupTarget) bool { return t.NamespacedName == state.instance })
+		i := slices.IndexFunc(targets, func(t *databaseBackupTarget) bool { return t.NamespacedName == state.instance })
 		if i >= 0 {
-			p.targets[i].services = append(p.targets[i].services, state)
+			targets[i].services = append(targets[i].services, state)
 			continue
 		}
-		if _, err := p.plane.childrenClientFor(ctx, p.cp, state.instance.Namespace); err != nil {
-			outcome := restoreWaits(commonmulticluster.TargetClusterUnavailable, "the cluster of MariaDB %s: %v", state.instance, err)
-			return &outcome, nil
+		if _, hold := p.cluster(ctx, state.instance.Namespace); hold != nil {
+			return nil, hold, nil
 		}
 		target, problem, err := p.plane.openDatabaseBackupTarget(ctx, p.cp, state.instance)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if problem != nil {
 			outcome := restoreWaits(problem.reason, "MariaDB %s %s", state.instance, problem.message)
-			return &outcome, nil
+			return nil, &outcome, nil
 		}
 		target.services = []databaseServiceState{state}
-		p.targets = append(p.targets, target)
+		targets = append(targets, target)
 	}
-	return nil, nil
+	return targets, nil, nil
+}
+
+// cluster resolves the client of the cluster namespace is on, and returns what the restore
+// waits for when it cannot.
+func (p *databaseRestorePass) cluster(ctx context.Context, namespace string) (client.Client, *databaseRestoreOutcome) {
+	c, err := p.plane.childrenClientFor(ctx, p.cp, namespace)
+	if err != nil {
+		outcome := restoreWaits(commonmulticluster.TargetClusterUnavailable, "the cluster of namespace %s: %v", namespace, err)
+		return nil, &outcome
+	}
+	return c, nil
 }
 
 // protect adds the finalizer that removes the Jobs of the restore. It runs before the
@@ -420,11 +592,13 @@ func (p *databaseRestorePass) release(ctx context.Context) error {
 	if !controllerutil.ContainsFinalizer(p.restore, databaseRestoreMark) {
 		return nil
 	}
-	key := types.NamespacedName{Namespace: p.restore.Namespace, Name: p.restore.Spec.ControlPlaneRef.Name}
 	p.cp = &c5c3v1alpha1.ControlPlane{}
-	if err := p.r.Get(ctx, key, p.cp); client.IgnoreNotFound(err) != nil {
-		return fmt.Errorf("reading ControlPlane %s: %w", key, err)
-	} else if err == nil {
+	if err := p.r.Get(ctx, p.controlPlane(), p.cp); client.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("reading ControlPlane %s: %w", p.controlPlane(), err)
+	} else if err == nil && p.cp.DeletionTimestamp.IsZero() {
+		if err := p.abort(ctx); err != nil {
+			return err
+		}
 		if err := p.deleteJobs(ctx); err != nil {
 			return err
 		}
@@ -464,7 +638,7 @@ func (p *databaseRestorePass) owns(j client.Object) bool {
 // runJob runs step of the restore on the backup volume of target. The ControlPlane owns
 // the Job, so it goes with the ControlPlane, wherever it runs.
 func (p *databaseRestorePass) runJob(
-	ctx context.Context, target *databaseBackupTarget, step, rerunKey string, pod corev1.PodSpec,
+	ctx context.Context, target *databaseBackupTarget, step, rerunKey string, spec batchv1.JobSpec,
 ) (*batchv1.Job, databaseJobOutcome, error) {
 	labels := databaseBackupLabels(target.Name)
 	labels[databaseRestoreMark] = string(p.restore.UID)
@@ -473,7 +647,7 @@ func (p *databaseRestorePass) runJob(
 			Name:      naming.BoundedName(p.restore.Name+"-"+target.Name, "-"+step, validation.DNS1123LabelMaxLength),
 			Namespace: target.Namespace, Labels: labels,
 		},
-		Spec: databaseJobSpec(target.Name, pod),
+		Spec: spec,
 	}
 	outcome, err := runDatabaseJob(ctx, target.reads, j, rerunKey, databaseRestoreRetryDelay, func(obj client.Object) error {
 		return p.claimJob(target.c, obj)

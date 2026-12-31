@@ -601,19 +601,56 @@ tests:
             verbs:
               - bind
 
-  # The operator holds no verb on any Deployment since the K-ORC restart
-  # member was removed. A Deployment grant merged with other resources is
-  # caught by TestRBAC_NoDeploymentGrant.
-  - it: should grant nothing on Deployments
+  # A DatabaseRestore lists and deletes the Deployments of the services it stops.
+  # A Deployment grant merged with other resources is caught by
+  # TestRBAC_DeploymentsListAndDeleteOnly.
+  - it: should grant list and delete on Deployments and nothing more
     asserts:
-      - notContains:
+      - contains:
           path: rules
           content:
             apiGroups:
               - apps
             resources:
               - deployments
-          any: true
+            verbs:
+              - delete
+              - list
+          count: 1
+
+  # A DatabaseRestore annotates the users and grants of a MariaDB after an import,
+  # and records the release of the dump in the status of the services.
+  - it: should grant what a DatabaseRestore writes
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups:
+              - k8s.mariadb.com
+            resources:
+              - grants
+              - users
+            verbs:
+              - list
+              - patch
+      - contains:
+          path: rules
+          content:
+            apiGroups:
+              - keystone.openstack.c5c3.io
+            resources:
+              - keystones/status
+            verbs:
+              - patch
+      - contains:
+          path: rules
+          content:
+            apiGroups:
+              - nova.openstack.c5c3.io
+            resources:
+              - novas/status
+            verbs:
+              - patch
 
   # reconcileDBCredentials uses CreateOrUpdate on a
   # per-ControlPlane externalsecret, which requires both create and update.

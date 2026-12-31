@@ -902,3 +902,25 @@ func TestReconcileAPITLS_KeepsThePhaseDuringADatabaseCutover(t *testing.T) {
 	move.SwitchedAt = ptr.To(metav1.NewTime(h.now))
 	h.expectMoved(h.check(), apisServices)
 }
+
+// TestReconcileAPITLS_KeepsThePhaseDuringADatabaseRestore covers the same pause for a
+// restore that has stopped services.
+func TestReconcileAPITLS_KeepsThePhaseDuringADatabaseRestore(t *testing.T) {
+	g := NewWithT(t)
+	h := newAPITLSHarness(t).at(apisCertificates)
+	restore := runningDatabaseRestoreOf(h.cp)
+	g.Expect(h.Create(t.Context(), restore)).To(Succeed())
+	h.expectHeld(h.check(), apisCertificates, "the phase stays until DatabaseRestore back has ended")
+
+	recorded := h.cp.Status.APITLS
+	h.cp.Status.APITLS = nil
+	g.Expect(h.check().RequeueAfter).To(Equal(time.Minute))
+	g.Expect(h.cp.Status.APITLS).To(BeNil(), "the first phase would start a Keystone that is stopped")
+	g.Expect(h.condition().Reason).To(Equal("WaitingForDatabaseRestore"))
+	h.cp.Status.APITLS = recorded
+
+	g.Expect(h.Get(t.Context(), client.ObjectKeyFromObject(restore), restore)).To(Succeed())
+	restore.Status.FinishedAt = ptr.To(metav1.NewTime(h.now))
+	g.Expect(h.Update(t.Context(), restore)).To(Succeed())
+	h.expectMoved(h.check(), apisServices)
+}

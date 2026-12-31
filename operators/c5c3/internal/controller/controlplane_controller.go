@@ -1624,6 +1624,18 @@ func keystoneServiceToControlPlaneMapper(_ context.Context, obj client.Object) [
 	}}}
 }
 
+// databaseRestoreToControlPlaneMapper maps a DatabaseRestore to the ControlPlane it names,
+// which is in the same namespace.
+func databaseRestoreToControlPlaneMapper(_ context.Context, obj client.Object) []reconcile.Request {
+	restore, ok := obj.(*c5c3v1alpha1.DatabaseRestore)
+	if !ok {
+		return nil
+	}
+	return []reconcile.Request{{NamespacedName: types.NamespacedName{
+		Namespace: restore.Namespace, Name: restore.Spec.ControlPlaneRef.Name,
+	}}}
+}
+
 // controlPlaneNamespaces returns every namespace the ControlPlane occupies: its
 // own, plus each namespace it places a service in. It is the deduplicated set the
 // per-namespace concerns walk, and the store watch matches against it. The
@@ -1965,6 +1977,12 @@ func (r *ControlPlaneReconciler) buildControlPlaneController(mgr mcmanager.Manag
 		Watches(&c5c3v1alpha1.KeystoneService{}, commonmulticluster.LocalRequests(
 			keystoneServiceToControlPlaneMapper,
 		), mcbuilder.WithPredicates(watch.CRUpdatePredicate()), engageLocal, engageNoProviders).
+		// A DatabaseRestore is authored by a person and names its ControlPlane. It waits
+		// until the schedule of the dumps is suspended, and the changes of the certificates
+		// wait for it, so its status has to reach the ControlPlane too.
+		Watches(&c5c3v1alpha1.DatabaseRestore{}, commonmulticluster.LocalRequests(
+			databaseRestoreToControlPlaneMapper,
+		), engageLocal, engageNoProviders).
 		// A SizingProfile is cluster-scoped and only referenced by
 		// spec.sizing.profileRef, so it carries no owner reference an Owns() could
 		// match. The mapper re-drives every ControlPlane that references an edited
