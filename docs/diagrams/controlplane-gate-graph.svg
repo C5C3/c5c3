@@ -25,6 +25,7 @@
 <text x="458" y="624.48" font-size="18" font-weight="700" fill="#17202B" text-anchor="middle">by hand</text>
 <text x="124" y="677.2" font-size="20" font-weight="400" fill="#55606E">setup-database-tenant.sh, once MariaDB is Ready</text>
 <text x="124" y="703.2" font-size="20" font-weight="400" fill="#55606E">until then: WaitingForDBCredentialSecret</text>
+<text x="124" y="832.2" font-size="20" font-weight="400" fill="#55606E">release change waits for its dump: DatabaseBackupReady</text>
 <polyline points="104,216 104,235.5" fill="none" stroke="#3A4452" stroke-width="3"/>
 <polygon points="104,246 96.8,231 111.2,231" fill="#3A4452"/>
 <polyline points="104,302 104,321.5" fill="none" stroke="#3A4452" stroke-width="3"/>

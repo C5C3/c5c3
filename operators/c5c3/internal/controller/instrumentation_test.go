@@ -142,6 +142,7 @@ func TestSubReconcilerConditionTypesCoversAllNames(t *testing.T) {
 	g.Expect(subConditionTypes).NotTo(ContainElement(conditionTypeDatabaseBackupReady),
 		"a failed backup must not hold Ready")
 	g.Expect(subReconcilerConditionTypes).To(HaveKeyWithValue("DatabaseBackup", conditionTypeDatabaseBackupReady))
+	g.Expect(subReconcilerConditionTypes).To(HaveKeyWithValue("PreUpgradeBackup", conditionTypeDatabaseBackupReady))
 	g.Expect(subConditionTypes).NotTo(ContainElement(conditionTypeDatabaseTLSReady),
 		"a database that waits for a human must not hold Ready")
 	g.Expect(subConditionTypes).NotTo(ContainElement(conditionTypeMessagingTLSReady),

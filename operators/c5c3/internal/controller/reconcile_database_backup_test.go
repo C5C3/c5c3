@@ -435,6 +435,7 @@ func TestReconcileDatabaseBackup_TargetCluster(t *testing.T) {
 	// The copy goes once s3 is removed, and only when no run reads it any more.
 	running := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
 		Name: "by-hand", Namespace: "identity", Labels: databaseBackupLabels("openstack-db"),
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(cronJob, batchv1.SchemeGroupVersion.WithKind("CronJob"))},
 	}}
 	h.Expect(h.worker.Create(t.Context(), running)).To(Succeed())
 	h.cp.Spec.Infrastructure.DatabaseBackup.S3 = nil
@@ -698,7 +699,7 @@ func TestReconcileDatabaseBackup_Runs(t *testing.T) {
 	h.Expect(entry.Dumps[0].TakenAt.UTC()).To(Equal(time.Date(2026, 12, 31, 2, 0, 0, 0, time.UTC)))
 	h.Expect(entry.Dumps[0].SizeBytes).To(Equal(int64(1)))
 	h.Expect(h.eventLines()).To(BeEmpty())
-	h.Expect(databaseBackupCount(t, "runs-cp", "succeeded")).To(Equal(1.0))
+	h.Expect(databaseBackupCount(t, "runs-cp", "scheduled", "succeeded")).To(Equal(1.0))
 
 	// A failed one sets the condition, sends one event, and leaves Ready alone.
 	h.finish("openstack-db-backup-2", 2, batchv1.JobFailed, "SchemaMissing: nova_cell0")
@@ -710,14 +711,14 @@ func TestReconcileDatabaseBackup_Runs(t *testing.T) {
 	h.converge()
 	h.Expect(h.eventLines()).To(ConsistOf(
 		"Warning DatabaseBackupFailed The dump of MariaDB openstack/openstack-db failed. Job openstack-db-backup-2: SchemaMissing: nova_cell0"))
-	h.Expect(databaseBackupCount(t, "runs-cp", "failed")).To(Equal(1.0))
+	h.Expect(databaseBackupCount(t, "runs-cp", "scheduled", "failed")).To(Equal(1.0))
 	setReadyCondition(h.cp)
 	h.Expect(subConditionTypes).NotTo(ContainElement(conditionTypeDatabaseBackupReady))
 
 	// A restart of the operator does not count the run again.
 	h.r = &ControlPlaneReconciler{Client: h.r.Client, Scheme: h.r.Scheme, Recorder: h.events}
 	h.converge()
-	h.Expect(databaseBackupCount(t, "runs-cp", "failed")).To(Equal(1.0))
+	h.Expect(databaseBackupCount(t, "runs-cp", "scheduled", "failed")).To(Equal(1.0))
 
 	// The next good run ends the failure. Its message names what it left out.
 	h.finish("openstack-db-backup-3", 3, batchv1.JobComplete,
@@ -786,13 +787,13 @@ func TestReconcileDatabaseBackup_LeavesReadyAlone(t *testing.T) {
 	h.Expect(conditions.IsReady(h.cp.Status.Conditions)).To(BeTrue())
 }
 
-// databaseBackupCount reads the counter of the scheduled runs of a ControlPlane.
-func databaseBackupCount(t *testing.T, controlPlane, result string) float64 {
+// databaseBackupCount reads the counter of the dumps of a ControlPlane.
+func databaseBackupCount(t *testing.T, controlPlane, reason, result string) float64 {
 	t.Helper()
 	NewWithT(t).Expect(c5c3metrics.Register()).To(Succeed())
 	return counterValueOn(t, ctrlmetrics.Registry, "c5c3_operator_database_backup_total", map[string]string{
 		"controlplane": controlPlane, "namespace": "openstack", "database": "openstack/openstack-db",
-		"reason": "scheduled", "result": result,
+		"reason": reason, "result": result,
 	})
 }
 
