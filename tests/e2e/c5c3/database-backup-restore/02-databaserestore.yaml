@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# DatabaseRestore fixture for the database-backup-restore E2E test. The suite
+# creates one per check and replaces the name, the services, the time and the
+# mode (create_restore in suite.sh).
+apiVersion: c5c3.io/v1alpha1
+kind: DatabaseRestore
+metadata:
+  name: verify
+spec:
+  controlPlaneRef:
+    name: cp
+  services:
+  - keystone
+  - placement
+  targetTime: "2026-12-31T02:00:00Z"
+  mode: Verify

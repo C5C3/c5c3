@@ -265,6 +265,9 @@ tests_controlplane:
   - 'tests/e2e/c5c3/remote-compute/**'
   - 'tests/e2e/c5c3/api-tls/**'
   - 'tests/e2e/c5c3/cache-tls/**'
+  # Its upgrade reads pre-upgrade-backup.sh of the full-chain suite, which the
+  # first line covers.
+  - 'tests/e2e/c5c3/database-backup-restore/**'
   # The messaging-tls and remote-compute suites connect to the bus through
   # this script.
   - 'tests/e2e/c5c3/probe-bus-tls.sh'
@@ -276,8 +279,8 @@ tests_controlplane:
   # The keystone-service, keystone-service-foreign-namespace and
   # keystone-user suites read their verify Jobs through this script.
   - 'tests/e2e/c5c3/completed-job-log.sh'
-  # The keystone-user suite and the three TLS probes start their pods through
-  # this script.
+  # The keystone-user and database-backup-restore suites and the three TLS probes
+  # start their pods through this script.
   - 'tests/e2e/c5c3/run-pod.sh'
   # Link 7f of the full-chain suite applies this GlitchTip and runs this
   # NetworkPolicy probe.
