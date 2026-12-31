@@ -434,7 +434,7 @@ validating webhook reads it as the gate of the switch to Managed (see
 `DatabaseMoveReady` either; the webhook reads it as the gate of a revert (see
 [reconcileDatabaseMove](#reconciledatabasemove)).
 
-![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another: SizingReady, NamespacesReady, CertificateAuthorityReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. A step that requeues or fails ends the prefix and skips the tail group. CertificateAuthorityReady comes before every step that projects a child, because each child names the trust bundle it distributes. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the sixteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady, the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and, on an adopting ControlPlane in Managed mode, AdoptionReady. Each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate. DatabaseMoveReady has no condition gate and reads the Keystone child itself. DatabaseTLSReady, MessagingTLSReady, APITLSReady and CacheTLSReady belong to neither group: their steps run one after the other on every pass after both groups, wait for CertificateAuthorityReady, and do not count into Ready. With a NovaCompute, MessagingTLSReady also waits for NovaReady.](../../diagrams/controlplane-gate-graph.svg)
+![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another: SizingReady, NamespacesReady, CertificateAuthorityReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. A step that requeues or fails ends the prefix and skips the tail group. CertificateAuthorityReady comes before every step that projects a child, because each child names the trust bundle it distributes. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the sixteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady, the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and, on an adopting ControlPlane in Managed mode, AdoptionReady. Each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate. DatabaseMoveReady has no condition gate and reads the Keystone child itself. DatabaseBackupReady, DatabaseTLSReady, MessagingTLSReady, APITLSReady and CacheTLSReady belong to neither group: their steps run one after the other on every pass after both groups and do not count into Ready. The last four wait for CertificateAuthorityReady. With a NovaCompute, MessagingTLSReady also waits for NovaReady.](../../diagrams/controlplane-gate-graph.svg)
 
 One pass, in order:
 
@@ -497,17 +497,18 @@ One pass, in order:
 7. Runs the tail group through `RunSequentialGroup`, rows 9 to 24. Every member
    runs. Member requeues collapse to the shortest (`ShortestRequeue`), member
    errors are joined (`errors.Join`).
-8. Runs `reconcileDatabaseTLS`, `reconcileMessagingTLS`, `reconcileAPITLS` and
-   `reconcileCacheTLS`, rows 25 to 28, whether steps 6 and 7 converged or not. The
-   shortest requeue wins and errors are joined, as in the tail group.
+8. Runs `reconcileDatabaseBackup`, `reconcileDatabaseTLS`, `reconcileMessagingTLS`,
+   `reconcileAPITLS` and `reconcileCacheTLS`, rows 25 to 29, whether steps 6 and 7
+   converged or not. The shortest requeue wins and errors are joined, as in the tail
+   group.
 9. Calls `updateStatus()` with the outcome of steps 6 to 8: it recomputes the
    aggregate `Ready` as `AllTrue(subConditionTypes)`, writes `status.services`,
    stamps `status.observedGeneration`, and skips the write when nothing changed.
 
-The 28 sub-reconcilers, in call order. The Gate column names the conditions a
+The 29 sub-reconcilers, in call order. The Gate column names the conditions a
 step checks itself and, after them, what else it waits for. A prefix step also
 runs only after the step before it has converged. The aggregate `Ready` leaves out
-the conditions of rows 25 to 28.
+the conditions of rows 25 to 29.
 
 | # | Step | Sets | Gate | Does | Requeue |
 | --- | --- | --- | --- | --- | --- |
@@ -535,10 +536,11 @@ the conditions of rows 25 to 28.
 | 22 | `reconcileServiceAccounts` | `ServiceAccountsReady` | nothing | Folds the `Ready` of the registrations the legs projected, up to eight | 10s while one is not Ready |
 | 23 | `reconcileRegistrationTenantStores` | `RegistrationTenantStoresReady` | nothing | Provisions the tenant-store trio in each allowlisted namespace that holds a registration. `True/NoRegistrationNamespaces` when there is none | 10s while a store is not Ready |
 | 24 | `reconcileNamespaceAssignments` | `NamespaceAssignmentsReady` | nothing | Reports every `spec.namespaceAssignments` entry in `status.namespaceAssignments`. `True/NoNamespaceAssignments` when there is none | 1m while an entry is not `Assigned` |
-| 25 | `reconcileDatabaseTLS` | `DatabaseTLSReady`, not in `Ready` | `CertificateAuthorityReady`, then the managed MariaDB | Moves an owned MariaDB to the ControlPlane's CA and to the refusal of clear text, one change of `spec.tls` at a time, and writes the CA of a managed MariaDB into the OpenBao engine connections of its `Dynamic` services. `True/NoManagedDatabase` when there is none | 15s in a rollout, 1m while a service, a connection or a release is missing, 10m to read a connection again |
-| 26 | `reconcileMessagingTLS` | `MessagingTLSReady`, not in `Ready` | `CertificateAuthorityReady`, then the managed `RabbitmqCluster` | Moves an owned bus to TLS with certificates of the ControlPlane's CA, to the refusal of clear text and to TLS between its nodes, one change of the `RabbitmqCluster` at a time. Keeps the CA certificates the bus and the Messaging Topology Operator read. `True/NoManagedMessaging` when there is none | 1m in every phase that waits, 5m for an adopted bus |
-| 27 | `reconcileAPITLS` | `APITLSReady`, not in `Ready` | `CertificateAuthorityReady` | Moves the APIs of the services and every client of them to HTTPS and back, one phase at a time. It writes `status.apiTLS` alone; the steps before it derive the listener block of each child and the scheme of every in-cluster URL from the phase. `True/NoManagedAPI` in External mode | 1m in every phase that waits |
-| 28 | `reconcileCacheTLS` | `CacheTLSReady`, not in `Ready` | `CertificateAuthorityReady` | Moves every owned Memcached to a certificate of the ControlPlane's CA and back, one phase at a time, with a second Memcached that serves the services meanwhile. It writes `spec.security.tls` of the Memcacheds and `status.cacheTLS`; the steps before it derive the cache block of each child from the phase. `True/NoManagedCache` when there is none | 1m in every phase that waits |
+| 25 | `reconcileDatabaseBackup` | `DatabaseBackupReady`, not in `Ready` | no condition. A managed MariaDB whose service has set up its schema | Keeps the CronJob that dumps each managed MariaDB, the volume of the dumps and the copy of the S3 credentials, and records the last run and the dumps in `status.databaseBackups`. `True/NoManagedDatabase` when there is none | 15s while a MariaDB, a service or the S3 credentials are missing, 1m while the volume or a name needs a person or while a run started by hand is not finished |
+| 26 | `reconcileDatabaseTLS` | `DatabaseTLSReady`, not in `Ready` | `CertificateAuthorityReady`, then the managed MariaDB | Moves an owned MariaDB to the ControlPlane's CA and to the refusal of clear text, one change of `spec.tls` at a time, and writes the CA of a managed MariaDB into the OpenBao engine connections of its `Dynamic` services. `True/NoManagedDatabase` when there is none | 15s in a rollout, 1m while a service, a connection or a release is missing, 10m to read a connection again |
+| 27 | `reconcileMessagingTLS` | `MessagingTLSReady`, not in `Ready` | `CertificateAuthorityReady`, then the managed `RabbitmqCluster` | Moves an owned bus to TLS with certificates of the ControlPlane's CA, to the refusal of clear text and to TLS between its nodes, one change of the `RabbitmqCluster` at a time. Keeps the CA certificates the bus and the Messaging Topology Operator read. `True/NoManagedMessaging` when there is none | 1m in every phase that waits, 5m for an adopted bus |
+| 28 | `reconcileAPITLS` | `APITLSReady`, not in `Ready` | `CertificateAuthorityReady` | Moves the APIs of the services and every client of them to HTTPS and back, one phase at a time. It writes `status.apiTLS` alone; the steps before it derive the listener block of each child and the scheme of every in-cluster URL from the phase. `True/NoManagedAPI` in External mode | 1m in every phase that waits |
+| 29 | `reconcileCacheTLS` | `CacheTLSReady`, not in `Ready` | `CertificateAuthorityReady` | Moves every owned Memcached to a certificate of the ControlPlane's CA and back, one phase at a time, with a second Memcached that serves the services meanwhile. It writes `spec.security.tls` of the Memcacheds and `status.cacheTLS`; the steps before it derive the cache block of each child from the phase. `True/NoManagedCache` when there is none | 1m in every phase that waits |
 
 A service whose block is not set reports its condition `True` with a
 `NotManaged` reason, so the aggregate is not blocked: `KeystoneNotManaged`,
@@ -550,7 +552,7 @@ A service whose block is not set reports its condition `True` with a
 
 The chain runs in **two phases** over the shared scaffolding in
 `internal/common/reconcile` (the same building blocks the keystone controller
-uses), and four steps follow both. Every step is a `commonreconcile.Step`, and
+uses), and five steps follow both. Every step is a `commonreconcile.Step`, and
 one `commonreconcile.RunPipeline` call drives rows 1 to 24:
 
 **Phase 1 — the blocking prefix.** Sizing → Namespaces → CertificateAuthority →
@@ -604,11 +606,12 @@ replaced trust anchor leaves the bundle, up to 24 hours ahead.
 `reconcileCertificateAuthority` cannot ask for that pass itself: a prefix step
 that requeues ends the pass there.
 
-**DatabaseTLS, MessagingTLS, APITLS and CacheTLS, after both phases.** The pipeline, an
-unnamed step and these four are the six members of an outer `RunSequentialGroup`, so the
-steps also run in a pass the prefix ended. DBCredentials waits for a credential that
-OpenBao reads from the MariaDB, and a MariaDB that refuses clear text answers OpenBao only
-once this step has written the CA into the connection. Inside the pipeline the two would
+**DatabaseBackup, DatabaseTLS, MessagingTLS, APITLS and CacheTLS, after both phases.** The
+pipeline, an unnamed step and these five are the seven members of an outer
+`RunSequentialGroup`, so the steps also run in a pass the prefix ended. DatabaseBackup
+suspends the schedule while a release change holds the prefix. DBCredentials waits for a
+credential that OpenBao reads from the MariaDB, and a MariaDB that refuses clear text answers
+OpenBao only once this step has written the CA into the connection. Inside the pipeline the two would
 wait for each other. A bus whose nodes do not come back from a restart ends every
 pass at Infrastructure, and `reconcileMessagingTLS` has to be able to take the change
 back. In the same way `reconcileAPITLS` takes a phase back when Keystone does not come up
@@ -656,6 +659,9 @@ result, err := commonreconcile.RunSequentialGroup(ctx, instrumenter.Instrument,
         }},
         {Fn: func(ctx context.Context) (ctrl.Result, error) {
             return r.revokeNovaRemoteBrokerUser(ctx, &cp)
+        }},
+        {Name: "DatabaseBackup", Fn: func(ctx context.Context) (ctrl.Result, error) {
+            return r.reconcileDatabaseBackup(ctx, &cp)
         }},
         {Name: "DatabaseTLS", Fn: func(ctx context.Context) (ctrl.Result, error) {
             return r.reconcileDatabaseTLS(ctx, &cp)
@@ -5997,9 +6003,9 @@ stays for the CR's life: a cluster that stops resolving later still holds
 children.
 
 What it holds the ControlPlane open for is the label-selected sweep in step 4.
-Per placed namespace, `controlPlaneRemoteChildKinds` names the sixteen kinds the
+Per placed namespace, `controlPlaneRemoteChildKinds` names the seventeen kinds the
 ControlPlane writes there: `MariaDB`, `Memcached`, `SecretStore`, `Certificate`,
-`Issuer`, `ServiceAccount`, `Role`, `RoleBinding`, `Secret`, `Job`,
+`Issuer`, `ServiceAccount`, `Role`, `RoleBinding`, `Secret`, `Job`, `CronJob`,
 `ExternalSecret`, `PushSecret`, `VaultDynamicSecret`, `Password`,
 `OpenBaoTenant`, `OpenBaoCluster`. Every
 object of them the ControlPlane owns is deleted through that cluster's client,
@@ -6366,6 +6372,7 @@ The `condition_type` label is resolved from the package-private
 | `NamespaceAssignments` | `NamespaceAssignmentsReady` |
 | `Adoption` | `AdoptionReady` |
 | `DatabaseMove` | `DatabaseMoveReady` |
+| `DatabaseBackup` | `DatabaseBackupReady` |
 | `DatabaseTLS` | `DatabaseTLSReady` |
 | `MessagingTLS` | `MessagingTLSReady` |
 | `APITLS` | `APITLSReady` |
@@ -6383,9 +6390,9 @@ helper emits the sentinel `condition_type=UNKNOWN`
 (`instrumentation.ConditionTypeUnknown`) rather than an empty label, so any drift is
 visible in dashboards/alerts. One static drift guard keeps the map honest:
 `TestSubReconcilerConditionTypesCoversAllNames` asserts that every mapped
-`condition_type` is a member of `subConditionTypes`, or one of the four conditions
-outside `Ready` (`DatabaseTLSReady`, `MessagingTLSReady`, `APITLSReady`,
-`CacheTLSReady`). Adding a new
+`condition_type` is a member of `subConditionTypes`, or one of the five conditions
+outside `Ready` (`DatabaseBackupReady`, `DatabaseTLSReady`, `MessagingTLSReady`,
+`APITLSReady`, `CacheTLSReady`). Adding a new
 sub-reconciler therefore requires updating `subConditionTypes` **and**
 `subReconcilerConditionTypes`; an unmapped name is not caught by CI and
 surfaces only as `condition_type=UNKNOWN` in the metrics.

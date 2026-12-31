@@ -75,8 +75,8 @@ const (
 	adoptionDBTLSMountPath = "/etc/c5c3/db-tls/"
 )
 
-// adoptionCheckLabel marks the check Jobs of an adoption, the only Jobs the
-// c5c3-operator creates.
+// adoptionCheckLabel marks the check Jobs of an adoption. The Jobs on the backup
+// volume of a MariaDB carry databaseBackupLabel instead.
 const adoptionCheckLabel = "c5c3.io/adoption-check"
 
 // AdoptionCheckJobSelector selects the check Jobs of an adoption. The

@@ -25,6 +25,14 @@ Run 'make verify-helm-rbac' to check for drift, or 'make sync-helm-rbac' to upda
 - apiGroups:
   - ''
   resources:
+  - persistentvolumeclaims
+  verbs:
+  - create
+  - get
+  - patch
+- apiGroups:
+  - ''
+  resources:
   - pods
   verbs:
   - delete
@@ -86,6 +94,17 @@ Run 'make verify-helm-rbac' to check for drift, or 'make sync-helm-rbac' to upda
 - apiGroups:
   - batch
   resources:
+  - cronjobs
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
+  - batch
+  resources:
   - jobs
   verbs:
   - create
@@ -97,16 +116,10 @@ Run 'make verify-helm-rbac' to check for drift, or 'make sync-helm-rbac' to upda
   - c5c3.io
   resources:
   - controlplanes
-  - keystoneapplicationcredentials
-  - keystonecatalogentries
-  - keystoneprojects
-  - keystoneroleassignments
-  - keystoneusers
-  - mariadbdatabases
-  - rabbitmqvhosts
   verbs:
   - get
   - list
+  - patch
   - update
   - watch
 - apiGroups:
@@ -144,6 +157,21 @@ Run 'make verify-helm-rbac' to check for drift, or 'make sync-helm-rbac' to upda
   verbs:
   - get
   - list
+  - watch
+- apiGroups:
+  - c5c3.io
+  resources:
+  - keystoneapplicationcredentials
+  - keystonecatalogentries
+  - keystoneprojects
+  - keystoneroleassignments
+  - keystoneusers
+  - mariadbdatabases
+  - rabbitmqvhosts
+  verbs:
+  - get
+  - list
+  - update
   - watch
 - apiGroups:
   - c5c3.io

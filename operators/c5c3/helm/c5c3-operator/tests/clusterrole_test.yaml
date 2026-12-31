@@ -10,7 +10,8 @@ suite: ClusterRole
 templates:
   - templates/clusterrole.yaml
 tests:
-  - it: should grant read and update on controlplanes and the full verbs on keystoneservices
+  # patch on controlplanes records which dump Job of a MariaDB was counted last.
+  - it: should grant read, update and patch on controlplanes and the full verbs on keystoneservices
     asserts:
       - contains:
           path: rules
@@ -19,6 +20,18 @@ tests:
               - c5c3.io
             resources:
               - controlplanes
+            verbs:
+              - get
+              - list
+              - patch
+              - update
+              - watch
+      - contains:
+          path: rules
+          content:
+            apiGroups:
+              - c5c3.io
+            resources:
               - keystoneapplicationcredentials
               - keystonecatalogentries
               - keystoneprojects
@@ -69,7 +82,6 @@ tests:
             apiGroups:
               - c5c3.io
             resources:
-              - controlplanes
               - keystoneapplicationcredentials
               - keystonecatalogentries
               - keystoneprojects
@@ -255,6 +267,36 @@ tests:
               - get
               - list
               - watch
+
+  # The schedule that dumps a managed MariaDB, and the volume of the dumps. The
+  # volume outlives the ControlPlane, so no rule grants delete on it.
+  - it: should grant the CronJobs of the database backup and no delete on its volume
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups:
+              - batch
+            resources:
+              - cronjobs
+            verbs:
+              - create
+              - delete
+              - get
+              - list
+              - patch
+              - watch
+      - contains:
+          path: rules
+          content:
+            apiGroups:
+              - ""
+            resources:
+              - persistentvolumeclaims
+            verbs:
+              - create
+              - get
+              - patch
 
   # The ControlPlane projects the RabbitmqCluster of a managed bus, and the
   # RabbitMQVhost controller writes the topology operator's Vhost, User and

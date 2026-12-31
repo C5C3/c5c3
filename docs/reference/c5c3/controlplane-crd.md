@@ -5203,8 +5203,9 @@ func (w *ControlPlaneWebhook) ValidateDelete(_ context.Context, _ *ControlPlane)
 
 ## Status Conditions
 
-The ControlPlane status is driven by twenty-eight sub-reconcilers, one condition
+The ControlPlane status is driven by twenty-nine sub-reconcilers, one condition
 type each. An aggregate `Ready` condition over twenty-four of them comes on top:
+[`DatabaseBackupReady`](#databasebackupready),
 [`DatabaseTLSReady`](#databasetlsready),
 [`MessagingTLSReady`](#messagingtlsready), [`APITLSReady`](#apitlsready) and
 [`CacheTLSReady`](#cachetlsready) do not count into it. The
@@ -5233,7 +5234,7 @@ for [`AdoptionReady`](#adoptionready) or
 [Reconciliation Flow](./controlplane-reconciler.md#reconciliation-flow) lists
 every step with its gate and its requeue interval.
 
-![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another: SizingReady, NamespacesReady, CertificateAuthorityReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. A step that requeues or fails ends the prefix and skips the tail group. CertificateAuthorityReady comes before every step that projects a child, because each child names the trust bundle it distributes. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the sixteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady, the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and, on an adopting ControlPlane in Managed mode, AdoptionReady. Each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate. DatabaseMoveReady has no condition gate and reads the Keystone child itself. DatabaseTLSReady, MessagingTLSReady, APITLSReady and CacheTLSReady belong to neither group: their steps run one after the other on every pass after both groups, wait for CertificateAuthorityReady, and do not count into Ready. With a NovaCompute, MessagingTLSReady also waits for NovaReady.](../../diagrams/controlplane-gate-graph.svg)
+![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another: SizingReady, NamespacesReady, CertificateAuthorityReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. A step that requeues or fails ends the prefix and skips the tail group. CertificateAuthorityReady comes before every step that projects a child, because each child names the trust bundle it distributes. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the sixteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady, the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and, on an adopting ControlPlane in Managed mode, AdoptionReady. Each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate. DatabaseMoveReady has no condition gate and reads the Keystone child itself. DatabaseBackupReady, DatabaseTLSReady, MessagingTLSReady, APITLSReady and CacheTLSReady belong to neither group: their steps run one after the other on every pass after both groups and do not count into Ready. The last four wait for CertificateAuthorityReady. With a NovaCompute, MessagingTLSReady also waits for NovaReady.](../../diagrams/controlplane-gate-graph.svg)
 
 In call order the condition types are `SizingReady`, `NamespacesReady`,
 `CertificateAuthorityReady`, `InfrastructureReady`, `ESOTenantStoreReady`,
@@ -5241,8 +5242,9 @@ In call order the condition types are `SizingReady`, `NamespacesReady`,
 `DatabaseMoveReady`, `HorizonReady`, `KORCReady`, `AdminCredentialReady`,
 `CatalogReady`, `GlanceReady`, `PlacementReady`, `BarbicanReady`, `OVNReady`,
 `NeutronReady`, `CinderReady`, `NovaReady`, `ServiceAccountsReady`,
-`RegistrationTenantStoresReady`, `NamespaceAssignmentsReady`, `DatabaseTLSReady`,
-`MessagingTLSReady`, `APITLSReady` and `CacheTLSReady`.
+`RegistrationTenantStoresReady`, `NamespaceAssignmentsReady`,
+`DatabaseBackupReady`, `DatabaseTLSReady`, `MessagingTLSReady`, `APITLSReady` and
+`CacheTLSReady`.
 
 `SizingReady` runs first because every later stage projects its children from
 the resolved sizing: a `SizingProfile` that cannot be read stops the pass before
@@ -5881,6 +5883,28 @@ names the Jobs and the requeue intervals.
 | `False` | `SwitchingKeystone` | `switchedAt` is set, and the Keystone child is not `Ready` on the target yet. |
 | `True` | `Completed` | `completedAt` is set. The block can be removed. |
 | `False` | `RemovingReplication` | The block was removed before the switch, and the channel is removed from the target once no seed runs. |
+
+### DatabaseBackupReady
+
+Set by `reconcileDatabaseBackup` on every pass, also when the blocking prefix ended
+it. The aggregate `Ready` does not include this condition: services that run stay
+ready when a dump fails.
+
+| Status | Reason | When |
+| --- | --- | --- |
+| `True` | `NoManagedDatabase` | No database block names a `clusterRef`, or Keystone runs in `External` mode without an adoption that has one. |
+| `True` | `BackupScheduled` | A CronJob dumps every managed MariaDB, and no last run of one failed. The message gives the schedule and the time of the newest dump of each. |
+| `True` | `BackupSuspended` | A schedule is suspended: by `spec.infrastructure.databaseBackup.suspend`, during a release change, or during a [database move](#the-database-move). The message names the cause. |
+| `False` | `WaitingForDatabase` | A managed MariaDB does not exist yet, no service has set up its schema on it, or its cluster does not answer. |
+| `False` | `WaitingForBackupCredentials` | The Secret `s3.credentialsSecretRef` names is missing or lacks a key. A schedule that exists is suspended until it is there. |
+| `False` | `BackupJobFailed` | The last run of a MariaDB failed. The message quotes the container that failed. |
+| `False` | `BackupNameTaken` | A volume or CronJob of the name exists and is not of this ControlPlane. |
+| `False` | `BackupPVCInvalid` | The API server refused the volume. `storage.size` is smaller than the volume is, or its storage class cannot grow a volume. The CronJob stays. |
+| `False` | `BackupError` | A Kubernetes request failed. The pass returns the error, and `status.databaseBackups` keeps the last run and the dumps. |
+
+The reason comes from the first MariaDB that is not where it should be, and the
+message names every MariaDB. A failed run also emits the Warning event
+`DatabaseBackupFailed`.
 
 ### DatabaseTLSReady
 

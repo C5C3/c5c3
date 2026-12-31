@@ -1605,9 +1605,11 @@ func (r *ControlPlaneReconciler) deleteManagedNamespace(
 // Barbican secret store with the dedicated OpenBao ensemble behind it, the Nova
 // metadata shared secret, the bus delivery the network, block-storage and compute
 // services read, the external bus URL and the endpoint CA bundle the Nova child
-// reads, the error tracking DSN copy of every service in the namespace, the trust
+// reads, the error tracking DSN copy of every service in the namespace, the schedule of
+// the database dumps with its Jobs and the copied credentials of its bucket, the trust
 // bundle, and the tenant-store trio. The copy of the internal CA is not in the set, because a
-// failure to delete it has to be seen (deleteCACopyOnTeardown).
+// failure to delete it has to be seen (deleteCACopyOnTeardown). The volume of the dumps is
+// not in it either, because it outlives the ControlPlane.
 //
 // The tenant-store trio goes LAST: the service children deleted before this ran
 // their own ESO cleanup through that store, and an ESO PushSecret cannot purge its
@@ -1840,14 +1842,15 @@ func (r *ControlPlaneReconciler) sweepExternalNamespaceResidue(
 			objs = append(objs, errorTrackingSecret(target))
 		}
 	}
-	// The trust Secrets of the MariaDBs that ran here, and the server certificates
-	// the ControlPlane requested for them.
+	// The trust Secrets of the MariaDBs that ran here, the server certificates the
+	// ControlPlane requested for them, and what dumped them.
 	for _, instance := range managedDatabaseInstances(cp) {
 		if instance.Namespace == namespace {
 			objs = append(objs, unstructuredIn(certificateGVK, databaseServerCertName(instance.Name)),
 				&corev1.Secret{ObjectMeta: metav1.ObjectMeta{
 					Name: databaseTrustSecretName(instance.Name), Namespace: namespace,
 				}})
+			objs = append(objs, r.databaseBackupResidue(ctx, c, instance.NamespacedName)...)
 		}
 	}
 	// The trust bundle, which every namespace of the ControlPlane holds.

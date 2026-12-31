@@ -61,6 +61,7 @@ import (
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	"github.com/c5c3/cobaltcore/internal/common/watch"
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
+	c5c3metrics "github.com/c5c3/cobaltcore/operators/c5c3/internal/metrics"
 )
 
 // ControlPlaneSecretNameIndexKey is the field-indexer key under which ControlPlane
@@ -164,7 +165,12 @@ const (
 	// conditionTypeCacheTLSReady reports the TLS state of the Memcacheds. It is not in
 	// subConditionTypes either.
 	conditionTypeCacheTLSReady = "CacheTLSReady"
-	conditionTypeReady         = "Ready"
+
+	// conditionTypeDatabaseBackupReady reports the dumps of the managed MariaDBs. It is
+	// not in subConditionTypes: a dump that failed at night does not make services that
+	// run NotReady.
+	conditionTypeDatabaseBackupReady = "DatabaseBackupReady"
+	conditionTypeReady               = "Ready"
 )
 
 // controlPlaneORCFinalizer blocks the ControlPlane CR from leaving etcd until
@@ -307,7 +313,7 @@ func (r *ControlPlaneReconciler) apiReader() client.Reader {
 //
 // The list is cross-checked against the create verbs of the kubebuilder RBAC
 // markers below: the operator can only leave behind what it is allowed to create.
-// Three groups of marker are deliberately not in it:
+// Four groups of marker are deliberately not in it:
 //
 //   - The service CRs (Keystone, Horizon, Glance, GlanceBackend, Placement,
 //     Barbican, BarbicanSecretStore) and the K-ORC kinds. Both stay on the
@@ -321,6 +327,9 @@ func (r *ControlPlaneReconciler) apiReader() client.Reader {
 //     deletes it by name, through that same cluster's client.
 //   - Namespace, cluster-scoped as well and deleted by name under the Managed
 //     lifecycle alone (deleteManagedNamespace).
+//   - PersistentVolumeClaim. The one kind of claim the operator creates holds the
+//     dumps of a MariaDB, and they outlive the ControlPlane
+//     (ensureDatabaseBackupClaim).
 //
 // Role and RoleBinding are in the list although the markers below grant them no
 // list verb, and that is not an oversight: the sweep runs exclusively through the
@@ -343,6 +352,7 @@ var controlPlaneRemoteChildKinds = []schema.GroupVersionKind{
 	rbacv1.SchemeGroupVersion.WithKind("RoleBinding"),
 	corev1.SchemeGroupVersion.WithKind("Secret"),
 	batchv1.SchemeGroupVersion.WithKind("Job"),
+	batchv1.SchemeGroupVersion.WithKind("CronJob"),
 	esov1.SchemeGroupVersion.WithKind("ExternalSecret"),
 	esov1alpha1.SchemeGroupVersion.WithKind("PushSecret"),
 	esgenv1alpha1.SchemeGroupVersion.WithKind("VaultDynamicSecret"),
@@ -351,7 +361,10 @@ var controlPlaneRemoteChildKinds = []schema.GroupVersionKind{
 	openbaov1alpha1.GroupVersion.WithKind("OpenBaoCluster"),
 }
 
-// +kubebuilder:rbac:groups=c5c3.io,resources=controlplanes,verbs=get;list;watch;update
+// patch records on the ControlPlane which dump Job was counted last
+// (observeDatabaseBackupRun, through job.RecordJobTerminalState). Without it no run
+// reaches the metrics, and nothing but an event says so.
+// +kubebuilder:rbac:groups=c5c3.io,resources=controlplanes,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=c5c3.io,resources=controlplanes/status,verbs=get;update
 // Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_korc.go:366 (reconcileKORC) to update controlplanes/finalizers.
 // +kubebuilder:rbac:groups=c5c3.io,resources=controlplanes/finalizers,verbs=update
@@ -625,6 +638,14 @@ var controlPlaneRemoteChildKinds = []schema.GroupVersionKind{
 // check before the key rotation is released) and delete a failed one before it
 // runs the check again. A ControlPlane without an adoption never creates one.
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;delete
+// Required so reconcileDatabaseBackup can keep the CronJob that dumps a managed
+// MariaDB: ensureUnownedOrOwned applies it, the watch reports the end of a run, and
+// sweepExternalNamespaceResidue deletes it from a namespace that stays.
+// +kubebuilder:rbac:groups=batch,resources=cronjobs,verbs=get;list;watch;create;patch;delete
+// The volume of the dumps (ensureDatabaseBackupClaim). No list or watch, because it is
+// read by name through the uncached reader, and no delete, because the dumps outlive
+// the ControlPlane.
+// +kubebuilder:rbac:groups=core,resources=persistentvolumeclaims,verbs=get;create;patch
 // Required so reconcileNamespaces can ensure the namespaces a service is placed
 // in via spec.services.<svc>.namespace: create for the Managed lifecycle, delete
 // for the teardown that follows it, get/list/watch for both lifecycles (an
@@ -638,6 +659,7 @@ func (r *ControlPlaneReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	var cp c5c3v1alpha1.ControlPlane
 	if err := r.Get(ctx, req.NamespacedName, &cp); err != nil {
 		if apierrors.IsNotFound(err) {
+			c5c3metrics.DeleteForControlPlane(req.Name, req.Namespace)
 			log.FromContext(ctx).V(1).Info("ControlPlane resource not found; likely deleted")
 			return ctrl.Result{}, nil
 		}
@@ -802,7 +824,7 @@ func (r *ControlPlaneReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	// produces, because the tenant-store trio depends on cert-manager and OpenBao
 	// alone.
 	//
-	// DatabaseTLS, MessagingTLS, APITLS and CacheTLS follow both phases, outside the
+	// DatabaseBackup, DatabaseTLS, MessagingTLS, APITLS and CacheTLS follow both phases, outside the
 	// pipeline: see their calls below.
 	//
 	// Either phase's outcome funnels through updateStatus, so conditions and
@@ -1005,8 +1027,9 @@ func (r *ControlPlaneReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		}},
 	}
 
-	// DatabaseTLS, MessagingTLS, APITLS and CacheTLS run on every pass, also on one
-	// the pipeline ended early. A member of the tail group would never run on a new
+	// DatabaseBackup, DatabaseTLS, MessagingTLS, APITLS and CacheTLS run on every pass, also on
+	// one the pipeline ended early. A schedule has to be suspended while an upgrade holds the
+	// pipeline. A member of the tail group would never run on a new
 	// ControlPlane whose OpenBao connection lacks the CA of its MariaDB: DBCredentials, in
 	// the prefix, waits for the credential that only a connection with the CA can issue. A bus
 	// whose nodes do not come back from a restart ends every pass in the prefix, where
@@ -1024,6 +1047,9 @@ func (r *ControlPlaneReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		}},
 		{Fn: func(ctx context.Context) (ctrl.Result, error) {
 			return r.revokeNovaRemoteBrokerUser(ctx, &cp)
+		}},
+		{Name: "DatabaseBackup", Fn: func(ctx context.Context) (ctrl.Result, error) {
+			return r.reconcileDatabaseBackup(ctx, &cp)
 		}},
 		{Name: "DatabaseTLS", Fn: func(ctx context.Context) (ctrl.Result, error) {
 			return r.reconcileDatabaseTLS(ctx, &cp)
@@ -1378,7 +1404,10 @@ func (r *ControlPlaneReconciler) observedServiceReleases(ctx context.Context, cp
 //     ControlPlane's namespace (errorTrackingTargets, errorTrackingSource), so a
 //     changed DSN, or one created after the pass waited for it, reaches the copy
 //     beside the child. A co-located service adds no name: its own operator
-//     watches that Secret.
+//     watches that Secret;
+//   - the credentials of the bucket the database dumps are copied to
+//     (spec.infrastructure.databaseBackup.s3), so a schedule that waits for them
+//     starts when they arrive.
 //
 // Any two may name the same Secret, so the result is deduplicated: a duplicate
 // index entry would enqueue the same ControlPlane twice per Secret event.
@@ -1422,6 +1451,9 @@ func controlPlaneSecretNameExtractor(obj client.Object) []string {
 	for _, target := range errorTrackingTargets(cp) {
 		name, _ := errorTrackingSource(cp, target)
 		add(name)
+	}
+	if s3 := effectiveDatabaseBackup(cp).S3; s3 != nil {
+		add(s3.CredentialsSecretRef.Name)
 	}
 	// The Secrets an adoption reads: both import Secrets, whose arrival
 	// completes the attach check's inputs, the database Secret and the TLS Secrets
@@ -1848,6 +1880,10 @@ func (r *ControlPlaneReconciler) buildControlPlaneController(mgr mcmanager.Manag
 		// holds no other Job of the cluster. The Jobs of a Keystone placed in a
 		// namespace of its own ride the labelled cross-namespace leg below.
 		Owns(&batchv1.Job{}, engageLocal, engageNoProviders).
+		// The schedules of the database dumps. The status of a CronJob changes when one of
+		// its runs ends, which is how a run reaches status.databaseBackups: its Job is not
+		// in the cache.
+		Owns(&batchv1.CronJob{}, engageLocal, engageNoProviders).
 		// The registration children of the built-in services: Glance, Placement and
 		// Barbican each project one KeystoneService and hold their projection until
 		// the child reports AccountReady, then their own readiness until it reports
@@ -1899,6 +1935,9 @@ func (r *ControlPlaneReconciler) buildControlPlaneController(mgr mcmanager.Manag
 		// The check and move Jobs of an adoption whose Keystone is placed in a
 		// namespace of its own. They run there, so they carry the ownership labels.
 		Watches(&batchv1.Job{}, crossNamespaceChildHandler(),
+			mcbuilder.WithPredicates(crossNamespaceChildPredicate()), engageLocal, engageNoProviders).
+		// The dump schedule of a MariaDB in a namespace of its own.
+		Watches(&batchv1.CronJob{}, crossNamespaceChildHandler(),
 			mcbuilder.WithPredicates(crossNamespaceChildPredicate()), engageLocal, engageNoProviders).
 		// A registration child of a service placed in a namespace of its own: the
 		// same status flips the Owns leg above carries for a co-located one, which
@@ -1966,6 +2005,7 @@ func (r *ControlPlaneReconciler) buildControlPlaneController(mgr mcmanager.Manag
 		// cluster. A target cluster's cache holds Jobs under the same selector as
 		// the management cluster's (bootstrap.ManagerConfig.CacheByObject).
 		{&batchv1.Job{}, crossNamespaceChildMapper},
+		{&batchv1.CronJob{}, crossNamespaceChildMapper},
 		{&corev1.Namespace{}, crossNamespaceChildMapper},
 		{&corev1.Secret{}, secretToControlPlaneMapper(local.GetClient())},
 		{&esov1.SecretStore{}, namespacedStoreToControlPlaneMapper(local.GetClient())},

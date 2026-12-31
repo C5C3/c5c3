@@ -139,8 +139,10 @@ var scheme = bootstrap.NewScheme(
 // for these kinds alone, and every other informer stays on the placed
 // namespaces.
 // cacheByObject restricts the operator's Job informers, the local one and the
-// one on every target cluster, to the check Jobs of an adoption, the only Jobs
-// it creates, so it caches no other Job of a cluster.
+// one on every target cluster, to the check Jobs of an adoption, so it caches no
+// other Job of a cluster. The Jobs on the backup volume of a MariaDB are not in the
+// cache, because one informer cannot select two label keys. The operator reads them
+// from the API server (listDatabaseJobs).
 var cacheByObject = map[client.Object]cache.ByObject{
 	&batchv1.Job{}: {Label: controller.AdoptionCheckJobSelector()},
 }

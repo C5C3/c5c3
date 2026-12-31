@@ -11,6 +11,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -4269,6 +4270,76 @@ func TestSweepExternalNamespaceResidue_RemovesTheCache(t *testing.T) {
 	}
 }
 
+// databaseBackupChildren returns what the backup of the MariaDB instance leaves in ns: the
+// volume with the dumps, and what a deleted ControlPlane removes, which is the CronJob, a
+// Job of it, a Job the ControlPlane started itself, and the copy of the S3 credentials.
+func databaseBackupChildren(ns, instance string, labels map[string]string) (*corev1.PersistentVolumeClaim, []client.Object) {
+	withInstance := databaseBackupLabels(instance)
+	maps.Copy(withInstance, labels)
+	claim := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
+		Name: databaseBackupClaimName(instance), Namespace: ns, Labels: databaseBackupLabels(instance),
+	}}
+	return claim, []client.Object{
+		&batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{
+			Name: databaseBackupCronJobName(instance), Namespace: ns, Labels: labels,
+		}},
+		&batchv1.Job{ObjectMeta: metav1.ObjectMeta{
+			Name: instance + "-backup-29000000", Namespace: ns, Labels: withInstance,
+		}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			Name: databaseBackupS3CopyName(instance), Namespace: ns, Labels: labels,
+		}},
+	}
+}
+
+// TestSweepExternalNamespaceResidue_KeepsTheDatabaseBackups covers the backup of a MariaDB in
+// a namespace that outlives the ControlPlane: the schedule, its Jobs and the copy of the S3
+// credentials go, the volume with the dumps stays. A CronJob of another owner under the name
+// of a second instance stays too.
+func TestSweepExternalNamespaceResidue_KeepsTheDatabaseBackups(t *testing.T) {
+	cp := dbCredManagedControlPlane()
+	cp.Spec.Services.Keystone = &c5c3v1alpha1.ServiceKeystoneSpec{Namespace: &c5c3v1alpha1.ServiceNamespaceSpec{
+		Name: "identity", Lifecycle: c5c3v1alpha1.ServiceNamespaceLifecycleExternal,
+	}}
+	claim, ours := databaseBackupChildren("identity", "openstack-db", controlPlaneChildLabels(cp))
+	_, foreign := databaseBackupChildren("identity", "other-db", nil)
+	c := fake.NewClientBuilder().WithScheme(namespaceTeardownScheme(t)).
+		WithObjects(append(append([]client.Object{cp, claim}, ours...), foreign...)...).Build()
+	r := &ControlPlaneReconciler{Client: c, Scheme: c.Scheme(), Recorder: record.NewFakeRecorder(10)}
+
+	r.sweepExternalNamespaceResidue(t.Context(), c, cp, "identity")
+
+	expectSwept(t, c, ours...)
+	expectPresent(t, c, claim)
+	expectPresent(t, c, foreign...)
+}
+
+// TestSweepExternalNamespaceResidue_ContinuesWithoutTheBackupJobs covers a list of the backup
+// Jobs that fails: the sweep still deletes the schedule and the credentials.
+func TestSweepExternalNamespaceResidue_ContinuesWithoutTheBackupJobs(t *testing.T) {
+	cp := dbCredManagedControlPlane()
+	cp.Spec.Services.Keystone = &c5c3v1alpha1.ServiceKeystoneSpec{Namespace: &c5c3v1alpha1.ServiceNamespaceSpec{
+		Name: "identity", Lifecycle: c5c3v1alpha1.ServiceNamespaceLifecycleExternal,
+	}}
+	claim, ours := databaseBackupChildren("identity", "openstack-db", controlPlaneChildLabels(cp))
+	c := fake.NewClientBuilder().WithScheme(namespaceTeardownScheme(t)).
+		WithObjects(append([]client.Object{cp, claim}, ours...)...).
+		WithInterceptorFuncs(interceptor.Funcs{
+			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if _, isJobs := list.(*batchv1.JobList); isJobs {
+					return errors.New("no answer")
+				}
+				return c.List(ctx, list, opts...)
+			},
+		}).Build()
+	r := &ControlPlaneReconciler{Client: c, Scheme: c.Scheme(), Recorder: record.NewFakeRecorder(10)}
+
+	r.sweepExternalNamespaceResidue(t.Context(), c, cp, "identity")
+
+	expectSwept(t, c, ours[0], ours[2])
+	expectPresent(t, c, claim, ours[1])
+}
+
 // neutronTeardownNamespace is the namespace the Neutron fixtures below place the
 // network service in.
 const neutronTeardownNamespace = "network"
@@ -4665,15 +4736,22 @@ func TestTeardownDedicatedNamespaces_SweepsThePlacedNamespaceOnItsTarget(t *test
 		onTarget(cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "keystone-admin", Namespace: ns}}),
 		// A check Job of an adoption whose Keystone is placed there.
 		onTarget(cp, &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: attachDBCheckJobName(cp), Namespace: ns}}),
+		// The schedule that dumps the MariaDB there.
+		onTarget(cp, &batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{
+			Name: databaseBackupCronJobName("keystone-db"), Namespace: ns,
+		}}),
 	}
 	foreign := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "someone-elses", Namespace: ns}}
+	// The volume with the dumps carries no owner label. It goes with the namespace, which
+	// the fake client does not play.
+	dumps, _ := databaseBackupChildren(ns, "keystone-db", nil)
 	remoteNS := placedNamespaceOnTarget(cp, ns)
 	// The same namespace at home, where it carries the two cross-namespace labels a
 	// local child is stamped with.
 	localNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns, Labels: controlPlaneChildLabels(cp)}}
 
 	target := fake.NewClientBuilder().WithScheme(s).
-		WithObjects(append(append([]client.Object{}, ours...), foreign, remoteNS)...).Build()
+		WithObjects(append(append([]client.Object{}, ours...), foreign, dumps, remoteNS)...).Build()
 	local := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, localNS).Build()
 	r := &ControlPlaneReconciler{
 		Client: local, Scheme: s, Recorder: record.NewFakeRecorder(10),
@@ -4685,7 +4763,7 @@ func TestTeardownDedicatedNamespaces_SweepsThePlacedNamespaceOnItsTarget(t *test
 	g.Expect(done).To(BeTrue(), "a resolvable cluster is swept in one pass")
 
 	expectSwept(t, target, ours...)
-	expectPresent(t, target, foreign)
+	expectPresent(t, target, foreign, dumps)
 	expectSwept(t, target, remoteNS)
 	expectSwept(t, local, localNS)
 }

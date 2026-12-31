@@ -92,6 +92,23 @@ func TestControlPlaneSecretNameExtractor_ManagedReturnsEffectiveName(t *testing.
 		"in managed mode the extractor must index the operator-owned per-CP admin-password Secret name")
 }
 
+// TestControlPlaneSecretNameExtractor_IndexesTheBackupCredentials pins that the Secret for
+// the bucket of the dumps wakes the ControlPlane whose schedule waits for it. A ControlPlane
+// without a copy target indexes nothing for it.
+func TestControlPlaneSecretNameExtractor_IndexesTheBackupCredentials(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	cp := mapperControlPlane("cp", "default", "keystone-admin")
+	cp.Spec.Infrastructure = &c5c3v1alpha1.InfrastructureSpec{
+		DatabaseBackup: &c5c3v1alpha1.DatabaseBackupSpec{S3: backupS3()},
+	}
+	g.Expect(controlPlaneSecretNameExtractor(cp)).To(
+		ConsistOf("keystone-admin", backupS3().CredentialsSecretRef.Name))
+
+	cp.Spec.Infrastructure.DatabaseBackup.S3 = nil
+	g.Expect(controlPlaneSecretNameExtractor(cp)).To(ConsistOf("keystone-admin"))
+}
+
 func TestControlPlaneSecretNameExtractor_EmptyWhenUnset(t *testing.T) {
 	g := NewGomegaWithT(t)
 

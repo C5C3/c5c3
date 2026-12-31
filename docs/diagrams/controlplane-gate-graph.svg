@@ -123,10 +123,13 @@
 <text x="604" y="1162.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">APITLSReady</text>
 <rect x="124" y="1126" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
 <text x="259" y="1162.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">CacheTLSReady</text>
+<rect x="784" y="1126" width="330" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="949" y="1162.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">DatabaseBackupReady</text>
 <polyline points="888,949 888,1068 714.5,1068" fill="none" stroke="#3A4452" stroke-width="3"/>
 <polygon points="704,1068 719,1060.8 719,1075.2" fill="#3A4452"/>
 <text x="900" y="1075.2" font-size="20" font-weight="400" fill="#55606E">with a NovaCompute only</text>
-<text x="64" y="1209.2" font-size="20" font-weight="400" fill="#55606E">all four run on every pass, after both groups, and do not count into Ready</text>
+<text x="784" y="1209.2" font-size="20" font-weight="400" fill="#55606E">no condition gate</text>
+<text x="64" y="1235.2" font-size="20" font-weight="400" fill="#55606E">all five run on every pass, after both groups, and do not count into Ready</text>
 <polyline points="64,360 52,360 52,1018 104,1018 104,1029.5" fill="none" stroke="#3A4452" stroke-width="3"/>
 <polygon points="104,1040 96.8,1025 111.2,1025" fill="#3A4452"/>
 <polyline points="104,1018 464,1018 464,1029.5" fill="none" stroke="#3A4452" stroke-width="3"/>
