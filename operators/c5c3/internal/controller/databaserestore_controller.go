@@ -46,7 +46,7 @@ const databaseRestoreFieldManager = "c5c3-database-restore"
 
 // The conditions of a DatabaseRestore beside Ready.
 const (
-	conditionTypeDumpsVerified     = "DumpsVerified"
+	conditionTypeDumpsVerified     = c5c3v1alpha1.DatabaseRestoreConditionDumpsVerified
 	conditionTypeServicesStopped   = "ServicesStopped"
 	conditionTypeSafetyBackupReady = "SafetyBackupReady"
 	conditionTypeDataImported      = "DataImported"
@@ -122,6 +122,8 @@ const (
 	conditionReasonServiceNotInDump    = "ServiceNotInDump"
 	conditionReasonDumpMidUpgrade      = "DumpMidUpgrade"
 	conditionReasonDumpReleaseMismatch = "DumpReleaseMismatch"
+
+	conditionReasonUpgradingServiceNotNamed = "UpgradingServiceNotNamed"
 )
 
 // DatabaseRestoreReconciler runs a DatabaseRestore once, from the check of the dump to the
@@ -360,6 +362,9 @@ func (p *databaseRestorePass) check(ctx context.Context) (databaseRestoreOutcome
 		return restoreDone(condition.Reason, condition.Message), nil
 	}
 	if !verify {
+		if outcome, err := p.returnsEveryUpgrade(ctx); err != nil || outcome != nil {
+			return ptr.Deref(outcome, databaseRestoreOutcome{}), err
+		}
 		// A dump deletes what is older than the retention, so the file is checked after the
 		// last one.
 		for _, target := range targets {

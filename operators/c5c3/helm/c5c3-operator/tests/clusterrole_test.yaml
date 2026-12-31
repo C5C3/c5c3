@@ -858,6 +858,17 @@ tests:
               - priorityclasses
             verbs:
               - get
+      # A changed spec.openStackRelease is refused without this read.
+      - contains:
+          path: rules
+          content:
+            apiGroups:
+              - c5c3.io
+            resources:
+              - controlplanes
+              - databaserestores
+            verbs:
+              - list
       - notContains:
           path: rules
           content:

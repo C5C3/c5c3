@@ -206,6 +206,25 @@ func dumpReleaseProblem(dumped, projected string) string {
 	}
 }
 
+// returnsEveryUpgrade ends a restore that is about to stop its services for a return to an
+// older release and does not name every service that is still upgrading to a newer one. Its
+// import would end the upgrades of the named services alone, so no service would get the
+// older release (returnAwaitsRestore) and the stopped ones would wait for it.
+func (p *databaseRestorePass) returnsEveryUpgrade(ctx context.Context) (*databaseRestoreOutcome, error) {
+	left := newerUpgrades(slices.DeleteFunc(slices.Clone(p.services), p.names))
+	if len(left) == 0 {
+		return nil, nil
+	}
+	_, returning, err := p.plane.returningDatabaseRestore(ctx, p.cp)
+	if err != nil || !returning {
+		return nil, err
+	}
+	outcome := restoreEnds(conditionReasonUpgradingServiceNotNamed,
+		"the ControlPlane returns to release %s, and this restore does not name every service that is still upgrading: %s; "+
+			"create another one that does", p.cp.Spec.OpenStackRelease, strings.Join(left, ", "))
+	return &outcome, nil
+}
+
 // returnRelease is the value of status.returnRelease in mode Verify. It stays once the
 // ControlPlane was lowered to it, until no service is newer any more. Then the return is
 // complete, and a later upgrade is not part of it.

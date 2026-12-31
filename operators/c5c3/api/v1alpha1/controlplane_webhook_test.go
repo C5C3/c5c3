@@ -26,7 +26,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 	"sigs.k8s.io/yaml"
 
@@ -1685,7 +1687,122 @@ func TestValidateUpdate_RejectsOpenStackReleaseDowngrade(t *testing.T) {
 	minorDown.Spec.OpenStackRelease = "2026.1"
 	_, err = w.ValidateUpdate(context.Background(), minorOld, minorDown)
 	g.Expect(err).To(HaveOccurred())
-	g.Expect(err.Error()).To(ContainSubstring("downgrade"))
+	g.Expect(err.Error()).To(ContainSubstring(releaseDowngradeRefused))
+}
+
+// releaseDowngradeRefused is the answer to a ControlPlane at 2026.2 that asks for 2026.1.
+const releaseDowngradeRefused = `openStackRelease downgrade from "2026.2" to "2026.1" is not permitted without a restore: ` +
+	`a DatabaseRestore whose status.returnRelease is "2026.1" allows it`
+
+// TestValidateUpdate_ReleaseChangeAndDatabaseRestore covers what a DatabaseRestore of the
+// namespace says about a changed openStackRelease.
+func TestValidateUpdate_ReleaseChangeAndDatabaseRestore(t *testing.T) {
+	verified := func(change ...func(*DatabaseRestore)) *DatabaseRestore {
+		restore := &DatabaseRestore{
+			ObjectMeta: metav1.ObjectMeta{Name: "back", Namespace: "openstack"},
+			Spec: DatabaseRestoreSpec{
+				ControlPlaneRef: ControlPlaneRefSpec{Name: managedControlPlane().Name}, Mode: DatabaseRestoreModeVerify,
+			},
+			Status: DatabaseRestoreStatus{
+				ReturnRelease: "2026.1",
+				Conditions:    []metav1.Condition{{Type: DatabaseRestoreConditionDumpsVerified, Status: metav1.ConditionTrue}},
+			},
+		}
+		for _, mutate := range change {
+			mutate(restore)
+		}
+		return restore
+	}
+	const running = `the release cannot change while DatabaseRestore "back" in mode Restore is unfinished`
+	for name, tc := range map[string]struct {
+		restores []client.Object
+		from, to string
+		want     string
+	}{
+		"no restore": {from: "2026.2", to: "2026.1", want: releaseDowngradeRefused},
+		"a verified dump of the release": {
+			restores: []client.Object{verified()}, from: "2026.2", to: "2026.1",
+		},
+		"a restore of another ControlPlane": {
+			restores: []client.Object{verified(func(r *DatabaseRestore) { r.Spec.ControlPlaneRef.Name = "another" })},
+			from:     "2026.2", to: "2026.1", want: releaseDowngradeRefused,
+		},
+		"a restore in another namespace": {
+			restores: []client.Object{verified(func(r *DatabaseRestore) { r.Namespace = "another" })},
+			from:     "2026.2", to: "2026.1", want: releaseDowngradeRefused,
+		},
+		"a finished restore": {
+			restores: []client.Object{verified(func(r *DatabaseRestore) { r.Status.FinishedAt = &metav1.Time{Time: time.Now()} })},
+			from:     "2026.2", to: "2026.1", want: releaseDowngradeRefused,
+		},
+		"a dump that is not verified": {
+			restores: []client.Object{verified(func(r *DatabaseRestore) { r.Status.Conditions[0].Status = metav1.ConditionFalse })},
+			from:     "2026.2", to: "2026.1", want: releaseDowngradeRefused,
+		},
+		"a dump of another release": {
+			restores: []client.Object{verified(func(r *DatabaseRestore) { r.Status.ReturnRelease = "2026.2" })},
+			from:     "2027.1", to: "2026.1",
+			want: `a DatabaseRestore whose status.returnRelease is "2026.1" allows it`,
+		},
+		"a dump without a release to return to": {
+			restores: []client.Object{verified(func(r *DatabaseRestore) { r.Status.ReturnRelease = "" })},
+			from:     "2026.2", to: "2026.1", want: releaseDowngradeRefused,
+		},
+		"a lower release during the restore": {
+			restores: []client.Object{
+				verified(func(r *DatabaseRestore) { r.Name = "another" }),
+				verified(func(r *DatabaseRestore) { r.Spec.Mode = DatabaseRestoreModeRestore }),
+			},
+			from: "2026.2", to: "2026.1", want: running,
+		},
+		"a higher release during the restore": {
+			restores: []client.Object{verified(func(r *DatabaseRestore) { r.Spec.Mode = DatabaseRestoreModeRestore })},
+			from:     "2026.1", to: "2026.2", want: running,
+		},
+		"the same release during the restore": {
+			restores: []client.Object{verified(func(r *DatabaseRestore) { r.Spec.Mode = DatabaseRestoreModeRestore })},
+			from:     "2026.1", to: "2026.1",
+		},
+		"a higher release after the restore": {
+			restores: []client.Object{verified(func(r *DatabaseRestore) {
+				r.Spec.Mode = DatabaseRestoreModeRestore
+				r.Status.FinishedAt = &metav1.Time{Time: time.Now()}
+			})},
+			from: "2026.1", to: "2026.2",
+		},
+		"a higher release beside a verified dump": {
+			restores: []client.Object{verified()}, from: "2026.1", to: "2026.2",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			w := &ControlPlaneWebhook{Client: fake.NewClientBuilder().WithScheme(webhookScheme(t)).WithObjects(tc.restores...).Build()}
+			oldCP, newCP := managedControlPlane(), managedControlPlane()
+			oldCP.Namespace, newCP.Namespace = "openstack", "openstack"
+			oldCP.Spec.OpenStackRelease, newCP.Spec.OpenStackRelease = tc.from, tc.to
+			_, err := w.ValidateUpdate(t.Context(), oldCP, newCP)
+			if tc.want == "" {
+				g.Expect(err).NotTo(HaveOccurred())
+				return
+			}
+			g.Expect(err).To(MatchError(And(ContainSubstring("spec.openStackRelease"), ContainSubstring(tc.want))))
+		})
+	}
+
+	t.Run("a list that fails", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		w := &ControlPlaneWebhook{Client: fake.NewClientBuilder().WithScheme(webhookScheme(t)).WithInterceptorFuncs(interceptor.Funcs{
+			List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+				return errors.New("no grant on databaserestores")
+			},
+		}).Build()}
+		oldCP, newCP := managedControlPlane(), managedControlPlane()
+		oldCP.Spec.OpenStackRelease, newCP.Spec.OpenStackRelease = "2026.1", "2026.2"
+		errs := w.validateReleaseChange(t.Context(), oldCP, newCP)
+		g.Expect(errs).To(HaveLen(1))
+		g.Expect(errs[0].Type).To(Equal(field.ErrorTypeInternal))
+		g.Expect(errs[0].Detail).To(Equal("listing DatabaseRestores: no grant on databaserestores"))
+	})
 }
 
 // TestValidateUpdate_ReleaseFloor pins the release floor on a ControlPlane

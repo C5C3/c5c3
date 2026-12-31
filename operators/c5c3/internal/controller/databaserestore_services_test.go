@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
@@ -35,6 +36,7 @@ import (
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
+	glancev1alpha1 "github.com/c5c3/cobaltcore/operators/glance/api/v1alpha1"
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
 	novav1alpha1 "github.com/c5c3/cobaltcore/operators/nova/api/v1alpha1"
 	placementv1alpha1 "github.com/c5c3/cobaltcore/operators/placement/api/v1alpha1"
@@ -968,6 +970,230 @@ func TestReconcilePreUpgradeBackup_LeavesOutAHalfRestoredService(t *testing.T) {
 
 	h.end(preUpgradeJob, time.Second, batchv1.JobComplete, dumpSummary("20261231T093000Z-pre-upgrade.sql.gz"))
 	h.Expect(h.release().Reason).To(Equal("BackupSuspended"), "nothing holds the release any more")
+}
+
+// returningRestore is a restore of Keystone in mode Verify and a ControlPlane that was lowered
+// to its return release, while Keystone is still contracting its schema for the newer one.
+func returningRestore(t *testing.T) *databaseRestoreHarness {
+	t.Helper()
+	cp, objs := databaseBackupPlane()
+	cp.Spec.OpenStackRelease = "2026.2"
+	keystone := objs[0].(*keystonev1alpha1.Keystone)
+	keystone.Spec.Image.Tag, keystone.Status.TargetRelease = "2026.2", "2026.2"
+	keystone.Status.UpgradePhase = keystonev1alpha1.UpgradePhaseContracting
+	h := runningRestoreOf(t, cp, append(objs, backupVolume()), "keystone")
+	h.change(func(spec *c5c3v1alpha1.DatabaseRestoreSpec) { spec.Mode = c5c3v1alpha1.DatabaseRestoreModeVerify })
+	h.checked("2026.1").waits("Verified")
+	h.Expect(h.restore.Status.ReturnRelease).To(Equal("2026.1"))
+	h.edit(func(cp *c5c3v1alpha1.ControlPlane) { cp.Spec.OpenStackRelease = "2026.1" })
+	return h
+}
+
+// TestReconcilePreUpgradeBackup_ReturnWaitsForTheImport covers a ControlPlane that goes
+// back to the release of a dump while the upgrade of Keystone still runs. Keystone would
+// abort the upgrade and run the older code on contracted schemas.
+func TestReconcilePreUpgradeBackup_ReturnWaitsForTheImport(t *testing.T) {
+	h := returningRestore(t)
+	h.Expect(h.hold("WaitingForRestore").Message).To(Equal("no service gets release 2026.1 before DatabaseRestore back " +
+		"has imported its data, because an upgrade is still running: keystone to 2026.2"))
+	h.Expect(h.cronJob().Spec.Suspend).To(HaveValue(BeTrue()))
+
+	h.change(func(spec *c5c3v1alpha1.DatabaseRestoreSpec) { spec.Mode = c5c3v1alpha1.DatabaseRestoreModeRestore })
+	h.stopped()
+	h.hold("WaitingForRestore")
+	h.importsAfterItsStop()
+	h.hold("WaitingForRestore")
+	h.end(importJob, time.Second, batchv1.JobComplete, "")
+	h.waits("ImportingData")
+	h.Expect(h.release().Reason).To(Equal("BackupSuspended"), "the import has ended the upgrade")
+
+	// Keystone starts once the ControlPlane has projected the older release.
+	h.deliverCredentials(time.Now())
+	h.Expect(h.waits("StartingServices").Message).To(ContainSubstring("waits for release 2026.1 from the ControlPlane"))
+	h.Expect(h.suspended()).To(Equal([]string{"keystone"}))
+}
+
+// TestReconcilePreUpgradeBackup_ReturnOutlivesItsRestore covers a return whose restore ends
+// without an import and is deleted. Keystone is still contracting, so it may not get the
+// older release before another restore has imported the data.
+func TestReconcilePreUpgradeBackup_ReturnOutlivesItsRestore(t *testing.T) {
+	const another = "no service gets release 2026.1 before another DatabaseRestore has imported its data, " +
+		"because an upgrade is still running: keystone to 2026.2"
+	deleted := func(t *testing.T) *databaseRestoreHarness {
+		h := returningRestore(t)
+		h.hold("WaitingForRestore")
+		h.change(func(spec *c5c3v1alpha1.DatabaseRestoreSpec) { spec.Mode = c5c3v1alpha1.DatabaseRestoreModeRestore })
+		h.stopped()
+		h.end(safetyJob, time.Second, batchv1.JobFailed, "DumpFailed: no space left on device")
+		h.ends("SafetyBackupFailed")
+		h.Expect(h.hold("WaitingForRestore").Message).To(Equal(another), "a restore that has ended imports nothing")
+		h.Expect(h.r.Delete(t.Context(), h.restore)).To(Succeed())
+		_, err := h.pass()
+		h.Expect(err).NotTo(HaveOccurred())
+		h.Expect(h.find(h.r.Client, "openstack", "back", &c5c3v1alpha1.DatabaseRestore{})).To(BeFalse())
+		h.Expect(h.hold("WaitingForRestore").Message).To(Equal(another))
+		return h
+	}
+	t.Run("another restore", func(t *testing.T) {
+		h := deleted(t)
+		h.restore = databaseRestoreOf("keystone")
+		h.restore.UID, h.restore.Spec.ControlPlaneRef.Name = "next-uid", h.cp.Name
+		h.restore.Spec.Mode, h.restore.Spec.SafetyBackup = c5c3v1alpha1.DatabaseRestoreModeRestore, c5c3v1alpha1.DatabaseRestoreSafetyBackupSkip
+		h.Expect(h.r.Create(t.Context(), h.restore)).To(Succeed())
+		h.checked("2026.1").waits("StoppingServices")
+		h.waits("StoppingServices")
+		h.operators()
+		h.waits("ImportingData")
+		h.waits("ImportingData")
+		h.hold("WaitingForRestore")
+		h.end(importJob, time.Second, batchv1.JobComplete, "")
+		h.waits("ImportingData")
+		h.Expect(h.release().Reason).To(Equal("BackupSuspended"))
+	})
+	t.Run("the return is given up", func(t *testing.T) {
+		h := deleted(t)
+		h.edit(func(cp *c5c3v1alpha1.ControlPlane) { cp.Spec.OpenStackRelease = "2026.2" })
+		h.hold("PreUpgradeBackupRunning")
+		h.edit(func(cp *c5c3v1alpha1.ControlPlane) { cp.Spec.OpenStackRelease = "2026.1" })
+		h.release()
+	})
+	for name, fail := range map[string]func(calls *interceptor.Funcs, boom error){
+		"the view of the services fails": func(calls *interceptor.Funcs, boom error) {
+			calls.Get = func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*placementv1alpha1.Placement); ok {
+					return boom
+				}
+				return c.Get(ctx, key, obj, opts...)
+			}
+		},
+		"the list of the restores fails": func(calls *interceptor.Funcs, boom error) {
+			calls.List = func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if _, ok := list.(*c5c3v1alpha1.DatabaseRestoreList); ok {
+					return boom
+				}
+				return c.List(ctx, list, opts...)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := deleted(t)
+			boom := errors.New("boom")
+			fail(h.calls, boom)
+			_, err := h.upgradePass()
+			h.Expect(err).To(MatchError(boom))
+			h.calls.Get, h.calls.List = nil, nil
+			h.Expect(h.hold("WaitingForRestore").Message).To(Equal(another))
+		})
+	}
+}
+
+// TestReconcilePreUpgradeBackup_AbortsAnUpgradeAfterAReturn covers a restore that stays in
+// mode Verify after another one has completed the return. A later upgrade of Keystone that the
+// user takes back is not that return.
+func TestReconcilePreUpgradeBackup_AbortsAnUpgradeAfterAReturn(t *testing.T) {
+	h := returningRestore(t)
+	h.hold("WaitingForRestore")
+	h.project()
+	h.waits("Verified")
+	h.release()
+
+	keystone := &keystonev1alpha1.Keystone{}
+	h.Expect(h.find(h.r.Client, "openstack", keystoneName(h.cp), keystone)).To(BeTrue())
+	keystone.Spec.Image.Tag = "2026.2"
+	h.Expect(h.r.Update(t.Context(), keystone)).To(Succeed())
+	keystone.Status.TargetRelease, keystone.Status.UpgradePhase = "2026.2", keystonev1alpha1.UpgradePhaseExpanding
+	h.Expect(h.r.Status().Update(t.Context(), keystone)).To(Succeed())
+	h.Expect(h.release().Reason).To(Equal("BackupSuspended"))
+}
+
+// TestDatabaseRestore_ReturnNamesEveryUpgrade covers a service that starts its upgrade after
+// the last pass in mode Verify and before the ControlPlane is lowered. A restore without it
+// would stop Keystone and wait for a release that no service gets.
+func TestDatabaseRestore_ReturnNamesEveryUpgrade(t *testing.T) {
+	upgradeGlance := func(h *databaseRestoreHarness) {
+		glance := &glancev1alpha1.Glance{}
+		h.Expect(h.find(h.r.Client, "openstack", glanceName(h.cp), glance)).To(BeTrue())
+		glance.Spec.OpenStackRelease = "2026.2"
+		h.Expect(h.r.Update(h.t.Context(), glance)).To(Succeed())
+		glance.Status.TargetRelease = "2026.2"
+		h.Expect(h.r.Status().Update(h.t.Context(), glance)).To(Succeed())
+	}
+	t.Run("a return", func(t *testing.T) {
+		h := returningRestore(t)
+		upgradeGlance(h)
+		h.change(func(spec *c5c3v1alpha1.DatabaseRestoreSpec) { spec.Mode = c5c3v1alpha1.DatabaseRestoreModeRestore })
+		h.Expect(h.ends("UpgradingServiceNotNamed").Message).To(Equal("the ControlPlane returns to release 2026.1, and this restore " +
+			"does not name every service that is still upgrading: glance to 2026.2; create another one that does"))
+		h.Expect(h.suspended()).To(BeEmpty())
+		h.hold("WaitingForRestore")
+
+		h.restore = databaseRestoreOf("keystone", "glance")
+		h.restore.Name, h.restore.UID, h.restore.Spec.ControlPlaneRef.Name = "both", "both-uid", h.cp.Name
+		h.restore.Spec.Mode = c5c3v1alpha1.DatabaseRestoreModeRestore
+		h.Expect(h.r.Create(t.Context(), h.restore)).To(Succeed())
+		h.waits("VerifyingDumps")
+	})
+	t.Run("an upgrade that is aborted", func(t *testing.T) {
+		h := runningRestore(t, "keystone")
+		upgradeGlance(h)
+		h.waits("VerifyingDumps")
+	})
+}
+
+// TestReconcilePreUpgradeBackup_AbortsAnUpgrade covers the image of Keystone that a user
+// takes back while its upgrade runs. Only a restore that allows the return holds it, until
+// that one or a later one has completed.
+func TestReconcilePreUpgradeBackup_AbortsAnUpgrade(t *testing.T) {
+	returned := func(release string, ready metav1.ConditionStatus) *c5c3v1alpha1.DatabaseRestore {
+		restore := databaseRestoreOf("keystone")
+		restore.Status.ReturnRelease = release
+		restore.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: ready, Reason: "Test"}}
+		return restore
+	}
+	finished := func(name string, hour int, ready metav1.ConditionStatus) *c5c3v1alpha1.DatabaseRestore {
+		restore := returned("2026.1", ready)
+		restore.Name = name
+		restore.Status.FinishedAt = &metav1.Time{Time: time.Date(2026, 12, 31, hour, 0, 0, 0, time.UTC)}
+		return restore
+	}
+	for name, tc := range map[string]struct {
+		restores []*c5c3v1alpha1.DatabaseRestore
+		holds    bool
+	}{
+		"without a restore":              {},
+		"with a restore that completed":  {restores: []*c5c3v1alpha1.DatabaseRestore{returned("2026.1", metav1.ConditionTrue)}},
+		"with a dump of another release": {restores: []*c5c3v1alpha1.DatabaseRestore{returned("2025.2", metav1.ConditionFalse)}},
+		"with a restore of another ControlPlane": {restores: []*c5c3v1alpha1.DatabaseRestore{func() *c5c3v1alpha1.DatabaseRestore {
+			restore := returned("2026.1", metav1.ConditionFalse)
+			restore.Spec.ControlPlaneRef.Name = "another"
+			return restore
+		}()}},
+		"with a restore that failed before another one completed": {restores: []*c5c3v1alpha1.DatabaseRestore{
+			finished("failed", 10, metav1.ConditionFalse), finished("completed", 11, metav1.ConditionTrue),
+		}},
+		"with a restore that failed after another one completed": {restores: []*c5c3v1alpha1.DatabaseRestore{
+			finished("completed", 10, metav1.ConditionTrue), finished("failed", 11, metav1.ConditionFalse),
+		}, holds: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cp, objs := databaseBackupPlane()
+			keystone := objs[0].(*keystonev1alpha1.Keystone)
+			keystone.Spec.Image.Tag, keystone.Status.TargetRelease = "2026.2", "2026.2"
+			keystone.Status.UpgradePhase = keystonev1alpha1.UpgradePhaseExpanding
+			for _, restore := range tc.restores {
+				if restore.Spec.ControlPlaneRef.Name != "another" {
+					restore.Spec.ControlPlaneRef.Name = cp.Name
+				}
+				objs = append(objs, restore)
+			}
+			h := newDatabaseBackupHarness(t, cp, objs)
+			if tc.holds {
+				h.hold("WaitingForRestore")
+				return
+			}
+			h.Expect(h.release().Reason).To(Equal("BackupSuspended"))
+		})
+	}
 }
 
 // TestStoppingDatabaseRestore_PrefersTheOneThatHasBegun covers a restore that has begun

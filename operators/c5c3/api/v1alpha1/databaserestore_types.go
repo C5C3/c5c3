@@ -57,6 +57,10 @@ const (
 // +kubebuilder:validation:Enum=Required;Skip
 type DatabaseRestoreSafetyBackup string
 
+// DatabaseRestoreConditionDumpsVerified is True once the dumps of a restore were read to
+// their end. The ControlPlane webhook asks for it before it admits status.returnRelease.
+const DatabaseRestoreConditionDumpsVerified = "DumpsVerified"
+
 const (
 	// DatabaseRestoreSafetyBackupRequired dumps the current data first. The restore ends
 	// when that dump fails.

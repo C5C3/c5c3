@@ -29,11 +29,12 @@ import (
 	c5c3metrics "github.com/c5c3/cobaltcore/operators/c5c3/internal/metrics"
 )
 
-// The reasons of DatabaseBackupReady while a release change waits for its dump, and the
-// events of that dump.
+// The reasons of DatabaseBackupReady while a release change waits for its dump or for a
+// DatabaseRestore, and the events of that dump.
 const (
 	conditionReasonPreUpgradeBackupRunning = "PreUpgradeBackupRunning"
 	conditionReasonPreUpgradeBackupFailed  = "PreUpgradeBackupFailed"
+	conditionReasonWaitingForRestore       = "WaitingForRestore"
 
 	eventReasonPreUpgradeBackupStarted = "PreUpgradeBackupStarted"
 	eventReasonPreUpgradeBackupFailed  = "PreUpgradeBackupFailed"
@@ -82,6 +83,63 @@ func lacksPreUpgradeDump(
 	return recorded == nil || recorded.Release != upgradeRelease(cp, waiting)
 }
 
+// newerUpgrades lists the services in states that are upgrading to a newer release than
+// the one the ControlPlane projects.
+func newerUpgrades(states []databaseServiceState) []string {
+	var upgrading []string
+	for _, state := range states {
+		if releaseOlder(state.projected, state.target) {
+			upgrading = append(upgrading, fmt.Sprintf("%s to %s", state.service, state.target))
+		}
+	}
+	return upgrading
+}
+
+// returnAwaitsRestore says which services are still upgrading to a release that is newer
+// than the one a DatabaseRestore returns cp to, and is empty when there is none. A service
+// operator that is asked for the installed release again aborts its upgrade and runs the
+// older code, also on schemas that are contracted already. An import ends the upgrade
+// (recordRestoredRelease), so the release goes to the services after it.
+//
+// Without such a restore a lower release is the image of Keystone, which a user takes back
+// to abort an upgrade on purpose.
+func (r *ControlPlaneReconciler) returnAwaitsRestore(
+	ctx context.Context, cp *c5c3v1alpha1.ControlPlane, states []databaseServiceState,
+) (string, error) {
+	upgrading := newerUpgrades(states)
+	if len(upgrading) == 0 {
+		return "", nil
+	}
+	name, returning, err := r.returningDatabaseRestore(ctx, cp)
+	if err != nil || !returning {
+		return "", err
+	}
+	restore := "another DatabaseRestore"
+	if name != "" {
+		restore = "DatabaseRestore " + name
+	}
+	return fmt.Sprintf("no service gets release %s before %s has imported its data, because an upgrade is still running: %s",
+		cp.Spec.OpenStackRelease, restore, strings.Join(upgrading, ", ")), nil
+}
+
+// databaseReturnRecorded reports whether an earlier pass has held cp with
+// WaitingForRestore. The reason outlives the DatabaseRestore it was set for, and nothing
+// else tells the return to an older release from the abort of an upgrade once that restore
+// is deleted. reconcileDatabaseBackup replaces the reason when no service is upgrading to a
+// newer release any more.
+func databaseReturnRecorded(cp *c5c3v1alpha1.ControlPlane) bool {
+	ready := conditions.GetCondition(cp.Status.Conditions, conditionTypeDatabaseBackupReady)
+	return ready != nil && ready.Status == metav1.ConditionFalse && ready.Reason == conditionReasonWaitingForRestore
+}
+
+// failDatabaseBackup reports err on DatabaseBackupReady, unless the condition records a
+// return to an older release (databaseReturnRecorded).
+func failDatabaseBackup(cp *c5c3v1alpha1.ControlPlane, err error) {
+	if !databaseReturnRecorded(cp) {
+		conditionFailer(cp, conditionTypeDatabaseBackupReady)(conditionReasonBackupError, err.Error())
+	}
+}
+
 // preUpgradeBackupReported reports whether reconcilePreUpgradeBackup holds the pass and
 // DatabaseBackupReady carries its reason. A pass that ended before that step leaves the
 // condition to reconcileDatabaseBackup.
@@ -96,7 +154,8 @@ func preUpgradeBackupReported(cp *c5c3v1alpha1.ControlPlane, states []databaseSe
 }
 
 // reconcilePreUpgradeBackup dumps every managed MariaDB before a service on it gets a
-// newer release, and ends the pass until the dumps are recorded. It runs before
+// newer release, and ends the pass until the dumps are recorded. It also ends the pass
+// while an older release waits for its data (returnAwaitsRestore). It runs before
 // Keystone, the first service to get the release, and it holds the whole pass because
 // each projection reads the release on its own.
 //
@@ -112,8 +171,15 @@ func (r *ControlPlaneReconciler) reconcilePreUpgradeBackup(
 	fail := conditionFailer(cp, conditionTypeDatabaseBackupReady)
 	states, err := readDatabaseServices(ctx, r.Client, cp)
 	if err != nil {
-		fail(conditionReasonBackupError, err.Error())
+		failDatabaseBackup(cp, err)
 		return ctrl.Result{}, err
+	}
+	if held, err := r.returnAwaitsRestore(ctx, cp, states); err != nil {
+		failDatabaseBackup(cp, err)
+		return ctrl.Result{}, err
+	} else if held != "" {
+		fail(conditionReasonWaitingForRestore, held)
+		return ctrl.Result{RequeueAfter: preUpgradeBackupPollInterval}, nil
 	}
 
 	var (

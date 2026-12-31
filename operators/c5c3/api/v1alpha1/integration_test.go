@@ -1945,7 +1945,7 @@ func TestIntegration_CRD_CELOnly_CredentialRotation(t *testing.T) {
 // defaults, its limits, and the two rules that compare it with its predecessor. The kind
 // has no webhook, so these rules are all there is.
 //
-// Rules: databaserestore_types.go:89, 90, 91
+// Rules: databaserestore_types.go:93, 94, 95
 func TestIntegration_CRD_CELOnly_DatabaseRestore(t *testing.T) {
 	testutil.SkipIfEnvTestUnavailable(t)
 	c, ctx, _ := setupEnvTestNoWebhook(t)
