@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
@@ -669,6 +670,70 @@ func TestDatabaseRestore_DeletedWhileTheTargetClusterIsAway(t *testing.T) {
 	h.Expect(h.find(h.r.Client, "openstack", "back", &c5c3v1alpha1.DatabaseRestore{})).To(BeFalse())
 	h.Expect(h.job(verifyJob)).To(BeNil())
 	h.Expect(h.find(h.worker, "identity", verifyJob, &batchv1.Job{})).To(BeTrue(), "the ControlPlane removes it later")
+}
+
+// TestDatabaseRestore_ReadsPastTheCache covers a cache that trails the last pass. A restore
+// that believed it would import a second time, run beside another one, or take the report
+// on the revoked admin credential for one on the new credential.
+func TestDatabaseRestore_ReadsPastTheCache(t *testing.T) {
+	// trail makes the cached client answer reads with get and list, and leaves the APIReader.
+	trail := func(h *databaseRestoreHarness, funcs interceptor.Funcs) {
+		h.reconciler.Client = interceptor.NewClient(h.r.Client.(client.WithWatch), funcs)
+	}
+	t.Run("its own status", func(t *testing.T) {
+		h := runningRestore(t, "keystone").importing()
+		stale := h.restore.DeepCopy()
+		h.end(importJob, time.Second, batchv1.JobComplete, "")
+		h.waits("ImportingData")
+		h.Expect(h.restore.Status.Dumps[0].ImportedAt).NotTo(BeNil())
+		trail(h, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if restore, ok := obj.(*c5c3v1alpha1.DatabaseRestore); ok {
+					stale.DeepCopyInto(restore)
+					return nil
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		})
+		h.waits("WaitingForDatabaseCredentials")
+		h.Expect(h.restore.Status.Dumps[0].ImportedAt).NotTo(BeNil())
+	})
+	t.Run("another restore", func(t *testing.T) {
+		h := runningRestore(t, "keystone")
+		h.Expect(h.r.Create(t.Context(), olderRestore("first", func(r *c5c3v1alpha1.DatabaseRestore) {
+			r.Spec.ControlPlaneRef.Name = h.cp.Name
+		}))).To(Succeed())
+		trail(h, interceptor.Funcs{
+			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if _, ok := list.(*c5c3v1alpha1.DatabaseRestoreList); ok {
+					return nil
+				}
+				return c.List(ctx, list, opts...)
+			},
+		})
+		h.waits("AnotherRestoreRuns")
+	})
+	t.Run("the conditions of the ControlPlane", func(t *testing.T) {
+		h, k := startedKeystone(t)
+		k.controlPlane()
+		stale := h.cp.DeepCopy()
+		h.Expect(conditions.IsTrueAt(stale.Status.Conditions, conditionTypeKORCReady, stale.Generation)).To(BeTrue())
+		h.waits("AdoptingAdminCredential")
+		k.pass()
+		h.waits("RemintingAdminCredential")
+		h.waits("RemintingAdminCredential")
+		k.controlPlane()
+		trail(h, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if cp, ok := obj.(*c5c3v1alpha1.ControlPlane); ok {
+					stale.DeepCopyInto(cp)
+					return nil
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		})
+		h.Expect(h.waits("RemintingAdminCredential").Message).To(Equal("waits for KORCReady of the ControlPlane"))
+	})
 }
 
 // TestDatabaseRestore_LongName covers a restore whose name leaves no room for the MariaDB

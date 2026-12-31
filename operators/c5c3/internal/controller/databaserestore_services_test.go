@@ -60,12 +60,7 @@ func runningRestoreOf(
 	t.Helper()
 	restore := databaseRestoreOf(services...)
 	restore.Spec.Mode = c5c3v1alpha1.DatabaseRestoreModeRestore
-	for _, obj := range objs {
-		if m, ok := obj.(*mariadbv1alpha1.MariaDB); ok {
-			m.Status.Conditions = []metav1.Condition{trueCondition("Ready")}
-		}
-	}
-	h := newDatabaseRestoreHarness(t, restore, cp, objs)
+	h := newDatabaseRestoreHarness(t, restore, cp, append(readyMariaDBs(objs), accountResources()...))
 	h.servePartialApplies()
 	h.converge()
 	h.operators()
@@ -375,7 +370,11 @@ func TestDatabaseRestore_Restores(t *testing.T) {
 	h.Expect(h.suspended()).To(Equal([]string{"keystone", "nova"}))
 
 	h.deliverCredentials(time.Now())
-	h.Expect(h.waits("StartingServices").Message).To(ContainSubstring("Keystone openstack/controlplane-keystone is not Ready yet"))
+	h.Expect(h.waits("StartingServices").Message).To(Equal("Keystone openstack/controlplane-keystone is not Ready yet"))
+	h.Expect(h.suspended()).To(Equal([]string{"nova"}), "Keystone starts first")
+	h.operators()
+	h.korc().repairs()
+	h.Expect(h.waits("StartingServices").Message).To(ContainSubstring("Nova openstack/"))
 	h.Expect(h.suspended()).To(BeEmpty())
 	h.operators()
 	result, err := h.pass()
@@ -742,9 +741,11 @@ func TestDatabaseRestore_StartsAfterTheProjection(t *testing.T) {
 	objs = append(databaseServiceChildren(cp, "2026.2"), objs[7:]...)
 	objs[0].(*keystonev1alpha1.Keystone).Spec.Image.Tag = "2026.1"
 	h := runningRestoreOf(t, cp, append(objs, backupVolume()), "keystone", "placement").imported()
-	h.Expect(h.waits("StartingServices").Message).To(And(
-		ContainSubstring("Keystone openstack/controlplane-keystone is not Ready yet"),
-		ContainSubstring("waits for release 2026.1 from the ControlPlane")))
+	h.waits("StartingServices")
+	h.operators()
+	h.korc().repairs()
+	h.Expect(h.waits("StartingServices").Message).To(Equal(
+		"Placement openstack/controlplane-placement waits for release 2026.1 from the ControlPlane"))
 	h.Expect(h.suspended()).To(Equal([]string{"placement"}))
 
 	placement := &placementv1alpha1.Placement{}
@@ -771,6 +772,9 @@ func TestDatabaseRestore_ServiceStaysSuspended(t *testing.T) {
 	}
 	suspend(true)
 	h.imported()
+	h.waits("StartingServices")
+	h.operators()
+	h.korc().repairs()
 	h.Expect(h.waits("ServiceStaysSuspended").Message).To(HavePrefix("somebody else has set spec.suspend too: Nova openstack/"))
 	h.operators()
 	h.waits("ServiceStaysSuspended")
@@ -835,6 +839,7 @@ func TestDatabaseRestore_DeletedWhileItRuns(t *testing.T) {
 		h.waits("StartingServices")
 		h.Expect(h.suspended()).To(BeEmpty())
 		h.operators()
+		h.korc().repairs()
 		_, err := h.pass()
 		h.Expect(err).NotTo(HaveOccurred())
 		h.Expect(h.ready().Reason).To(Equal("RestoreCompleted"))
