@@ -929,6 +929,67 @@ func TestControlPlane_DatabaseClearText(t *testing.T) {
 	})
 }
 
+// TestControlPlane_DatabaseBackup pins what the webhook checks of
+// spec.infrastructure.databaseBackup, and that the defaulting webhook leaves an
+// unset field unset.
+func TestControlPlane_DatabaseBackup(t *testing.T) {
+	w := &ControlPlaneWebhook{}
+
+	t.Run("no default is written into the object", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		absent := managedControlPlane()
+		g.Expect(w.Default(context.Background(), absent)).To(Succeed())
+		g.Expect(absent.Spec.Infrastructure.DatabaseBackup).To(BeNil())
+
+		empty := managedControlPlane()
+		empty.Spec.Infrastructure.DatabaseBackup = &DatabaseBackupSpec{}
+		g.Expect(w.Default(context.Background(), empty)).To(Succeed())
+		g.Expect(empty.Spec.Infrastructure.DatabaseBackup).To(Equal(&DatabaseBackupSpec{}))
+	})
+
+	for name, tc := range map[string]struct {
+		backup  *DatabaseBackupSpec
+		wantSub string // empty: the object must be admitted
+	}{
+		"absent":         {},
+		"empty":          {backup: &DatabaseBackupSpec{}},
+		"empty schedule": {backup: &DatabaseBackupSpec{Suspend: true}},
+		"schedule":       {backup: &DatabaseBackupSpec{Schedule: "*/30 * * * *"}},
+		"macro":          {backup: &DatabaseBackupSpec{Schedule: "@daily"}},
+		"required":       {backup: &DatabaseBackupSpec{BeforeUpgrade: DatabaseBackupBeforeUpgradeRequired}},
+		"skip":           {backup: &DatabaseBackupSpec{BeforeUpgrade: DatabaseBackupBeforeUpgradeSkip}},
+		"no cron expression": {
+			backup:  &DatabaseBackupSpec{Schedule: "every night"},
+			wantSub: `spec.infrastructure.databaseBackup.schedule: Invalid value: "every night": invalid cron expression`,
+		},
+		"time zone": {
+			backup:  &DatabaseBackupSpec{Schedule: "CRON_TZ=UTC 0 2 * * *"},
+			wantSub: "spec.infrastructure.databaseBackup.schedule: Invalid value",
+		},
+		"unknown beforeUpgrade": {
+			backup:  &DatabaseBackupSpec{BeforeUpgrade: "Never"},
+			wantSub: `spec.infrastructure.databaseBackup.beforeUpgrade: Unsupported value: "Never"`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			old := managedControlPlane()
+			cp := managedControlPlane()
+			cp.Spec.Infrastructure.DatabaseBackup = tc.backup
+
+			_, createErr := w.ValidateCreate(context.Background(), cp)
+			_, updateErr := w.ValidateUpdate(context.Background(), old, cp)
+			if tc.wantSub == "" {
+				g.Expect(createErr).NotTo(HaveOccurred())
+				g.Expect(updateErr).NotTo(HaveOccurred())
+				return
+			}
+			g.Expect(createErr).To(MatchError(ContainSubstring(tc.wantSub)))
+			g.Expect(updateErr).To(MatchError(ContainSubstring(tc.wantSub)))
+		})
+	}
+}
+
 // TestControlPlane_MessagingClearText is TestControlPlane_DatabaseClearText for
 // spec.infrastructure.messagingClearText.
 func TestControlPlane_MessagingClearText(t *testing.T) {

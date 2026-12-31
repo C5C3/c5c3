@@ -419,6 +419,16 @@ type InfrastructureSpec struct {
 	// +kubebuilder:default=WaitForOrders
 	MessagingClearText MessagingClearTextPolicy `json:"messagingClearText,omitempty"`
 
+	// DatabaseBackup configures the dumps of every managed MariaDB of the
+	// ControlPlane, a dedicated one of a service among them. The block is optional:
+	// without it the operator dumps each of them daily at 02:00, keeps the dumps for
+	// 14 days on a volume of the size of the data volume, and dumps again before a
+	// new release starts. A host database is not backed up. The unset fields are
+	// resolved on each pass (DefaultDatabaseBackupSchedule,
+	// DefaultDatabaseBackupRetentionDays), so they carry no schema default.
+	// +optional
+	DatabaseBackup *DatabaseBackupSpec `json:"databaseBackup,omitempty"`
+
 	// PublishedDatabaseEndpoint is the host:port a consumer on another cluster
 	// than the MariaDB's reaches the shared database at. The operator publishes
 	// nothing itself: the platform operator exposes the port by their own means
@@ -3889,6 +3899,15 @@ type ControlPlaneStatus struct {
 	// +listMapKey=namespace
 	// +listMapKey=name
 	DatabaseTLS []DatabaseInstanceTLSStatus `json:"databaseTLS,omitempty"`
+
+	// DatabaseBackups reports the last run and the newest dumps of each managed
+	// MariaDB of the ControlPlane, one entry per MariaDB. It is empty without a
+	// managed database.
+	// +optional
+	// +listType=map
+	// +listMapKey=namespace
+	// +listMapKey=name
+	DatabaseBackups []DatabaseInstanceBackupStatus `json:"databaseBackups,omitempty"`
 
 	// MessagingTLS reports how far the managed RabbitmqCluster of the
 	// ControlPlane has come on the way to certificates of the ControlPlane's CA

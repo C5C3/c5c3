@@ -2091,6 +2091,62 @@ spec:
             ($error != null): true
             (contains($error, 'spec.infrastructure.cache')): true
             (contains($error, 'tls.caBundleSecretRef is required with servers unless tls.mode is disabled')): true
+  # A databaseBackup.schedule that is no cron expression must be rejected
+  # (webhook-only).
+  - try:
+    - apply:
+        file: 245-database-backup-schedule-invalid.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.infrastructure.databaseBackup.schedule')): true
+            (contains($error, 'invalid cron expression')): true
+  # A databaseBackup.beforeUpgrade outside the enum must be rejected (schema enum).
+  - try:
+    - apply:
+        file: 246-database-backup-before-upgrade-invalid.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.infrastructure.databaseBackup.beforeUpgrade')): true
+            (contains($error, 'Unsupported value')): true
+  # A databaseBackup.retentionDays of 0 must be rejected (schema minimum).
+  - try:
+    - apply:
+        file: 247-database-backup-retention-zero.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.infrastructure.databaseBackup.retentionDays')): true
+            (contains($error, 'should be greater than or equal to 1')): true
+  # A databaseBackup.storage.size with a decimal unit must be rejected (schema
+  # pattern).
+  - try:
+    - apply:
+        file: 248-database-backup-storage-size-invalid.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.infrastructure.databaseBackup.storage.size')): true
+            (contains($error, 'should match')): true
+  # A databaseBackup.s3.endpoint without TLS must be rejected (schema pattern).
+  - try:
+    - apply:
+        file: 249-database-backup-s3-endpoint-http.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.infrastructure.databaseBackup.s3.endpoint')): true
+            (contains($error, 'should match')): true
+  # An empty databaseBackup.s3.bucket must be rejected (schema minimum length).
+  - try:
+    - apply:
+        file: 250-database-backup-s3-bucket-empty.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.infrastructure.databaseBackup.s3.bucket')): true
+            (contains($error, 'should be at least 1 chars long')): true
 ---
 apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test

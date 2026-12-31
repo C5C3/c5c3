@@ -1308,6 +1308,89 @@ func TestIntegration_CRD_CELOnly_ControlPlaneDatabaseClearText(t *testing.T) {
 	})
 }
 
+// TestIntegration_CRD_CELOnly_ControlPlaneDatabaseBackup pins the schema rules of
+// spec.infrastructure.databaseBackup, that the schema writes no default into the
+// block, and the keys and the bound of status.databaseBackups.
+func TestIntegration_CRD_CELOnly_ControlPlaneDatabaseBackup(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	c, ctx, _ := setupEnvTestNoWebhook(t)
+
+	s3 := func(mutate func(*DatabaseBackupS3Spec)) *DatabaseBackupSpec {
+		spec := &DatabaseBackupS3Spec{
+			Bucket: "backups", Endpoint: "https://s3.example.com",
+			CredentialsSecretRef: commonv1.SecretRefSpec{Name: "backup-s3"},
+		}
+		mutate(spec)
+		return &DatabaseBackupSpec{S3: spec}
+	}
+	for name, tc := range map[string]struct {
+		backup  *DatabaseBackupSpec
+		wantSub string // empty: the object must be admitted unchanged
+	}{
+		"absent": {},
+		"empty":  {backup: &DatabaseBackupSpec{}},
+		"set": {backup: &DatabaseBackupSpec{
+			Schedule: "0 4 * * *", RetentionDays: ptr.To(int32(1)), Suspend: true,
+			BeforeUpgrade: DatabaseBackupBeforeUpgradeSkip,
+			Storage:       DatabaseBackupStorageSpec{Size: "512Mi", StorageClassName: "fast"},
+		}},
+		"s3":                    {backup: s3(func(*DatabaseBackupS3Spec) {})},
+		"unknown beforeUpgrade": {backup: &DatabaseBackupSpec{BeforeUpgrade: "Never"}, wantSub: "databaseBackup.beforeUpgrade: Unsupported value"},
+		"no retention": {
+			backup:  &DatabaseBackupSpec{RetentionDays: ptr.To(int32(0))},
+			wantSub: "databaseBackup.retentionDays in body should be greater than or equal to 1",
+		},
+		"decimal size": {
+			backup:  &DatabaseBackupSpec{Storage: DatabaseBackupStorageSpec{Size: "10G"}},
+			wantSub: "databaseBackup.storage.size in body should match",
+		},
+		"endpoint without TLS": {
+			backup:  s3(func(s *DatabaseBackupS3Spec) { s.Endpoint = "http://s3.example.com" }),
+			wantSub: "databaseBackup.s3.endpoint in body should match",
+		},
+		"empty bucket": {
+			backup:  s3(func(s *DatabaseBackupS3Spec) { s.Bucket = "" }),
+			wantSub: "databaseBackup.s3.bucket in body should be at least 1 chars long",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := stamp(managedControlPlane(), "cp", newNamespace(t, ctx, c, "celonly-dbbackup-"))
+			cp.Spec.Infrastructure.DatabaseBackup = tc.backup.DeepCopy()
+			expectAdmission(t, c.Create(ctx, cp), tc.wantSub)
+			if tc.wantSub == "" {
+				g.Expect(cp.Spec.Infrastructure.DatabaseBackup).To(Equal(tc.backup))
+			}
+		})
+	}
+
+	t.Run("status", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := stamp(managedControlPlane(), "cp", newNamespace(t, ctx, c, "celonly-dbbackup-status-"))
+		g.Expect(c.Create(ctx, cp)).To(Succeed())
+
+		dump := DatabaseDumpStatus{File: "20261231T020000Z-scheduled.sql.gz", TakenAt: metav1.Now(), SizeBytes: 1 << 40}
+		cp.Status.DatabaseBackups = []DatabaseInstanceBackupStatus{
+			{
+				Namespace: "a", Name: "openstack-db", Dumps: slices.Repeat([]DatabaseDumpStatus{dump}, 20),
+				LastRun: &DatabaseBackupRunStatus{
+					Job: "openstack-db-backup-1", Result: DatabaseBackupResultSucceeded, FinishedAt: metav1.Now(),
+				},
+				PreUpgrade: &DatabasePreUpgradeStatus{Release: "2026.2", File: dump.File, TakenAt: dump.TakenAt},
+			},
+			{Namespace: "b", Name: "openstack-db"},
+		}
+		g.Expect(c.Status().Update(ctx, cp)).To(Succeed())
+		g.Expect(cp.Status.DatabaseBackups[0].Dumps[0].SizeBytes).To(Equal(int64(1 << 40)))
+
+		cp.Status.DatabaseBackups[0].Dumps = slices.Repeat([]DatabaseDumpStatus{dump}, 21)
+		g.Expect(c.Status().Update(ctx, cp)).To(MatchError(ContainSubstring("status.databaseBackups[0].dumps: Too many")))
+
+		cp.Status.DatabaseBackups = []DatabaseInstanceBackupStatus{{Namespace: "a", Name: "db"}, {Namespace: "a", Name: "db"}}
+		g.Expect(c.Status().Update(ctx, cp)).To(MatchError(ContainSubstring("status.databaseBackups[1]: Duplicate value")))
+	})
+}
+
 // TestIntegration_CRD_CELOnly_ControlPlaneAPITLS pins the enums and the defaults of
 // spec.apiTLS, and that status.apiTLS holds what the operator writes.
 func TestIntegration_CRD_CELOnly_ControlPlaneAPITLS(t *testing.T) {

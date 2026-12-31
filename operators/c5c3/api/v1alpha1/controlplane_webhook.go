@@ -3615,6 +3615,9 @@ func (w *ControlPlaneWebhook) validate(cp *ControlPlane) field.ErrorList {
 				[]MessagingClearTextPolicy{MessagingClearTextPolicyWaitForOrders, MessagingClearTextPolicyRefuse}))
 		}
 
+		allErrs = append(allErrs, validateDatabaseBackup(specPath.Child("infrastructure", "databaseBackup"),
+			infra.DatabaseBackup)...)
+
 		allErrs = append(allErrs, validateDatabaseReplicas(specPath.Child("infrastructure", "database"), &db)...)
 
 		// cache must use exactly one of clusterRef or servers — the shared
@@ -6450,6 +6453,27 @@ func effectiveStorageSize(size string) string {
 		return DefaultDatabaseStorageSize
 	}
 	return size
+}
+
+// validateDatabaseBackup checks what the schema of the databaseBackup block cannot:
+// the schedule has to be one the CronJob controller parses. An empty schedule is
+// admitted, because the operator resolves it. The enum of beforeUpgrade repeats the
+// schema marker on DatabaseBackupBeforeUpgrade.
+func validateDatabaseBackup(fldPath *field.Path, backup *DatabaseBackupSpec) field.ErrorList {
+	if backup == nil {
+		return nil
+	}
+	var allErrs field.ErrorList
+	if backup.Schedule != "" {
+		allErrs = append(allErrs, validation.CronSchedule(fldPath.Child("schedule"), backup.Schedule)...)
+	}
+	switch backup.BeforeUpgrade {
+	case "", DatabaseBackupBeforeUpgradeRequired, DatabaseBackupBeforeUpgradeSkip:
+	default:
+		allErrs = append(allErrs, field.NotSupported(fldPath.Child("beforeUpgrade"), backup.BeforeUpgrade,
+			[]DatabaseBackupBeforeUpgrade{DatabaseBackupBeforeUpgradeRequired, DatabaseBackupBeforeUpgradeSkip}))
+	}
+	return allErrs
 }
 
 // validateReleaseNotDowngraded rejects an openStackRelease downgrade on UPDATE.

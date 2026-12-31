@@ -4376,6 +4376,99 @@ FIXTURES: tuple[Fixture, ...] = (
             "      - mc:11211\n      tls: {}\n",
         ),
     ),
+    Fixture(
+        filename="245-database-backup-schedule-invalid.yaml",
+        comment=(
+            "spec.infrastructure.databaseBackup.schedule must be a cron expression the CronJob\n"
+            "controller parses. No schema rule expresses the grammar, so the webhook answers."
+        ),
+        name="cp-database-backup-schedule",
+        keystone="      mode: Managed\n",
+        infrastructure=MANAGED_INFRA
+        + (
+            "    databaseBackup:\n"
+            "      schedule: every night\n"
+        ),
+    ),
+    Fixture(
+        filename="246-database-backup-before-upgrade-invalid.yaml",
+        comment=(
+            "spec.infrastructure.databaseBackup.beforeUpgrade must be Required or Skip, so the\n"
+            "enum of the schema rejects any other value."
+        ),
+        name="cp-database-backup-before-upgrade",
+        keystone="      mode: Managed\n",
+        infrastructure=MANAGED_INFRA
+        + (
+            "    databaseBackup:\n"
+            "      beforeUpgrade: Never\n"
+        ),
+    ),
+    Fixture(
+        filename="247-database-backup-retention-zero.yaml",
+        comment=(
+            "spec.infrastructure.databaseBackup.retentionDays must be at least 1, so the schema\n"
+            "rejects 0: it would ask for no dump to be kept."
+        ),
+        name="cp-database-backup-retention",
+        keystone="      mode: Managed\n",
+        infrastructure=MANAGED_INFRA
+        + (
+            "    databaseBackup:\n"
+            "      retentionDays: 0\n"
+        ),
+    ),
+    Fixture(
+        filename="248-database-backup-storage-size-invalid.yaml",
+        comment=(
+            "spec.infrastructure.databaseBackup.storage.size takes Mi, Gi or Ti, so the pattern\n"
+            "of the schema rejects a decimal unit."
+        ),
+        name="cp-database-backup-storage-size",
+        keystone="      mode: Managed\n",
+        infrastructure=MANAGED_INFRA
+        + (
+            "    databaseBackup:\n"
+            "      storage:\n"
+            "        size: 10G\n"
+        ),
+    ),
+    Fixture(
+        filename="249-database-backup-s3-endpoint-http.yaml",
+        comment=(
+            "spec.infrastructure.databaseBackup.s3.endpoint must be https, so the pattern of the\n"
+            "schema rejects http: the upload carries the access key and password hashes."
+        ),
+        name="cp-database-backup-s3-endpoint",
+        keystone="      mode: Managed\n",
+        infrastructure=MANAGED_INFRA
+        + (
+            "    databaseBackup:\n"
+            "      s3:\n"
+            "        bucket: c5c3-backups\n"
+            "        endpoint: http://s3.example.com\n"
+            "        credentialsSecretRef:\n"
+            "          name: backup-s3\n"
+        ),
+    ),
+    Fixture(
+        filename="250-database-backup-s3-bucket-empty.yaml",
+        comment=(
+            "spec.infrastructure.databaseBackup.s3.bucket must not be empty, so the minimum\n"
+            "length of the schema rejects it."
+        ),
+        name="cp-database-backup-s3-bucket",
+        keystone="      mode: Managed\n",
+        infrastructure=MANAGED_INFRA
+        + (
+            "    databaseBackup:\n"
+            "      s3:\n"
+            "        bucket: ''\n"
+            "        endpoint: https://s3.example.com\n"
+            "        credentialsSecretRef:\n"
+            "          name: backup-s3\n"
+        ),
+    ),
     # --- transition wave K: the declare of a database move
     #     (Test: c5c3-invalid-cr-database-move) ---
     Fixture(
