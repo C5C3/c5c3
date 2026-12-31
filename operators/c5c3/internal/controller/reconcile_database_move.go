@@ -1317,25 +1317,13 @@ func secretKeyEnv(name, secret, key string) corev1.EnvVar {
 	}}}
 }
 
-// databaseMoveScriptPrelude is shared by every script of a move. Passwords
-// reach the clients only as MYSQL_PWD in the environment of one command, or
-// inside SQL piped from printf, a builtin; no argument and no printed line
-// carries one. The target is reached as root on its pod 0 through the
-// <name>-internal Service, whose names its certificate carries.
-//
-// Every client verifies the server it talks to, chain and host name, against
-// TARGET_CA or SOURCE_CA. The client knows no check of the chain alone, so every
-// mode of source.tls gets the full one. A client of a side without that variable
-// passes --skip-ssl: one of MariaDB 11.4 or later fails against a server without
-// TLS otherwise.
-const databaseMoveScriptPrelude = `set -euo pipefail
+// databaseMoveScriptPrelude is shared by every script of a move. It adds the source
+// to databaseTargetScriptPrelude: passwords reach the clients the same way, and the
+// server is verified the same way, against SOURCE_CA. The client knows no check of
+// the chain alone, so every mode of source.tls gets the full one.
+const databaseMoveScriptPrelude = databaseTargetScriptPrelude + `
 channel=` + databaseMoveChannel + `
-bt='` + "`" + `'
 
-tgt_tls=(--skip-ssl)
-if [ -n "${TARGET_CA:-}" ]; then
-  tgt_tls=("--ssl-ca=$TARGET_CA" --ssl-verify-server-cert)
-fi
 src_tls=(--skip-ssl)
 if [ -n "${SOURCE_CA:-}" ]; then
   src_tls=("--ssl-ca=$SOURCE_CA" --ssl-verify-server-cert)
@@ -1343,17 +1331,6 @@ if [ -n "${SOURCE_CA:-}" ]; then
     src_tls+=("--ssl-cert=$SOURCE_CERT" "--ssl-key=$SOURCE_KEY")
   fi
 fi
-
-# sql_str prints $1 as an SQL string literal: backslashes and single quotes
-# are doubled. The value reaches sed on stdin, never as an argument.
-sql_str() {
-  printf "'%s'" "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e "s/'/''/g")"
-}
-
-# sql_id prints $1 as an SQL identifier: backticks are doubled.
-sql_id() {
-  printf '%s%s%s' "$bt" "$(printf '%s' "$1" | sed "s/$bt/$bt$bt/g")" "$bt"
-}
 
 # src_sql NODE SQL runs SQL as the admin account on the source node NODE
 # (host:port) and prints the rows tab-separated.
@@ -1396,19 +1373,6 @@ ks_sql() {
 src_dump() {
   MYSQL_PWD=$SOURCE_ADMIN_PASSWORD mariadb-dump "${src_tls[@]}" -h "$SOURCE_HOST" -P "$SOURCE_PORT" \
     -u "$SOURCE_ADMIN_USER" "$@"
-}
-
-# tgt_sql HOST ARGS... runs the SQL of ARGS (-e SQL) or of stdin as root on
-# the target pod HOST and prints the rows tab-separated.
-tgt_sql() {
-  local host=$1
-  shift
-  MYSQL_PWD=$TARGET_ROOT_PASSWORD mariadb "${tgt_tls[@]}" -h "$host" -P 3306 -u root -N -B "$@"
-}
-
-# tgt_dump ARGS... runs mariadb-dump as root on TARGET_HOST.
-tgt_dump() {
-  MYSQL_PWD=$TARGET_ROOT_PASSWORD mariadb-dump "${tgt_tls[@]}" -h "$TARGET_HOST" -P 3306 -u root "$@"
 }
 
 # channel_status FIELD... prints the value of each FIELD of the channel on
