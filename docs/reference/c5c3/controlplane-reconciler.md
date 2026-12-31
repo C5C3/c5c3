@@ -103,7 +103,7 @@ bootstrap.Run(bootstrap.ManagerConfig{
 | `LeaderElectionID` | `c5c3.openstack.c5c3.io` (a package-level constant in `main.go`; referenced by the deploy-stack RBAC and asserted by `main_test.go` so a rename cannot silently break leader election) |
 | Primary reconciler | `ControlPlaneReconciler` (event recorder `controlplane-controller`), completed through the **multicluster** builder: it takes `mcMgr`, and its `Resolver` turns a service's [`targetClusterRef`](../target-clusters.md) into the client that service's children are written with |
 | Secondary reconciler | `CredentialRotationReconciler` (event recorder `credentialrotation-controller`), on the local manager: it only ever touches the management cluster |
-| `CacheByObject` | The local manager caches Jobs labelled `c5c3.io/adoption-check=true` alone (`controller.AdoptionCheckJobSelector`): the check Jobs of `services.keystone.adoption` are the only Jobs the operator creates, and no other Job of the cluster enters its cache. The cache of every engaged target cluster gets the same selectors, because a placed adoption runs its check Jobs there |
+| `CacheByObject` | The local manager caches Jobs labelled `c5c3.io/adoption-check=true` alone (`controller.AdoptionCheckJobSelector`): the check Jobs of `services.keystone.adoption`. No other Job of the cluster enters its cache. The operator reads the Jobs on the backup volume of a MariaDB past the cache, because one informer cannot select two label keys. The cache of every engaged target cluster gets the same selectors, because a placed adoption runs its check Jobs there |
 | `TargetClusters` | `true`: the binary engages the clusters registered in `--clusters-namespace`. The provider engages nothing while that namespace holds no registration Secret, which is the single-cluster default every existing install keeps |
 | Webhook | `ControlPlaneWebhook`, registered **only** when `bootstrap.Run` passes `opts.Webhooks == true` to `SetupFunc` (the bootstrap layer resolves `bootstrap.SetupOptions` once from the flags). The reconcilers are registered only when `opts.Controllers` is true, which `--enable-controllers=false` clears for a standalone webhook deployment |
 
@@ -162,6 +162,8 @@ kinds (`ClusterSecretStore` and `SecretStore`):
 | `OVNCentral` | `Watches()` | Per-CR fan-out via `ovnCentralToControlPlaneMapper`. The central is deployed outside the plane and only named by `spec.services.neutron.ovn.centralRef`, so it carries no owner reference an `Owns()` could match; the leg re-runs `reconcileOVN` when the central's status moves instead of waiting for the periodic requeue. The ovn-operator is installed only for a plane that runs a network service, so the leg sits behind the discovery probe with the other sibling-operator kinds |
 | `PodDisruptionBudget` | `Owns()` | Restores the budget of a managed bus of several brokers (`ensureRabbitMQBudget`) when it is deleted or edited. The watch is unconditional: every cluster serves `policy/v1` |
 | `Issuer` (unstructured `issuerGVK`) | `Owns()` | Restores a deleted or edited Issuer of the internal CA. Owned as `*unstructured.Unstructured`, like the `Certificate` kind, so the operator takes no cert-manager Go dependency. A named issuer is no child and has no watch: while it is missing or not ready, `reconcileCertificateAuthority` reads it again every 15 seconds |
+| `CronJob` | `Owns()` + cross-namespace `Watches()` | Re-reconciles when the schedule of a database dump changes. The CronJob controller reports the end of each run it started in the status of the CronJob, and that is how a run reaches `status.databaseBackups`: its Job carries no adoption-check label, so it is not in the cache |
+| `DatabaseRestore` | `Watches()` | Per-CR via `databaseRestoreToControlPlaneMapper`, to the ControlPlane its `spec.controlPlaneRef` names in the same namespace. A person authors the CR, so it has no owner reference. The ControlPlane suspends the dumps for it, holds the database TLS, the API TLS and the cache TLS, and starts the services that are restored |
 | `SizingProfile` | `Watches()` | Per-CR fan-out via `sizingProfileToControlPlaneMapper`, which lists every ControlPlane and enqueues those whose `spec.sizing.profileRef.name` names the event's profile. The kind is cluster-scoped and only referenced, so it carries no owner reference an `Owns()` could match. The watch is unconditional, because the CRD ships in the c5c3 chart; a List error is logged and drops the event. |
 | K-ORC `ApplicationCredential` | `Owns()` | Re-reconciles when the minted admin credential's `Available` condition or `status.id` changes |
 | K-ORC `Service` | `Owns()` | Re-reconciles when the identity catalog Service changes |
@@ -212,9 +214,9 @@ The kinds the ControlPlane writes into the namespace of a service placed on a
 [target cluster](../target-clusters.md) take the opposite pinning: no local
 engagement, provider clusters only, and a per-cluster filter
 (`ClusterServesKind`) that skips the leg on a cluster not serving the kind.
-Twelve kinds are watched that way: `MariaDB`, `Memcached`, `Certificate`,
+Thirteen kinds are watched that way: `MariaDB`, `Memcached`, `Certificate`,
 `Issuer`, `ExternalSecret`, `PushSecret`, `VaultDynamicSecret`, `SecretStore`,
-`Secret`, `OpenBaoCluster`, `OpenBaoTenant`, and `Namespace`. `Memcached`,
+`Secret`, `OpenBaoCluster`, `OpenBaoTenant`, `CronJob`, and `Namespace`. `Memcached`,
 `Certificate` and `Issuer` are watched as `*unstructured.Unstructured` under the
 same `memcachedGVK` / `certificateGVK` / `issuerGVK` values the local legs use,
 because none of them has a Go module the operator can type against. `Secret` and
@@ -338,8 +340,10 @@ RBAC markers on the two reconcilers generate the required ClusterRole. The
 | `core` | `secrets` | get, list, watch, create, update, patch, delete |
 | `core` | `events` | create, patch |
 | `core` | `pods` | list, patch, delete |
+| `core` | `persistentvolumeclaims` | get, create, patch |
 | `apps` | `statefulsets` | get |
 | `batch` | `jobs` | get, list, watch, create, delete |
+| `batch` | `cronjobs` | get, list, watch, create, patch, delete |
 
 The `sizingprofiles` grant serves the `Sizing` step's read of the referenced
 profile and the watch on the kind. The ControlPlane and `SizingProfile` webhooks
@@ -350,10 +354,16 @@ The `patch` grant on the K-ORC status subresources lets the reconcilers clear a
 latched K-ORC transport error from a child's status
 (`unlatchKORCTransportErrors` in `korc_unlatch.go`).
 
-The `batch/jobs` grant serves `reconcileAdoption`: it runs the check Jobs of
-`services.keystone.adoption` in the Keystone namespace and deletes a failed one
-before it runs the check again. On a target cluster the registered kubeconfig
-grants the same verbs. A ControlPlane without an adoption never creates a Job.
+The `batch/jobs` grant serves `reconcileAdoption`, which runs the check Jobs of
+`services.keystone.adoption` in the Keystone namespace, and
+`reconcilePreUpgradeBackup`, which dumps the databases before a release change. Both
+delete a failed Job before they run it again. On a target cluster the registered
+kubeconfig grants the same verbs.
+
+The `batch/cronjobs` and `persistentvolumeclaims` grants serve
+[`reconcileDatabaseBackup`](#reconciledatabasebackup). The claim is read by name past the
+cache, and the operator never deletes one, so the grant has no `list`, `watch` and
+`delete`.
 
 The `pods` and `statefulsets` grants serve two steps, which read both kinds past the
 cache:
@@ -520,7 +530,7 @@ holds the pass, and row 26 in every other pass.
 | 5 | `reconcileESOTenantStore` | `ESOTenantStoreReady` | nothing | Provisions ServiceAccount, client Certificate and the `SecretStore` `openbao-tenant-store` in every namespace the ControlPlane occupies, in External mode in its own alone. `True/StoreRefOverridden` when `spec.secretStoreRef` is set | 10s while a store is not Ready |
 | 6 | `reconcileDBCredentials` | `DBCredentialsReady` | the secret store, and in Dynamic mode the tenant onboarding a person runs (`setup-database-tenant.sh`) | Projects the DB-credential `ExternalSecret` of Keystone | 10s while it has not synced (`WaitingForDBCredentialSecret`) |
 | 7 | `reconcileAdminPassword` | `AdminPasswordReady` | the secret store | Projects the admin-password `ExternalSecret` | 10s while it has not synced |
-| 8 | `reconcilePreUpgradeBackup` | `DatabaseBackupReady`, not in `Ready` | no condition. A managed MariaDB with a service that is due for a newer release | Before a release change, suspends the schedule and dumps each managed MariaDB once, and holds the pass until `status.databaseBackups[].preUpgrade` names the dump. Leaves the condition alone when nothing waits. With `beforeUpgrade: Skip` it stops the dumps that run and lets the change go on | 10s while a dump runs, 5m after a failed one, 15s or 1m for the waits of `reconcileDatabaseBackup` |
+| 8 | `reconcilePreUpgradeBackup` | `DatabaseBackupReady`, not in `Ready` | no condition. A managed MariaDB with a service that is due for a newer release | Before a release change, suspends the schedule and dumps each managed MariaDB once, and holds the pass until `status.databaseBackups[].preUpgrade` names the dump. Also holds the pass while the older release of a return waits for its `DatabaseRestore`. Leaves the condition alone when nothing waits. With `beforeUpgrade: Skip` it stops the dumps that run and lets the change go on | 10s while a dump or a restore runs, 5m after a failed one, 15s or 1m for the waits of `reconcileDatabaseBackup` |
 | 9 | `reconcileKeystone` | `KeystoneReady` | `InfrastructureReady` | Projects the Keystone child, with `spec.adoption` for an adopting ControlPlane | 5s gated, 15s while the child is not Ready |
 | 10 | `reconcileAdoption` | `AdoptionReady` | nothing in External mode, `KeystoneReady` in Managed mode | Without `services.keystone.adoption` reports `True/NotAdopting`. In External mode runs the attach check; in Managed mode follows the adopted Keystone child, runs the stop check and moves the admin password into OpenBao | 10s while a check or the takeover runs; a failed attach check runs again after 5m, a failed stop check after 30s |
 | 11 | `reconcileDatabaseMove` | `DatabaseMoveReady` | no condition. It reads the Keystone child itself | Without `services.keystone.adoption.databaseMove` and without a move status reports `True/NotMoving`. Otherwise runs the prerequisites check, the seed and the channel check, and after `cutover: Proceed` the freeze, the catch-up or copy, and the switch of the Keystone child to `spec.database.clusterRef`; on a revert removes the channel | 10s while a Job runs; the channel check every 5m at `ReadyForCutover`; a failed check runs again after 1m; a failed cutover Job stays until `cutover` returns to `Hold` |
@@ -2079,6 +2089,65 @@ shared Helm rules helper: the reconciler never writes a backend.
 Attaching, detaching, or a backend reaching `Ready` re-projects the Horizon
 websso choices immediately, without waiting for a periodic resync. The Keystone
 `trusted_dashboard` does not depend on the backends.
+
+### reconcilePreUpgradeBackup
+
+| Aspect | Value |
+| --- | --- |
+| Files | `reconcile_pre_upgrade_backup.go`, `database_services.go`, `database_jobs.go`, `database_scripts.go` |
+| Condition | `DatabaseBackupReady` ([every reason](./controlplane-crd.md#databasebackupready)), only while the step holds the pass |
+| Gate | none. A managed MariaDB with a service that is due for a newer release |
+| Projects / Owns | one Job `{mariadb}-backup-pre-upgrade` beside each such MariaDB, and its volume when it does not exist |
+| Requeue | `preUpgradeBackupPollInterval` = **10s** while a dump or a restore runs, `preUpgradeBackupRetryDelay` = **5m** after a failed one |
+
+`reconcilePreUpgradeBackup` dumps every managed MariaDB before a service on it gets a newer
+release. It stands before Keystone, the first service to get that release, and it holds the
+whole pass because each projection reads the release on its own.
+
+**Which service waits.** A service waits when all of these are true:
+
+- its `status.installedRelease` is older than the release the ControlPlane projects,
+- its CR does not name that release yet,
+- its schemas were migrated once.
+
+A new service has nothing to dump. A Keystone whose
+[database move](#reconciledatabasemove) has not switched has its data on a database the
+ControlPlane does not manage, so it neither waits nor gets into the dump. A
+`spec.services.keystone.image` with a newer release counts as a release change of Keystone.
+
+**The order.** For each MariaDB the step suspends the CronJob, waits until no other Job works
+on the volume, and creates the Job. The next pass reads the summary that the Job left in its
+termination message, and it writes `status.databaseBackups[].preUpgrade` with the release,
+the file and the time. The services get the release in the pass after that. The record names
+the release of the ControlPlane, so a service that comes later in the pipeline finds it too.
+`reconcileDatabaseBackup` removes the record and the Job once no service waits, and the next
+release change takes a new dump.
+
+**A failed dump.** The Job has `backoffLimit: 0`. The step reports `PreUpgradeBackupFailed`
+with the message of the container that failed, emits the Warning event of that name, and
+runs the Job again five minutes after the failure. A change of the ControlPlane starts it at
+once, because the rerun key of the Job holds the release and the generation.
+
+**During a restore.** Between the stop of the services and the end of the import the step
+waits for a [`DatabaseRestore`](./databaserestore-reconciler.md), because the data is being
+replaced. After a restore that was deleted during its import it waits until another one has
+completed the schemas. While a restore of other services runs, the dump leaves such a service
+out, because that restore waits for the release behind the dump.
+
+**The way back.** `returnAwaitsRestore` holds the pass with `WaitingForRestore` when the
+ControlPlane was lowered to the `status.returnRelease` of a `DatabaseRestore` and
+a service is still upgrading to the newer release. A service operator that is asked for the
+installed release again aborts its upgrade and runs the older code, also on contracted
+schemas. The import clears `status.targetRelease` of the service, and the services get the
+older release in the next pass. A restore that failed holds the pass until a later one has
+completed. The reason in the condition is the record of the return, so the pass stays held
+when the restore is deleted, and a request that fails does not replace that reason. Without
+such a restore the step holds nothing: taking the image of Keystone back is the way to abort
+its upgrade.
+
+**Without a dump.** `beforeUpgrade: Skip` lets the change go on. The step still suspends the
+schedule and stops a dump that runs, because one that reads while the migrations change the
+schemas holds neither release.
 
 ### reconcileKeystone
 
@@ -4976,6 +5045,65 @@ A False condition turns the aggregate `Ready` False, also when the cluster only
 serves tenants. See
 [NamespaceAssignmentsReady](./controlplane-crd.md#namespaceassignmentsready).
 
+### reconcileDatabaseBackup
+
+| Aspect | Value |
+| --- | --- |
+| Files | `reconcile_database_backup.go`, `database_services.go`, `database_jobs.go`, `database_scripts.go` |
+| Condition | `DatabaseBackupReady` ([every reason](./controlplane-crd.md#databasebackupready)), not in the aggregate `Ready` |
+| Gate | none. It runs also in a pass the blocking prefix ended |
+| Projects / Owns | per managed MariaDB, in its namespace and on its cluster: the PersistentVolumeClaim `{mariadb}-backup` and the CronJob `{mariadb}-backup`; with `s3`, for a MariaDB outside the ControlPlane's namespace, the Secret `{mariadb}-backup-s3` |
+| Requeue | `infraRequeueAfter` = **15s** while a MariaDB, a service or the S3 credentials are missing, `databaseGateRequeueAfter` = **1m** while the volume or a name needs a person |
+
+`reconcileDatabaseBackup` keeps a schedule that dumps each managed MariaDB, and it records
+what the runs report. [Database Backup and Restore](../../architecture/database-backup-and-restore.md)
+has the concept.
+
+**Which schemas.** `readDatabaseServices` reads the service CRs once per pass and gives, per
+service, its MariaDB, its schemas, its installed release and whether its schemas were
+migrated. A dump holds the schemas of the services on that MariaDB whose schemas were
+migrated. On the MariaDB of Keystone the run also writes the schema of each `MariaDBDatabase`
+order to `<dump>-order-<schema>.sql.gz`. No restore reads these files: the owner of an order
+writes the text of its routines, and an import runs as root. The dumps of the orders end
+three hours after the start of the run (`databaseOrdersEndSeconds`), one hour before the
+deadline of the Job. Each order gets at most half of the time that is left, and one that
+needs longer is left out. The list of schemas is in the
+CronJob, so a service that is added gets into the next run. Until the first service has set
+up its schema the step reports `WaitingForDatabase` and creates nothing.
+
+**The volume.** The claim takes the size and the storage class of the data volume where
+`databaseBackup.storage` names none. It has the label `c5c3.io/database-backup` and no owner
+reference, so the dumps outlive the ControlPlane. The step grows it when the size changes. A
+change the API server refuses is `BackupPVCInvalid`, and the CronJob keeps the volume it
+has.
+
+**When the schedule is suspended.** `databaseBackupSuspension` names the first of these
+causes:
+
+- `spec.infrastructure.databaseBackup.suspend`,
+- an unfinished `DatabaseRestore` in mode `Restore`,
+- a service whose import a deleted `DatabaseRestore` left unfinished, which the annotation
+  `c5c3.io/database-restore` on the service tells,
+- a service on the MariaDB that is upgrading, or that has an older release than the
+  ControlPlane projects,
+- a [database move](#reconciledatabasemove) that has not switched, on the MariaDB of
+  Keystone.
+
+Without its S3 credentials a CronJob that exists is suspended too, and a new one is not
+created.
+
+**The runs.** The Jobs carry the label `c5c3.io/database-backup` and are read past the cache.
+The step takes the newest finished run of the CronJob and parses the summary in its
+termination message into `lastRun` and `dumps`. It counts each run once
+([Metrics](#metrics-instrumentation)), and a failed one emits the Warning event
+`DatabaseBackupFailed`. A run started by hand with `kubectl create job --from=cronjob/…`
+counts as a run of the schedule. The status of the CronJob does not name it, so the step
+looks again every minute while it runs. A safety dump of a `DatabaseRestore` gets into
+`dumps` as well.
+
+**Someone else's object.** A claim without the label, or a CronJob that is not the
+ControlPlane's, is `BackupNameTaken`. The step writes neither object then.
+
 ### reconcileDatabaseTLS
 
 | Aspect | Value |
@@ -5012,7 +5140,9 @@ costs a wait and no step. One pass changes `spec.tls` at most once, and only whi
 the MariaDB is `Ready` and the mariadb-operator reports no update of its pods. The
 target of a [database move](#reconciledatabasemove) is also left alone
 between the freeze of the source and the switch of the Keystone, its trust Secret
-included. The MariaDB keeps its UID, its pods' volumes and its Service.
+included. While a [`DatabaseRestore`](./databaserestore-reconciler.md) has services
+stopped, the step changes no MariaDB, because a restart would end the import. The MariaDB
+keeps its UID, its pods' volumes and its Service.
 
 An `updateStrategy.type: Never` that the step did not set belongs to an
 administrator. The mariadb-operator then brings no change to the pods, so the step
@@ -5256,8 +5386,10 @@ children:
 | `mode: disabled` | `ClearTextRollout` when a child has a `spec.tls`, else `Disabled` |
 
 A phase a later version of the operator recorded counts as empty. While the
-[database move](#reconciledatabasemove) of Keystone copies its last writes the status
-stays empty, because the first phase would restart Keystone.
+[database move](#reconciledatabasemove) of Keystone copies its last writes, or a
+[`DatabaseRestore`](./databaserestore-reconciler.md) has services stopped, the status
+stays empty, because the first phase would restart Keystone. A recorded phase does not
+change in that time either.
 
 **What the step reads.** It compares each live child with the projection of the phase, its
 `spec.tls` and its service URLs, before it trusts `Ready`. A pass that ended early, or a
@@ -5415,8 +5547,9 @@ out:
   stop in the next phase with `CacheBackendWithoutTLS`.
 
 A CRD that drops `issuerRef` needs memcached-operator v0.11.0. While the
-[database move](#reconciledatabasemove) of Keystone copies its last writes the phases stay,
-because most of them restart Keystone.
+[database move](#reconciledatabasemove) of Keystone copies its last writes, or a
+[`DatabaseRestore`](./databaserestore-reconciler.md) has services stopped, the phases stay,
+because most of them restart Keystone and the other services.
 
 ### CredentialRotation reconciler
 
@@ -6338,11 +6471,28 @@ Behavioural contract:
 - Carries **no per-CR labels** (no `controlplane` / `namespace`). The two label
   dimensions (`sub_reconciler`, and `condition_type` on the error counter) are
   bounded by the number of sub-reconcilers, keeping the series count
-  fleet-independent. Per-CR collectors are intentionally out of scope.
+  fleet-independent.
 
 Both vectors are registered exactly once on the controller-runtime registry via
 `sync.Once`; the histogram buckets are a fixed contract
 (`0.01 … 30s`).
+
+### Database backup metrics
+
+The package `internal/metrics` holds the collectors that describe one ControlPlane. Both count
+the scheduled dumps and the dumps before a release change:
+
+| Metric | Type | Labels |
+| --- | --- | --- |
+| `c5c3_operator_database_backup_total` | Counter | `controlplane`, `namespace` (of the ControlPlane), `database` (`<namespace>/<mariadb>`), `reason` (`scheduled`, `pre-upgrade`), `result` (`succeeded`, `failed`) |
+| `c5c3_operator_database_backup_duration_seconds` | Histogram | `controlplane`, `namespace`, `database` |
+
+`reconcileDatabaseBackup` creates the counters of the reason `scheduled` at 0 once the
+CronJob exists, so a query sees a schedule that has no run yet.
+
+The buckets of the histogram reach from 10 seconds to 4 hours, the deadline of a dump. The
+operator drops every series of a ControlPlane once the ControlPlane is deleted. The Jobs of a
+`DatabaseRestore` are not counted.
 
 ### Name → `condition_type` lookup and the drift guard
 
@@ -6471,6 +6621,11 @@ a suspended ControlPlane starts no pass, and an annotation change does.
 | `sizing_projection_test.go` | The shared projection helpers: spread completion against the child's selector, the placement fallback, the replica default, uWSGI, Jobs, and the Glance `apiServer` block |
 | `reconcile_infrastructure_test.go` | Managed/brownfield MariaDB + Memcached, unstructured readiness, condition contract, `ObservedGeneration`, the backing-service sizing of `ensureMariaDB` / `ensureMemcached` / `ensureRabbitMQ` |
 | `infra_availability_test.go` | `resolveBackingAvailability`, and the anti-affinity and budget of `ensureMariaDB`, `ensureMemcached` and `ensureRabbitMQ`: create, owned convergence, adoption, the malformed live field, and the wrapped budget errors |
+| `database_services_test.go` | `readDatabaseServices`: the schemas, releases and MariaDB of each service, a dedicated and a placed one, an adopted Keystone, a service without a child, an unserved kind, a read error |
+| `database_jobs_test.go` | The Jobs of a dump, a check and an import: names, labels, security context, sizing, TLS, the bucket, the summary and its truncation |
+| `database_scripts_test.go` | The Bash scripts of these Jobs against stub commands: a good and a failed dump, the header, the retention, the choice of a dump, the checks of a file, the import, the bucket |
+| `reconcile_database_backup_test.go`, `reconcile_database_backup_integration_test.go` | `reconcileDatabaseBackup`: the volume, the CronJob, the credentials, every cause of a suspension, the runs with their metric and event, foreign objects, API errors. On envtest: the objects against the real schemas and the watch on the CronJob |
+| `reconcile_pre_upgrade_backup_test.go` | `reconcilePreUpgradeBackup`: which service waits, the hold and the record, a failed dump and its retry, `Skip`, `suspend`, a running restore, an image change of Keystone |
 | `reconcile_database_tls_test.go` | `reconcileDatabaseTLS`: every phase and its waits, one change per pass, a conflicting write, a lost status, the rollout that is not visible, the stall sentence, `Disabled` and the way back, a changed issuer, adopted and missing instances |
 | `reconcile_database_tls_integration_test.go` | On envtest: the walk of an existing MariaDB from the first change to `Enforced`, and the `spec.tls` of a new one with a short and with a long name |
 | `database_tls_gate_test.go` | What holds a MariaDB back from refusing clear text: each service, a missing or old status, the engine connections, the orders on both clusters and their release |
@@ -6540,6 +6695,8 @@ operators/c5c3/
 │   ├── sizing_merge.go                         MergeSizing, ResolveSizing, EffectiveSizingBase
 │   ├── sizing_validation.go                    validateSizingSpec, validateResolvedSizing, inert warnings
 │   ├── sizingprofile_webhook.go                SizingProfileWebhook (validating + defaulting)
+│   ├── databasebackup_types.go                 DatabaseBackupSpec, DatabaseInstanceBackupStatus
+│   ├── databaserestore_types.go                DatabaseRestore CRD types (see the DatabaseRestore pages)
 │   ├── credentialrotation_types.go             CredentialRotation CRD types
 │   ├── secretaggregate_types.go                SecretAggregate CRD types
 │   ├── controlplane_webhook.go                 ControlPlaneWebhook (validating + defaulting)
@@ -6570,6 +6727,15 @@ operators/c5c3/
     │   ├── trust_bundle.go                     The composed bundle and its anchors, the names of
     │   │                                        the trust Secrets, trustBundleSecretRef
     │   ├── database_instances.go               The managed MariaDBs and the services on each
+    │   ├── database_services.go                What each service keeps in a MariaDB: schemas,
+    │   │                                        releases, whether it is set up
+    │   ├── database_jobs.go                    The Jobs on the backup volume of a MariaDB
+    │   ├── database_scripts.go                 The Bash scripts of these Jobs
+    │   ├── reconcile_database_backup.go        reconcileDatabaseBackup (volume, CronJob, runs)
+    │   ├── reconcile_pre_upgrade_backup.go     reconcilePreUpgradeBackup (the dump before a
+    │   │                                        release change)
+    │   ├── databaserestore_*.go                DatabaseRestoreReconciler (see the DatabaseRestore
+    │   │                                        pages)
     │   ├── database_trust.go                   The trust Secret of a MariaDB and its spec.tls
     │   ├── database_server_certificate.go      The server certificate of a MariaDB with a
     │   │                                        long name
@@ -6679,6 +6845,12 @@ operators/c5c3/
     │   ├── reconcile_database_tls_test.go      Phase tests of an owned MariaDB
     │   ├── reconcile_database_tls_integration_test.go envtest walk to Enforced
     │   ├── database_tls_gate_test.go           Gate tests
+    │   ├── database_services_test.go           Service view tests
+    │   ├── database_jobs_test.go               Tests of the Jobs on a backup volume
+    │   ├── database_scripts_test.go            Script tests with stub commands
+    │   ├── reconcile_database_backup_test.go   Database backup tests
+    │   ├── reconcile_database_backup_integration_test.go Database backup envtest (tag: integration)
+    │   ├── reconcile_pre_upgrade_backup_test.go Tests of the dump before a release change
     │   ├── database_trust_test.go              Trust Secret and spec.tls tests
     │   ├── database_server_certificate_test.go Server certificate tests
     │   ├── database_engine_connections_test.go Engine connection tests
@@ -6743,13 +6915,14 @@ operators/c5c3/
     │   ├── setupwithmanager_test.go            Watch/Owns/indexer wiring tests
     │   ├── setupwithmanager_integration_test.go SetupWithManager envtest wiring (tag: integration)
     │   └── integration_test.go                 Envtest integration test (tag: integration)
+    ├── metrics/                                 The collectors with labels of one ControlPlane
     └── testutil/                                c5c3 envtest setup helpers
 ```
 
-The `c5c3_operator_*` duration/error metric vectors are registered by the shared
-`internal/common/instrumentation` package (the former per-operator
-`internal/metrics` package was folded into it); `instrumentation.go` supplies
-only the `c5c3_operator` prefix and the name → `condition_type` map.
+The shared `internal/common/instrumentation` package registers the `c5c3_operator_*`
+duration and error vectors of the sub-reconcilers; `instrumentation.go` supplies only
+the `c5c3_operator` prefix and the name → `condition_type` map. The collectors with
+labels of one ControlPlane are in `internal/metrics`.
 
 ## Migration: legacy flat paths → per-ControlPlane paths {#migration-legacy-flat-paths-per-controlplane-paths}
 

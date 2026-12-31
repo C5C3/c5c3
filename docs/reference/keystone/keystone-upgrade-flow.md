@@ -90,8 +90,11 @@ downgrade rule of its own. A change to an older tag at or above the release
 floor is therefore admitted, and the refusal shows only in the status and the
 event. A Keystone that a
 ControlPlane manages is stopped earlier when its release moves: the ControlPlane
-webhook rejects a lower `spec.openStackRelease` at admission (see
+webhook rejects a lower `spec.openStackRelease` at admission unless a `DatabaseRestore`
+has verified a dump of that release (see
 [Update-only immutability rules](../c5c3/controlplane-crd.md#update-only-immutability-rules)).
+In that case the restore imports the older data and writes the older release into
+`status.installedRelease`, so the operator starts it without a refusal.
 A `spec.services.keystone.image` override is projected as written, so an older
 override tag meets the operator's refusal instead.
 
@@ -900,7 +903,9 @@ later reconciles; use the manual cleanup commands above.
    The operator never reverts automatically. You can abort an in-flight upgrade
    before the contract phase by reverting `spec.image.tag` to
    `status.installedRelease` (see
-   [Aborting an Upgrade](#aborting-an-upgrade)).
+   [Aborting an Upgrade](#aborting-an-upgrade)). For a Keystone that a ControlPlane
+   manages, a person can go back to the dump the ControlPlane took before the upgrade
+   ([Restore the service databases](../../guides/restore-the-service-databases.md#_3-go-back-to-the-former-release)).
 
 3. **Single-service scope.** This feature covers only the Keystone operator's
    internal upgrade flow. Cross-service upgrade orchestration is handled by the

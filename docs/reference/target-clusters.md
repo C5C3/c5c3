@@ -1236,13 +1236,15 @@ and the owned PushSecrets, on each placed cluster as well as at home, while the
 tenant store their OpenBao purge authenticates through is still alive. Then, per
 placed namespace: the service CRs, deleted on the management cluster and waited
 for, which is also what waits out each service operator's own remote sweep; then
-sixteen kinds selected by ownership label and deleted through the target's own
+seventeen kinds selected by ownership label and deleted through the target's own
 credentials (`MariaDB`, `Memcached`, `SecretStore`, `Certificate`, `Issuer`,
-`ServiceAccount`, `Role`, `RoleBinding`, `Secret`, `Job`, `ExternalSecret`,
-`PushSecret`, `VaultDynamicSecret`, `Password`, `OpenBaoTenant`,
-`OpenBaoCluster`); then,
+`ServiceAccount`, `Role`, `RoleBinding`, `Secret`, `Job`, `CronJob`,
+`ExternalSecret`, `PushSecret`, `VaultDynamicSecret`, `Password`,
+`OpenBaoTenant`, `OpenBaoCluster`). The PersistentVolumeClaim of the
+[database dumps](./c5c3/controlplane-reconciler.md#reconciledatabasebackup) carries no
+ownership label, so it stays. Then,
 under the `Managed` lifecycle, the namespace itself, on the target as well as at
-home. An `External` namespace survives on both, its residue deleted by name ahead
+home, which takes the claim along. An `External` namespace survives on both, its residue deleted by name ahead
 of the label sweep so that its tenant-store trio goes last. The Barbican
 auth-delegator `ClusterRoleBinding` is deleted through Barbican's cluster, and
 both finalizers are released in one update. Because the sweep runs on the

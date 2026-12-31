@@ -3974,15 +3974,22 @@ described in
 
 **Location:** `images/backup-shifter/image.nix`
 
-The rclone shifter for the OVN database backups, built by Nix: the FHS façade
+The rclone shifter for the database backups, built by Nix: the FHS façade
 of `nix/lib/fhs-layout.nix` without a Python environment, plus `rclone` and
-`coreutils`. It is the `shifter` container of the `OVNCentral` backup CronJob
-and runs only when `spec.backup.s3` is set, copying the northbound and
-southbound snapshots the `backup` init container left on the PVC to the
-configured bucket. rclone comes from the `nixpkgs-images` revision `flake.lock`
+`coreutils`. Two operators run it, both only when a bucket is configured:
+
+- the ovn-operator, as the `shifter` container of the `OVNCentral` backup CronJob
+  (`spec.backup.s3`). It copies the northbound and southbound snapshots the `backup` init
+  container left on the PVC to the bucket.
+- the c5c3-operator, for the dumps of a managed MariaDB
+  ([`spec.infrastructure.databaseBackup.s3`](../c5c3/controlplane-crd.md#databasebackups3spec)).
+  The `upload` container of a dump Job copies the dump to the bucket, and the `fetch`
+  container of a `DatabaseRestore` copies it back when the volume does not have it.
+
+rclone comes from the `nixpkgs-images` revision `flake.lock`
 pins, so the image has no version pin of its own. The image sets no `Cmd` and
 no `Entrypoint`: the operator renders the `rclone copy` command and the
-`RCLONE_S3_*` environment onto the CronJob container.
+`RCLONE_S3_*` environment onto the container.
 
 ```bash
 nix build .#backup-shifter-image

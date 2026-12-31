@@ -89,10 +89,10 @@ metrics-server, so no sizing profile sets it. See
 
 ## Upgrade the OpenStack release
 
-::: warning Back up the database first
-**Back up the database before starting an upgrade.** Recovery from a bad upgrade
-requires restoring the database because the schema migrations are not
-reversible.
+::: warning The upgrade waits for a dump
+The operator dumps every managed MariaDB before it gives a service the new release, and
+it gives no service that release while the dump fails. A database with `host` is not
+covered, so back it up yourself first. The schema migrations are not reversible.
 :::
 
 Before you patch, make the target-release images node-local. The devstack
@@ -119,6 +119,15 @@ old and new schemas coexist while data is migrated.
 kubectl patch controlplane controlplane -n openstack \
   --type merge \
   -p '{"spec":{"openStackRelease":"2026.2"}}'
+```
+
+The operator first dumps the databases. `DatabaseBackupReady` reports
+`PreUpgradeBackupRunning` until the dump is complete and `PreUpgradeBackupFailed` when it
+fails, and the services keep the old release in both cases:
+
+```bash
+kubectl get controlplane controlplane -n openstack \
+  -o jsonpath='{.status.conditions[?(@.type=="DatabaseBackupReady")].message}{"\n"}'
 ```
 
 The child image tag is derived from `spec.openStackRelease` **unless**
@@ -156,10 +165,9 @@ When all four complete successfully:
 - A `UpgradeComplete` event is emitted on the child
 
 The figure shows the same four phases with their failure states. Its abort
-arrows start at the child's own spec, which the ControlPlane owns here: lowering
-`spec.openStackRelease` is rejected at admission, so
-[Recovering from a bad upgrade](#recovering-from-a-bad-upgrade) describes the
-way back on this path.
+arrows start at the child's own spec, which the ControlPlane owns here. The
+ControlPlane goes back to an older release only with a verified dump of it;
+[Recovering from a bad upgrade](#recovering-from-a-bad-upgrade) describes that way.
 
 ![The release upgrade as a state machine, in two panels. Phased upgrade, which Keystone, Glance, Cinder, Nova and Neutron share: a spec release one release ahead of installedRelease starts Expanding, and a release that does not parse, is older or skips a release is rejected with VersionParseError, DowngradeNotSupported or UpgradePathInvalid while the old image keeps running. The Database step moves the upgrade from Expanding to Migrating and on to RollingUpdate as each phase Job completes, the Deployment step moves it to Contracting once every replica runs the new image, and the Database step ends it when the contract Job completes and installedRelease becomes the target. A phase Job that used up its retries holds its phase as ExpandFailed, MigrateFailed or ContractFailed. A spec that changes to a third release holds the upgrade as UpgradeTargetChanged until it names the target again. Setting the spec back to installedRelease aborts from every phase: that is safe during Expanding, Migrating and RollingUpdate and unsafe during Contracting, where the old release would meet a contracted schema. Single pass, which Barbican and Placement run: one db-sync Job on the new image, the same rejections plus ImageReleaseMismatch, the failure state DBSyncFailed, no phases and no abort.](../diagrams/service-upgrade-phases.svg)
 
@@ -168,8 +176,9 @@ way back on this path.
 Only **sequential** upgrades are supported. `2026.1 → 2026.2` is the one step
 the release floor leaves today, and a `YYYY.2 → YYYY+1.1` step such as
 `2026.2 → 2027.1` is sequential too. A **downgrade** is rejected at ControlPlane
-admission with `openStackRelease downgrade from "…" to "…" is not permitted;
-Keystone DB migrations are not reversible`. A **skip-level** jump (e.g.
+admission with `openStackRelease downgrade from "…" to "…" is not permitted without a
+restore: a DatabaseRestore whose status.returnRelease is "…" allows it`. A
+**skip-level** jump (e.g.
 `2026.1 → 2027.1`) is admitted at the ControlPlane but surfaces as an
 `UpgradePathInvalid` Warning event on the `controlplane-keystone` child, which
 the keystone-operator refuses to run.
@@ -211,11 +220,42 @@ the child's webhook.
 
 ### Recovering from a bad upgrade
 
-The upgrade pipeline is forward-only at both levels: the keystone-operator has no
-`db_sync --downgrade`, and the ControlPlane webhook rejects lowering
-`spec.openStackRelease`. There is therefore no in-place rollback. If a new release
-is broken, recovery is to restore the database from backup and redeploy at the
-restored release. Plan cut-overs around a maintenance window and a tested backup.
+The migrations go forward only, so the older release needs the older data. The dump the
+operator took before the upgrade holds both. The way back has three steps:
+
+1. A `DatabaseRestore` in mode `Verify` checks that dump and names the release it holds.
+2. The webhook then admits this release in `spec.openStackRelease`.
+3. The mode `Restore` stops the services, imports the dump and starts them with the
+   older release.
+
+[Go back to the former release](./restore-the-service-databases.md#_3-go-back-to-the-former-release)
+has the commands. Everything written since the upgrade began is lost, so decide early.
+
+---
+
+## Operator upgrade: database backup
+
+The operator upgrade that brings the database backup changes a running control plane as
+follows:
+
+- Every managed MariaDB gets one more volume, `<mariadb>-backup`, of the size of its data
+  volume. The first scheduled dump starts at the next 02:00.
+- `DatabaseBackupReady` appears on the `ControlPlane`. It does not affect `Ready`.
+- The next change of the OpenStack release waits for a dump.
+
+The operator creates the volume on its first pass after the upgrade. To choose a size or
+a storage class for it, apply the new CRDs first and set
+`spec.infrastructure.databaseBackup.storage` before you upgrade the operator. With
+`suspend: true` set there before the upgrade, the operator creates no volume until a
+release change needs one:
+
+```bash
+kubectl patch controlplane controlplane -n openstack --type merge \
+  -p '{"spec":{"infrastructure":{"databaseBackup":{"suspend":true}}}}'
+```
+
+[Back up the service databases](./back-up-the-service-databases.md) describes the
+settings.
 
 ---
 
@@ -1443,8 +1483,9 @@ kubectl patch keystone keystone -n openstack \
   -p '{"spec":{"image":{"tag":"2026.1"}}}'
 ```
 
-The same sequential-only constraint, the four-phase pipeline, and the
-forward-only recovery path apply. Make the target image node-local first, or the
+The same sequential-only constraint and the four-phase pipeline apply. No
+ControlPlane dumps this database, so back it up first: the migrations go forward
+only, and an older release needs the older data. Make the target image node-local too, or the
 upgrade stalls at its first phase that needs it, `Expanding`, which runs
 `db_sync --expand` with the new image:
 
@@ -1488,6 +1529,7 @@ projects this CR, so nothing else writes the field.
 ## Further reading
 
 - [Observability & Diagnostics](./observability.md): reading conditions, events, and status fields while operations run
+- [Back up the service databases](./back-up-the-service-databases.md) and [Restore the service databases](./restore-the-service-databases.md): the dumps, the bucket, and the way back from an upgrade
 - [Rotate Keystone Fernet and Credential Keys](./keystone/keystone-key-rotation.md): the full staging-to-production rotation flow, validation contract, and recovery
 - [Rotate the Keystone Admin Password](./keystone/keystone-admin-password-rotation.md): manual admin-password rotation at the OpenBao source
 - [Schedule Keystone Admin Password Rotation](./keystone/keystone-admin-password-scheduled-rotation.md): CronJob-driven scheduled admin-password rotation
@@ -1498,7 +1540,7 @@ projects this CR, so nothing else writes the field.
 ## Tested by
 
 Scale, release upgrade (Keystone and Horizon, and all eight children through the
-ControlPlane), image upgrade, zero-downtime rollout, manual Fernet rotation,
+ControlPlane), the way back to the former release, image upgrade, zero-downtime rollout, manual Fernet rotation,
 suspension, the release floor, the thread counts and `max_connections` after
 an operator upgrade, and the ways of a message bus, of the service APIs and of the
 caches to TLS are each asserted on the CI e2e kind cluster by these chainsaw suites:
@@ -1508,6 +1550,7 @@ chainsaw test --test-dir tests/e2e/c5c3/full-controlplane-keystone
 chainsaw test --test-dir tests/e2e/c5c3/messaging-tls
 chainsaw test --test-dir tests/e2e/c5c3/api-tls
 chainsaw test --test-dir tests/e2e/c5c3/cache-tls
+chainsaw test --test-dir tests/e2e/c5c3/database-backup-restore
 chainsaw test --test-dir tests/e2e/keystone/release-upgrade
 chainsaw test --test-dir tests/e2e/horizon/release-upgrade
 chainsaw test --test-dir tests/e2e/keystone/image-upgrade
@@ -1521,7 +1564,7 @@ chainsaw test --test-dir tests/e2e-operator-upgrade/c5c3-helm-upgrade
 chainsaw test --test-dir tests/e2e-autoscaling
 ```
 
-The first three suites need the stack the `e2e-controlplane` job brings up; see
+The first five suites need the stack the `e2e-controlplane` job brings up; see
 [ControlPlane E2E Test Suites](../reference/testing/controlplane-e2e-tests.md#running-the-tests).
 The upgrade suites run in the `e2e-operator-upgrade` job against a released
 baseline operator (see

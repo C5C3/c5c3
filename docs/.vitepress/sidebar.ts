@@ -24,6 +24,7 @@ const sidebar: DefaultTheme.Sidebar = [
     items: [
       { text: 'Overview', link: '/architecture/' },
       { text: 'Core Components', link: '/architecture/core-components' },
+      { text: 'Database Backup and Restore', link: '/architecture/database-backup-and-restore' },
     ],
   },
   {
@@ -31,6 +32,8 @@ const sidebar: DefaultTheme.Sidebar = [
     items: [
       { text: 'Observability & Diagnostics', link: '/guides/observability' },
       { text: 'Day 2 Operations', link: '/guides/day-2-operations' },
+      { text: 'Back Up the Service Databases', link: '/guides/back-up-the-service-databases' },
+      { text: 'Restore the Service Databases', link: '/guides/restore-the-service-databases' },
       { text: 'Advanced Configuration', link: '/guides/advanced-configuration' },
       { text: 'Multi-Tenant Deployment', link: '/guides/multi-tenant-deployment' },
       { text: 'Deploy Services into Dedicated Namespaces', link: '/guides/dedicated-service-namespaces' },
@@ -292,6 +295,8 @@ const sidebar: DefaultTheme.Sidebar = [
         items: [
           { text: 'ControlPlane CRD', link: '/reference/c5c3/controlplane-crd' },
           { text: 'Reconciler Architecture', link: '/reference/c5c3/controlplane-reconciler' },
+          { text: 'DatabaseRestore CRD', link: '/reference/c5c3/databaserestore-crd' },
+          { text: 'DatabaseRestore Reconciler', link: '/reference/c5c3/databaserestore-reconciler' },
           { text: 'KeystoneService CRD', link: '/reference/c5c3/keystoneservice-crd' },
           { text: 'KeystoneService Reconciler', link: '/reference/c5c3/keystoneservice-reconciler' },
           { text: 'KeystoneUser CRD', link: '/reference/c5c3/keystoneuser-crd' },

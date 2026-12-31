@@ -24,10 +24,11 @@ what the c5c3-operator creates from it.
 The c5c3 API group also ships three companion kinds: `SizingProfile` (a
 cluster-scoped sizing profile a ControlPlane references), `CredentialRotation`
 (a one-shot credential-rotation request), and `SecretAggregate` (types-only at
-this level; the reconciler is deferred). All four are documented here. The
-registration kind `KeystoneService` and the seven order kinds, which order
-Keystone pieces, a database and message-bus vhosts from an
+this level; the reconciler is deferred). All four are documented here. The kind
+`DatabaseRestore`, the registration kind `KeystoneService` and the seven order
+kinds, which order Keystone pieces, a database and message-bus vhosts from an
 [assigned namespace](#namespaceassignmentspec), have pages of their own:
+[DatabaseRestore CRD](./databaserestore-crd.md),
 [KeystoneService CRD](./keystoneservice-crd.md),
 [KeystoneUser CRD](./keystoneuser-crd.md),
 [KeystoneProject CRD](./keystoneproject-crd.md),
@@ -221,7 +222,7 @@ status:
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `openStackRelease` | `string` | Yes | — | OpenStack release the control plane targets (e.g. `"2026.1"`). The reconciler (L2) projects this into each service CR's image tag. Must match the date-based release pattern `^\d{4}\.[12]$`, enforced by both the CRD `+kubebuilder:validation:Pattern` marker and the validating webhook. Upgrades are allowed on update, but **downgrades are rejected** (Keystone DB migrations are forward-only). Stays required in **both** keystone modes; in **External** mode it is **advisory** — no images are deployed — except with `services.keystone.adoption`: it must then equal `adoption.installedRelease`, and the attach check runs in the Keystone image of this release. The validating webhook rejects a value below `2026.1`, the oldest supported release, on create and on change, and warns on an unchanged one. |
+| `openStackRelease` | `string` | Yes | — | OpenStack release the control plane targets (e.g. `"2026.1"`). The reconciler (L2) projects this into each service CR's image tag. Must match the date-based release pattern `^\d{4}\.[12]$`, enforced by both the CRD `+kubebuilder:validation:Pattern` marker and the validating webhook. Upgrades are allowed on update. A **downgrade is rejected** unless a [`DatabaseRestore`](./databaserestore-crd.md#the-return-release) has verified a dump of that release, because the database migrations are forward-only. No change is admitted while a restore in mode `Restore` is unfinished. Stays required in **both** keystone modes; in **External** mode it is **advisory** — no images are deployed — except with `services.keystone.adoption`: it must then equal `adoption.installedRelease`, and the attach check runs in the Keystone image of this release. The validating webhook rejects a value below `2026.1`, the oldest supported release, on create and on change, and warns on an unchanged one. |
 | `imagePullPolicy` | `corev1.PullPolicy` | No | `""` | Pull policy projected into `spec.image.pullPolicy` of every service CR the ControlPlane creates (Keystone, Horizon, Glance, Placement, Barbican, Neutron, Cinder, Nova) and into Keystone's `spec.federation.proxyImage.pullPolicy`. A `pullPolicy` on a `services.<service>.image` or `services.keystone.federationProxyImage` override wins for that image. Empty leaves the child's field absent, and the child's operator resolves the policy: its `--default-image-pull-policy`, else `IfNotPresent` for a digest and `Always` for a tag (see [ImageSpec](../keystone/keystone-crd.md#pull-policy-resolution)). The reconcilers assign the image on every pass, so clearing the field removes it from every child on the next reconcile. Enum `Always`, `IfNotPresent`, `Never` (schema-only, no webhook twin). Legal in External mode, where it has no effect on Keystone, which has no child. NovaCompute, OVNCentral, OVNChassis and NeutronMetadataAgent CRs are not created by the ControlPlane and keep their own setting. A child CRD older than the c5c3-operator prunes the projected `pullPolicy` without an error, so the setting holds only while the service operator charts come from the same release as the c5c3-operator chart. |
 | `region` | `string` | No | `"RegionOne"` | OpenStack region name applied across the control plane. Projected into the Keystone CR's `bootstrap.region`. Defaulted to `RegionOne` by **both** the `+kubebuilder:default` marker (normal admission) and the defaulting webhook (callers that bypass the CRD default). Bounded by pattern `^[^,]+$` and 255 characters, K-ORC's bounds on `OpenStackName` — the value is also projected into the adopted `Region` CR's `spec.resource.name`, into the `Region` import every service registration places its endpoints in, and into the `Region` import the External-mode identity `Endpoint` imports filter on. Since the field is immutable, a value the `Region` CR rejects could not be corrected in place. Immutable after create (the projected `bootstrap.region` is itself immutable). |
 | `regionDescription` | `string` | No | `""` | Description pushed into the Keystone region the ControlPlane adopts as a managed K-ORC `Region` (`{controlplane.Name}-region`). Empty keeps Keystone's description empty: K-ORC applies the spec value on every resync, so a description set by hand in Keystone is overwritten either way. A non-empty value is pushed once the region is adopted (the `Region` CR reports `status.id`); edits take effect on the next reconcile. **Mutable.** Bounded at 255 characters, K-ORC's bound on `RegionResourceSpec.Description`. **Forbidden in External mode** (webhook): no `Region` CR is adopted against a pre-existing installation. **Upgrading an existing control plane:** the `Region` CR drives the Keystone description whether or not this field is set, so the first reconcile after the upgrade **clears** a description an admin set by hand (`openstack region set ... --description`). Copy that value into `spec.regionDescription` before rolling out this version if you want to keep it; the reconciler emits a **Warning** `RegionDescriptionCleared` event on the ControlPlane when it adopts the region with this field empty on a control plane whose catalog was already registered — the upgrade case. A fresh install, whose region has no description to lose, stays silent. |
@@ -2964,7 +2965,7 @@ the rollout strategy, and the graceful-termination timings are never written.
 | `nova.scheduler`, `nova.conductor` | `spec.<component>.deployment.*`, `spec.<component>.workers` |
 | `nova.consoleProxy` | `spec.consoleProxy.deployment.*` whenever the proxy is enabled, including the default of an absent `services.nova.consoleProxy` |
 | `<service>.jobs` | `spec.jobs` (resources and priority class; the child falls back to its API Deployment for the rest) |
-| `database` | every managed MariaDB: `spec.replicas` and `spec.storage.size` when the block leaves them unset, `spec.resources`, `spec.nodeSelector`, `spec.tolerations`, `spec.priorityClassName`, `spec.affinity` and `spec.podDisruptionBudget` (both removed on a single instance), and on a Galera cluster `spec.galera.replicaThreads` (1 when `applierThreads` is unset) and `spec.startupProbe`, whose failure threshold follows from the volume size; `spec.myCnf` with `max_connections` when `maxConnections` is resolved, left as it is otherwise |
+| `database` | every managed MariaDB: `spec.replicas` and `spec.storage.size` when the block leaves them unset, `spec.resources`, `spec.nodeSelector`, `spec.tolerations`, `spec.priorityClassName`, `spec.affinity` and `spec.podDisruptionBudget` (both removed on a single instance), and on a Galera cluster `spec.galera.replicaThreads` (1 when `applierThreads` is unset) and `spec.startupProbe`, whose failure threshold follows from the volume size; `spec.myCnf` with `max_connections` when `maxConnections` is resolved, left as it is otherwise. The backup and restore Jobs of a MariaDB get the same node selector, tolerations and priority class |
 | `cache` | every managed Memcached: `spec.replicas` when the block leaves it unset, `spec.resources` (removed when unset), `spec.highAvailability.antiAffinityPreset` and `spec.highAvailability.podDisruptionBudget`. The Memcached CRD has no placement. |
 | `messaging` | the managed RabbitmqCluster: `spec.replicas` when the block leaves it unset, `spec.resources`, `spec.tolerations`, `spec.affinity`, and the node selector and priority class through `spec.override.statefulSet.spec.template.spec`; beside it, the PodDisruptionBudget of a bus of several brokers. Unset resources leave the operator's default (1 CPU and 2Gi requested, 2 CPU and 2Gi limit). |
 | `secretStore` | the dedicated OpenBaoCluster's `spec.resources`; the replica count stays 1 |
@@ -4831,11 +4832,15 @@ immutable: both are projected verbatim into the Keystone child's now-immutable
 the next reconcile attempt an update the Keystone CEL rule rejects, wedging the
 loop — rejecting it at the ControlPlane layer surfaces a clean error instead.
 
-The webhook additionally rejects an **openStackRelease downgrade**: a monotonic
-upgrade check parses the `YYYY.N` release into `(year, minor)` and rejects a
-lower tuple while allowing upgrades and same-release no-ops. Keystone DB
-migrations are forward-only, so a downgrade would project an older image against
-an already-migrated schema — an unrecoverable state.
+The webhook additionally checks a **change of openStackRelease**. It parses the `YYYY.N`
+release into `(year, minor)` and rejects a lower tuple while allowing upgrades and
+same-release no-ops. The database migrations are forward-only, so an older image would
+start on a schema that is newer than itself. The older release therefore needs the older
+data: the webhook admits it when an unfinished
+[`DatabaseRestore`](./databaserestore-crd.md#the-return-release) of this ControlPlane has
+the condition `DumpsVerified` and names the release in `status.returnRelease`. While a
+`DatabaseRestore` in mode `Restore` is unfinished, the webhook rejects every change of the
+release, upgrades included.
 
 The webhook also **gates the keystone-mode transition**. It is a webhook rule,
 not an immutable marker, because the gate reads the old object's
@@ -4939,7 +4944,8 @@ added, removed or renamed entry passes.
 | Service target cluster immutable | `spec.services.{keystone,horizon,glance,placement,barbican,neutron,cinder,nova}.targetClusterRef` | The ref was added, removed, or renamed on a service the old revision already declared; the message contains `targetClusterRef is immutable`, the same string the workload CRDs' CEL transition rules pin. Re-pointing a live service leaves its workload, its database, its tenant store, and its credential material on the cluster they were created on, and nothing in the following reconcile moves or reaps them. Webhook-only, with **no** CEL transition rule, so a migration between clusters can be gated later rather than being blocked forever — the same rationale as the `namespace` freeze. A service the old revision did **not** declare may appear placed: that is the service's creation, not a move. |
 | Cinder backend type immutable | `spec.services.cinder.backends[].type` | An entry whose name the old revision carries changed its `type`: "type is immutable: the volumes on a backend were created by its driver; declare the other driver under a new name". CEL-backed, webhook twin |
 | Cinder backup backend type immutable | `spec.services.cinder.backupBackend.type` | The backup entry kept its name and changed its `type`: "type is immutable while name is unchanged: a restore reads a backup with the driver that wrote it; rename the entry to switch the driver". A rename is admitted. CEL-backed, webhook twin |
-| Release downgrade rejected | `spec.openStackRelease` | New release `(year, minor)` is lower than the old (upgrades and same-release updates allowed) |
+| Release downgrade rejected | `spec.openStackRelease` | New release `(year, minor)` is lower than the old, and no unfinished `DatabaseRestore` of this ControlPlane with `DumpsVerified=True` names it in `status.returnRelease`: "openStackRelease downgrade from … to … is not permitted without a restore: a DatabaseRestore whose status.returnRelease is … allows it". Upgrades and same-release updates are allowed |
+| Release change during a restore | `spec.openStackRelease` | The release changes while a `DatabaseRestore` in mode `Restore` that names this ControlPlane is unfinished: "the release cannot change while DatabaseRestore … in mode Restore is unfinished" |
 
 ---
 
@@ -4955,8 +4961,9 @@ The struct carries a `Client client.Reader`, injected at startup with the
 manager's **uncached API reader** (`mgr.GetAPIReader()`). `ValidateCreate` uses
 it to enforce one ControlPlane per namespace; reading the API server directly
 ensures concurrent or cache-sync-window CREATEs cannot both pass the check
-against an empty informer cache. The spec-level `validate()` rules do not touch
-the client.
+against an empty informer cache. `ValidateUpdate` uses it to list the
+`DatabaseRestore` CRs of the namespace when `spec.openStackRelease` changes. The
+spec-level `validate()` rules do not touch the client.
 
 ### Registration
 
@@ -5891,20 +5898,21 @@ names the Jobs and the requeue intervals.
 ### DatabaseBackupReady
 
 Set by `reconcileDatabaseBackup` on every pass, also when the blocking prefix ended
-it. While a release change waits for its dump, `reconcilePreUpgradeBackup` sets it instead
-and no service gets the new release. The aggregate `Ready` does not include this condition:
+it. While a release change waits for its dump or for a restore, `reconcilePreUpgradeBackup`
+sets it instead and no service gets the new release. The aggregate `Ready` does not include this condition:
 services that run stay ready when a dump fails.
 
 | Status | Reason | When |
 | --- | --- | --- |
 | `True` | `NoManagedDatabase` | No database block names a `clusterRef`, or Keystone runs in `External` mode without an adoption that has one. |
-| `True` | `BackupScheduled` | A CronJob dumps every managed MariaDB, and no last run of one failed. The message gives the schedule and the time of the newest dump of each. |
-| `True` | `BackupSuspended` | A schedule is suspended: by `spec.infrastructure.databaseBackup.suspend`, during a release change, or during a [database move](#the-database-move). The message names the cause. |
+| `True` | `BackupScheduled` | A CronJob dumps every managed MariaDB, and no last run of one failed. The message gives the schedule and the retention of each. |
+| `True` | `BackupSuspended` | A schedule is suspended: by `spec.infrastructure.databaseBackup.suspend`, during a release change, during a [database move](#the-database-move), while a [`DatabaseRestore`](./databaserestore-crd.md) in mode `Restore` is unfinished, or after one that was deleted during its import. The message names the cause. |
 | `False` | `WaitingForDatabase` | A managed MariaDB does not exist yet, no service has set up its schema on it, or its cluster does not answer. |
 | `False` | `WaitingForBackupCredentials` | The Secret `s3.credentialsSecretRef` names is missing or lacks a key. A schedule that exists is suspended until it is there. |
 | `False` | `BackupJobFailed` | The last run of a MariaDB failed. The message quotes the container that failed. |
 | `False` | `PreUpgradeBackupRunning` | A service is due for a newer release, and the dump of its MariaDB is not finished. The message names the Job, and the volume while it is not bound. |
 | `False` | `PreUpgradeBackupFailed` | The dump before a release change failed. The message quotes the container that failed. Another Job starts five minutes after it, or at once when the `ControlPlane` changes. |
+| `False` | `WaitingForRestore` | `spec.openStackRelease` was lowered to the `status.returnRelease` of a `DatabaseRestore` while a service is still upgrading. No service gets the older release before that restore has imported its data. When it has ended without that or was deleted, the message asks for another one. |
 | `False` | `BackupNameTaken` | A volume, CronJob or Job of the name exists and is not of this ControlPlane. |
 | `False` | `BackupPVCInvalid` | The API server refused the volume. `storage.size` is smaller than the volume is, or its storage class cannot grow a volume. The CronJob stays. |
 | `False` | `BackupError` | A Kubernetes request failed. The pass returns the error, and `status.databaseBackups` keeps the last run and the dumps. |
@@ -5995,6 +6003,7 @@ aggregate `Ready` does not include this condition.
 | `False` | `ClearTextClientRollout` | The addresses of the services, the catalog and the orders change back to `http://`. |
 | `False` | `WaitingForListeners` | A final phase is recorded, but a service does not report [`ListenerTLSReady`](../keystone/keystone-crd.md#listenertlsspec) for it, for example because the Gateway has not accepted its `BackendTLSPolicy`. The message quotes the service. |
 | `False` | `WaitingForDatabaseMove` | The [database move](#the-database-move) of Keystone copies its last writes. The first phase would restart Keystone, so it waits. |
+| `False` | `WaitingForDatabaseRestore` | A [`DatabaseRestore`](./databaserestore-crd.md) has stopped services. The first phase would start Keystone, so it waits. |
 | `False` | `WaitingForCertificateAuthority` | `CertificateAuthorityReady` is not `True` at the current generation. |
 | `False` | `APITLSError` | A Kubernetes request failed. The pass returns the error, and the recorded phase stays. |
 

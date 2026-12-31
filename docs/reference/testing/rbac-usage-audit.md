@@ -263,8 +263,8 @@ its marker comment names. The four lease verbs `list`, `watch`, `patch` and
 No operator used a triple its role does not grant, apart from barbican's
 TokenRequest.
 
-Database TLS, bus TLS and API TLS came after this audit and added eight grants, which
-the tables do not list:
+Database TLS, bus TLS, API TLS and the database backup came after this audit and added
+grants, which the tables do not list:
 
 | Operator | Kind | Verbs | Used by |
 | --- | --- | --- | --- |
@@ -276,6 +276,13 @@ the tables do not list:
 | keystone, horizon, glance, placement, barbican, neutron, cinder, nova | `gateway.networking.k8s.io/backendtlspolicies/status` | `get` | `reconcileListenerTLS`, to read whether the Gateway accepted the policy |
 | horizon | `cert-manager.io/certificates` | `get`, `list`, `watch`, `create`, `update`, `delete` | `reconcileListenerTLS`, for the certificate of the dashboard |
 | barbican | `configmaps` | `create`, `delete` | `reconcileListenerTLS`, for the CA certificates beside the policy |
+| c5c3 | `persistentvolumeclaims` | `get`, `create`, `patch` | `ensureDatabaseBackupClaim`, for the volume of the database dumps |
+| c5c3 | `batch/cronjobs` | `get`, `list`, `watch`, `create`, `patch`, `delete` | `reconcileDatabaseBackup`, for the schedule of the dumps |
+| c5c3 | `c5c3.io/controlplanes` | `patch` | `observeDatabaseBackupRun`, which counts each run once through `RecordJobTerminalState`. The table of the c5c3-operator lists the verb as removed |
+| c5c3 | `c5c3.io/databaserestores` and its `status` | `get`, `list`, `watch`, `update` | the `DatabaseRestore` controller |
+| c5c3 | `apps/deployments` | `list`, `delete` | `deleteWorkloads`, to stop the services that are restored |
+| c5c3 | `k8s.mariadb.com/users`, `k8s.mariadb.com/grants` | `list`, `patch` | `renewDatabaseAccess`, after an import |
+| c5c3 | the `status` of `keystones`, `glances`, `placements`, `barbicans`, `neutrons`, `cinders` and `novas` | `patch` | `recordRestoredRelease`, for the release of the dump |
 
 The keystone-operator held the grant on certificates already. Its e2e suites now
 exercise `create`, because the MariaDB of the kind stack serves TLS. The marker
