@@ -93,7 +93,7 @@
 #   4b. Step 1 deletes the orders before the ControlPlanes: one read of every
 #      namespaced kind of c5c3.io but the ControlPlane in every namespace (the
 #      fixture serves every CRD the c5c3-operator ships), after step 0, then
-#      one delete per namespace of the orders there, one of each of the eight
+#      one delete per namespace of the orders there, one of each of the nine
 #      order kinds, each logged, and none of the KeystoneServices a
 #      ControlPlane owns or labels, nor a CredentialRotation or a
 #      SecretAggregate, which name no ControlPlane.
@@ -186,6 +186,7 @@ TEARDOWN_SH="$PROJECT_ROOT/hack/teardown-infra.sh"
 STACK_CRDS="certificates.cert-manager.io
 controlplanes.c5c3.io
 credentialrotations.c5c3.io
+databaserestores.c5c3.io
 keystoneapplicationcredentials.c5c3.io
 keystonecatalogentries.c5c3.io
 keystoneprojects.c5c3.io
@@ -225,6 +226,7 @@ cephconnections.csi.ceph.io"
 # each order kind; neither the ControlPlane's two KeystoneServices nor the
 # CredentialRotation and the SecretAggregate are among them.
 ORDER_DELETES='kubectl delete keystoneservice.c5c3.io/designate -n dns
+kubectl delete databaserestore.c5c3.io/before-upgrade -n openstack
 kubectl delete keystoneapplicationcredential.c5c3.io/workflow-appcred keystonecatalogentry.c5c3.io/workflow-dns keystoneproject.c5c3.io/workflow-project keystoneroleassignment.c5c3.io/workflow-member keystoneuser.c5c3.io/workflow mariadbdatabase.c5c3.io/workflow-db rabbitmqvhost.c5c3.io/workflow-bus -n workflow'
 # The arguments of step 0's label removal.
 HYPERVISOR_LABELS_REMOVED="openstack.c5c3.io/chassis- openstack.c5c3.io/nova-compute-pool- \
@@ -433,6 +435,7 @@ make_stubs() {
 certificates.cert-manager.io                 Namespaced   Certificate
 controlplanes.c5c3.io                        Namespaced   ControlPlane
 credentialrotations.c5c3.io                  Namespaced   CredentialRotation
+databaserestores.c5c3.io                     Namespaced   DatabaseRestore
 keystoneapplicationcredentials.c5c3.io       Namespaced   KeystoneApplicationCredential
 keystonecatalogentries.c5c3.io               Namespaced   KeystoneCatalogEntry
 keystoneprojects.c5c3.io                     Namespaced   KeystoneProject
@@ -491,14 +494,17 @@ OBJECTS
  "ownerReferences":[{"apiVersion":"cert-manager.io/v1","kind":"Certificate","name":"eso-tenant-client-tls","uid":"uid-eso-cert"}]}}
 JSON
   # What the read of the c5c3.io kinds finds, in kubectl's order (by kind):
-  # one order of each of the eight order kinds, all in workflow but the
-  # foreign service's KeystoneService in dns; a CredentialRotation and a
+  # one order of each of the nine order kinds, all in workflow but the foreign
+  # service's KeystoneService in dns and the DatabaseRestore, which lives beside
+  # its ControlPlane; a CredentialRotation and a
   # SecretAggregate, which name no ControlPlane and are no orders; and two
   # KeystoneServices of the ControlPlane's services, one it owns and one it
   # labels, which are its children.
   cat >"$dir/orders.json" <<'JSON'
 {"apiVersion":"c5c3.io/v1alpha1","kind":"CredentialRotation","metadata":{"namespace":"openstack","name":"rotate-admin"},
  "spec":{"target":"adminApplicationCredential"}},
+{"apiVersion":"c5c3.io/v1alpha1","kind":"DatabaseRestore","metadata":{"namespace":"openstack","name":"before-upgrade"},
+ "spec":{"controlPlaneRef":{"name":"controlplane"},"services":["keystone"]}},
 {"apiVersion":"c5c3.io/v1alpha1","kind":"KeystoneApplicationCredential","metadata":{"namespace":"workflow","name":"workflow-appcred"},
  "spec":{"controlPlaneRef":{"name":"controlplane","namespace":"openstack"}}},
 {"apiVersion":"c5c3.io/v1alpha1","kind":"KeystoneCatalogEntry","metadata":{"namespace":"workflow","name":"workflow-dns"},
@@ -2022,7 +2028,7 @@ stack_namespace_names() {
       <<<"$calls" || true)"
   assert_eq "the order deletes and the ControlPlane delete still come first" \
     "$(printf '%s\n' "$ORDER_DELETES" 'kubectl delete controlplane --all -n openstack')" \
-    "$(mutations | head -n 3)"
+    "$(mutations | head -n 4)"
 
   # A step 0 kind whose CRD is absent is skipped without an error.
   stub_calls_clear
@@ -2436,13 +2442,13 @@ run_program() {
       "$read_line" -gt "$nodes_line" && "$read_line" -lt "$cp_line" ]] && echo true || echo false)"
   assert_eq "the orders are deleted per namespace, right before the ControlPlanes" \
     "$(printf '%s\n' "$ORDER_DELETES" 'kubectl delete controlplane --all -n openstack')" \
-    "$(mutations | grep -A2 -m1 -F 'delete keystoneservice.c5c3.io/designate')"
+    "$(mutations | grep -A3 -m1 -F 'delete keystoneservice.c5c3.io/designate')"
   for kind in keystoneuser keystoneproject keystoneroleassignment keystoneapplicationcredential \
-    keystonecatalogentry keystoneservice mariadbdatabase rabbitmqvhost; do
+    keystonecatalogentry keystoneservice mariadbdatabase rabbitmqvhost databaserestore; do
     soft assert_eq "the ${kind} order is deleted" "1" \
       "$(grep -cE "^kubectl delete .*${kind}\.c5c3\.io/" <<<"$calls")"
   done
-  assert_eq "each of the eight orders is logged" "8" "$(grep -c '  Order: ' <<<"$output")"
+  assert_eq "each of the nine orders is logged" "9" "$(grep -c '  Order: ' <<<"$output")"
   assert_contains "with its namespace" "$output" "Order: workflow/rabbitmqvhost.c5c3.io/workflow-bus"
   assert_not_contains "the KeystoneService the ControlPlane owns is left to it" "$calls" "controlplane-placement"
   assert_not_contains "and so is the one it labels" "$calls" "controlplane-cinder"
@@ -2593,7 +2599,7 @@ run_program() {
     "$(grep -E -e '^kubectl delete [a-z]+\.chaos-mesh\.org' -e '^kubectl kustomize .*/chaos-mesh$' <<<"$calls" || true)"
   assert_eq "and the order deletes and the ControlPlane delete are still the first mutations" \
     "$(printf '%s\n' "$ORDER_DELETES" 'kubectl delete controlplane --all -n openstack')" \
-    "$(mutations | head -n 3)"
+    "$(mutations | head -n 4)"
 
   # A second run: the Chaos Mesh CRDs are gone, and so is the HelmRelease kind.
   stub_calls_clear
@@ -2746,7 +2752,7 @@ run_program() {
     "kubectl kustomize $tmp/no-hypervisor/dizzy-soak" \
     'kubectl delete -f - [kinds: ClusterRole ClusterRoleBinding Domain PersistentVolumeClaim Project Role RoleAssignment ServiceAccount User]' \
     "$ORDER_DELETES" \
-    'kubectl delete controlplane --all -n openstack')" "$(mutations | head -n 6)"
+    'kubectl delete controlplane --all -n openstack')" "$(mutations | head -n 7)"
 
   # An overlay without dizzy-soak/: neither delete nor the render.
   mkdir -p "$tmp/no-soak/base" "$tmp/no-soak/infrastructure"
@@ -2760,7 +2766,7 @@ run_program() {
   assert_not_contains "without the render" "$calls" "/dizzy-soak"
   assert_eq "and the order deletes and the ControlPlane delete are the first mutations" \
     "$(printf '%s\n' "$ORDER_DELETES" 'kubectl delete controlplane --all -n openstack')" \
-    "$(mutations | head -n 3)"
+    "$(mutations | head -n 4)"
 
   # A soak whose teardown outlives the wait: exit 1 with kubectl's line, and
   # nothing after it is deleted, step 0 included.
