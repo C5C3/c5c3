@@ -5,7 +5,6 @@
 package controller
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -142,14 +141,7 @@ func databaseDumpEnv(
 	}
 	lines := make([]string, 0, len(services))
 	for _, state := range services {
-		described := databaseDumpService{Release: state.installed, Schemas: state.schemas}
-		if state.upgrading {
-			// An upgrade that is being undone asks for the installed release again.
-			described.Target = state.asked
-			if state.asked == state.installed {
-				described.Target = cmp.Or(state.target, state.asked)
-			}
-		}
+		described := databaseDumpService{Release: state.installed, Target: state.upgradesTo(), Schemas: state.schemas}
 		encoded, err := json.Marshal(described)
 		if err != nil {
 			return nil, fmt.Errorf("encoding service %s in the header of a dump: %w", state.service, err)

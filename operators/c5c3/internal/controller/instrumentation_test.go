@@ -130,15 +130,18 @@ func TestInstrumenterInstrument_RecordsMetrics(t *testing.T) {
 // subConditionTypes, of the KeystoneService CR's
 // keystoneServiceSubConditionTypes or of an order kind's sub-condition list,
 // otherwise an addition to one list without the other will silently produce
-// metrics with a stale condition_type label. DatabaseTLSReady,
-// MessagingTLSReady, APITLSReady and CacheTLSReady are the four exceptions: the
-// ControlPlane reports them outside the aggregate Ready.
+// metrics with a stale condition_type label. DatabaseBackupReady,
+// DatabaseTLSReady, MessagingTLSReady, APITLSReady and CacheTLSReady are the five
+// exceptions: the ControlPlane reports them outside the aggregate Ready.
 // The reverse direction is NOT asserted because subConditionTypes may
 // legitimately contain entries (e.g. aggregated conditions) that have no
 // dedicated sub-reconciler.
 func TestSubReconcilerConditionTypesCoversAllNames(t *testing.T) {
 	g := NewGomegaWithT(t)
 
+	g.Expect(subConditionTypes).NotTo(ContainElement(conditionTypeDatabaseBackupReady),
+		"a failed backup must not hold Ready")
+	g.Expect(subReconcilerConditionTypes).To(HaveKeyWithValue("DatabaseBackup", conditionTypeDatabaseBackupReady))
 	g.Expect(subConditionTypes).NotTo(ContainElement(conditionTypeDatabaseTLSReady),
 		"a database that waits for a human must not hold Ready")
 	g.Expect(subConditionTypes).NotTo(ContainElement(conditionTypeMessagingTLSReady),
@@ -151,7 +154,8 @@ func TestSubReconcilerConditionTypesCoversAllNames(t *testing.T) {
 		"a cache that waits for a human must not hold Ready")
 	g.Expect(subReconcilerConditionTypes).To(HaveKeyWithValue("CacheTLS", conditionTypeCacheTLSReady))
 	known := map[string]struct{}{
-		conditionTypeDatabaseTLSReady: {}, conditionTypeMessagingTLSReady: {}, conditionTypeAPITLSReady: {},
+		conditionTypeDatabaseBackupReady: {},
+		conditionTypeDatabaseTLSReady:    {}, conditionTypeMessagingTLSReady: {}, conditionTypeAPITLSReady: {},
 		conditionTypeCacheTLSReady: {},
 	}
 	for _, list := range [][]string{

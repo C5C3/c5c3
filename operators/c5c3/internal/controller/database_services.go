@@ -5,6 +5,7 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"reflect"
@@ -57,6 +58,18 @@ type databaseServiceState struct {
 // projects.
 func (s databaseServiceState) behind() bool {
 	return releaseOlder(s.installed, s.projected)
+}
+
+// upgradesTo returns the release the schemas are on the way to, and "" while no upgrade
+// runs. An upgrade that is being undone asks for the installed release again.
+func (s databaseServiceState) upgradesTo() string {
+	if !s.upgrading {
+		return ""
+	}
+	if s.asked == s.installed {
+		return cmp.Or(s.target, s.asked)
+	}
+	return s.asked
 }
 
 // releaseOlder reports whether a is an older release than b. A release that is empty
