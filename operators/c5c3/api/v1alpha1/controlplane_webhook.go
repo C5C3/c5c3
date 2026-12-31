@@ -187,7 +187,7 @@ const (
 // on ControlPlaneSpec.OpenStackRelease. The [12] minor class matches the
 // two-releases-per-year OpenStack cadence that release.ParseRelease also
 // enforces, so validate() rejects a non-cadence minor (e.g. 2025.9) instead of
-// letting validateReleaseNotDowngraded silently skip the downgrade check for a
+// letting validateReleaseChange silently skip the downgrade check for a
 // value ParseRelease cannot parse. The validating webhook re-checks the pattern
 // as defense-in-depth for callers that bypass CRD schema admission.
 var controlPlaneReleaseRegexp = regexp.MustCompile(`^\d{4}\.[12]$`)
@@ -2872,6 +2872,9 @@ var (
 // The validating webhook lists ControlPlanes for the one-per-namespace and
 // namespace-claim checks (validateUniqueInNamespace, validateNamespaceClaims).
 // +kubebuilder:rbac:groups=c5c3.io,resources=controlplanes,verbs=list,roleName=c5c3-webhook
+// The validating webhook lists the DatabaseRestores of the ControlPlane for a changed
+// release (validateReleaseChange).
+// +kubebuilder:rbac:groups=c5c3.io,resources=databaserestores,verbs=list,roleName=c5c3-webhook
 
 // SetupWebhookWithManager registers the defaulting and validating webhooks with the manager.
 func (w *ControlPlaneWebhook) SetupWebhookWithManager(mgr ctrl.Manager) error {
@@ -3419,8 +3422,9 @@ func (w *ControlPlaneWebhook) ValidateCreate(ctx context.Context, obj *ControlPl
 // clouds.yaml ExternalSecret (#476), and renaming the database or changing the
 // region would re-point the projection at the now-immutable Keystone child
 // fields and wedge the reconcile loop (#466). It additionally rejects an
-// openStackRelease downgrade (validateReleaseNotDowngraded), since Keystone DB
-// migrations are forward-only, and a change to a release below
+// openStackRelease downgrade that no DatabaseRestore allows
+// (validateReleaseChange), since the database migrations are forward-only, and
+// a change to a release below
 // release.MinimumSupported (validation.OpenStackReleaseFloor), on
 // spec.openStackRelease and on the image tag projected into the Keystone and
 // Horizon children (validateServiceImageTagFloor); an unchanged value below
@@ -3451,7 +3455,7 @@ func (w *ControlPlaneWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj
 	allErrs := w.validate(newObj)
 	allErrs = append(allErrs, validateImmutable(oldObj, newObj)...)
 	allErrs = append(allErrs, validateKeystoneAdoptionTransition(oldObj, newObj)...)
-	allErrs = append(allErrs, validateReleaseNotDowngraded(oldObj, newObj)...)
+	allErrs = append(allErrs, w.validateReleaseChange(ctx, oldObj, newObj)...)
 	floorErrs, floorWarnings := validation.OpenStackReleaseFloor(
 		field.NewPath("spec", "openStackRelease"), oldObj.Spec.OpenStackRelease, newObj.Spec.OpenStackRelease)
 	allErrs = append(allErrs, floorErrs...)
@@ -6476,18 +6480,53 @@ func validateDatabaseBackup(fldPath *field.Path, backup *DatabaseBackupSpec) fie
 	return allErrs
 }
 
-// validateReleaseNotDowngraded rejects an openStackRelease downgrade on UPDATE.
-// OpenStack/Keystone DB migrations are forward-only (keystone-manage db_sync has
-// no down-migration path), so re-pointing a live control plane at an older
-// release would project an older image whose schema is behind the already-migrated
-// database -- an unrecoverable state. Upgrades and same-release updates are
-// allowed. The shared release parser compares the (year, minor) integer tuples
-// rather than the raw strings, so ordering stays correct even for hypothetical
-// multi-digit minors where lexicographic comparison would silently invert. A
-// release release.ParseRelease cannot parse (malformed, or a minor outside the
-// two-releases-per-year OpenStack cadence) is left to validate()'s pattern
-// check rather than mis-parsed here, so a malformed value yields the pattern
-// error alone instead of a confusing downgrade message.
+// validateReleaseChange admits a changed openStackRelease. A DatabaseRestore of the
+// ControlPlane decides two cases: a lower release is admitted while an unfinished one
+// has verified its dumps and names that release in status.returnRelease, and no change
+// is admitted while one in mode Restore is unfinished, because the services it stopped
+// start at the release of the dump. A nil w.Client refuses every lower release.
+func (w *ControlPlaneWebhook) validateReleaseChange(ctx context.Context, oldObj, newObj *ControlPlane) field.ErrorList {
+	if oldObj.Spec.OpenStackRelease == newObj.Spec.OpenStackRelease {
+		return nil
+	}
+	refused := validateReleaseNotDowngraded(oldObj, newObj)
+	if w.Client == nil {
+		return refused
+	}
+	fldPath := field.NewPath("spec", "openStackRelease")
+	restores := &DatabaseRestoreList{}
+	if err := w.Client.List(ctx, restores, client.InNamespace(newObj.Namespace)); err != nil {
+		return field.ErrorList{field.InternalError(fldPath, fmt.Errorf("listing DatabaseRestores: %w", err))}
+	}
+	for i := range restores.Items {
+		restore := &restores.Items[i]
+		if restore.Spec.ControlPlaneRef.Name != newObj.Name || restore.Status.FinishedAt != nil {
+			continue
+		}
+		if restore.Spec.Mode == DatabaseRestoreModeRestore {
+			return field.ErrorList{field.Forbidden(fldPath, fmt.Sprintf(
+				"the release cannot change while DatabaseRestore %q in mode Restore is unfinished", restore.Name))}
+		}
+		if restore.Status.ReturnRelease == newObj.Spec.OpenStackRelease &&
+			apimeta.IsStatusConditionTrue(restore.Status.Conditions, DatabaseRestoreConditionDumpsVerified) {
+			refused = nil
+		}
+	}
+	return refused
+}
+
+// validateReleaseNotDowngraded rejects a lower openStackRelease. The database
+// migrations are forward-only (keystone-manage db_sync has no down-migration
+// path), so an older image would find a schema that is newer than itself. The
+// data has to go back with the release, which a DatabaseRestore does. Upgrades
+// and same-release updates are allowed. The shared release parser compares the
+// (year, minor) integer tuples rather than the raw strings, so ordering stays
+// correct even for hypothetical multi-digit minors where lexicographic
+// comparison would silently invert. A release release.ParseRelease cannot parse
+// (malformed, or a minor outside the two-releases-per-year OpenStack cadence)
+// is left to validate()'s pattern check rather than mis-parsed here, so a
+// malformed value yields the pattern error alone instead of a confusing
+// downgrade message.
 func validateReleaseNotDowngraded(oldObj, newObj *ControlPlane) field.ErrorList {
 	oldRel, errOld := release.ParseRelease(oldObj.Spec.OpenStackRelease)
 	newRel, errNew := release.ParseRelease(newObj.Spec.OpenStackRelease)
@@ -6498,7 +6537,8 @@ func validateReleaseNotDowngraded(oldObj, newObj *ControlPlane) field.ErrorList 
 		return field.ErrorList{field.Invalid(
 			field.NewPath("spec", "openStackRelease"),
 			newRel.Raw,
-			fmt.Sprintf("openStackRelease downgrade from %q to %q is not permitted; Keystone DB migrations are not reversible", oldRel.Raw, newRel.Raw),
+			fmt.Sprintf("openStackRelease downgrade from %q to %q is not permitted without a restore: "+
+				"a DatabaseRestore whose status.returnRelease is %q allows it", oldRel.Raw, newRel.Raw, newRel.Raw),
 		)}
 	}
 	return nil

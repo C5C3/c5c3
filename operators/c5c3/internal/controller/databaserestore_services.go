@@ -347,6 +347,41 @@ func (r *ControlPlaneReconciler) runningDatabaseRestore(
 	return &running[0], nil
 }
 
+// returningDatabaseRestore reports whether cp returns to an older release whose data is not
+// imported yet: a restore has allowed the release cp asks for (status.returnRelease) and
+// has not completed, or an earlier pass has recorded such a restore, which was deleted
+// since (databaseReturnRecorded). The name is the one of a restore that can still import
+// the data. It is empty when another one has to be created.
+func (r *ControlPlaneReconciler) returningDatabaseRestore(
+	ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
+) (name string, returning bool, err error) {
+	restores := &c5c3v1alpha1.DatabaseRestoreList{}
+	if err := r.List(ctx, restores, client.InNamespace(cp.Namespace)); err != nil {
+		return "", false, fmt.Errorf("listing DatabaseRestores: %w", err)
+	}
+	own := slices.DeleteFunc(restores.Items, func(restore c5c3v1alpha1.DatabaseRestore) bool {
+		return restore.Spec.ControlPlaneRef.Name != cp.Name
+	})
+	var completed metav1.Time
+	for _, restore := range own {
+		if finished := restore.Status.FinishedAt; conditions.IsReady(restore.Status.Conditions) && completed.Before(finished) {
+			completed = *finished
+		}
+	}
+	returning = databaseReturnRecorded(cp)
+	for _, restore := range own {
+		if restore.Status.ReturnRelease != cp.Spec.OpenStackRelease || conditions.IsReady(restore.Status.Conditions) {
+			continue
+		}
+		if restore.Status.FinishedAt == nil {
+			return restore.Name, true, nil
+		}
+		// A return that failed is over once a later restore has completed.
+		returning = returning || !restore.Status.FinishedAt.Before(&completed)
+	}
+	return "", returning, nil
+}
+
 // stoppingDatabaseRestore names the restore of cp that has begun to stop services, and is
 // empty when there is none. While it runs nothing else may restart a service or its
 // MariaDB. One that still waits for its MariaDB holds nothing back, because the change of

@@ -3812,9 +3812,9 @@ FIXTURES: tuple[Fixture, ...] = (
         comment=(
             "UPDATE lowering spec.openStackRelease of the accepted base from "
             f"{DOWNGRADE_BASE_RELEASE} to\n"
-            f"{VALID_RELEASE} is rejected by the validating webhook (validateReleaseNotDowngraded):\n"
-            "the migrations are forward-only, so a lower release would project an older\n"
-            "image onto an already-migrated schema. The release is the only change against\n"
+            f"{VALID_RELEASE} is rejected by the validating webhook (validateReleaseChange): the\n"
+            "migrations are forward-only, so an older release needs the data of a dump, and no\n"
+            "DatabaseRestore in the namespace allows it. The release is the only change against\n"
             f"the base, and {VALID_RELEASE} is the release floor, so the downgrade error is the only\n"
             "one. Webhook-only, no CEL transition rule."
         ),

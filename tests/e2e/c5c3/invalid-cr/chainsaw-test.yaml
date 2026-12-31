@@ -2384,8 +2384,8 @@ spec:
     - apply:
         file: 158-transition-base-release.yaml
     # Lowering openStackRelease on the live ControlPlane is rejected: the
-    # migrations are forward-only, so the lower release would project an older
-    # image onto an already-migrated schema. Webhook-only (no CEL rule).
+    # migrations are forward-only, so an older release needs the data of a
+    # dump, and no DatabaseRestore allows it here. Webhook-only (no CEL rule).
     - apply:
         file: 159-transition-release-downgrade.yaml
         expect:
@@ -2393,7 +2393,7 @@ spec:
             ($error != null): true
             (contains($error, 'spec.openStackRelease')): true
             (contains($error, 'openStackRelease downgrade from')): true
-            (contains($error, 'is not permitted; Keystone DB migrations are not reversible')): true
+            (contains($error, 'is not permitted without a restore')): true
 ---
 apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test

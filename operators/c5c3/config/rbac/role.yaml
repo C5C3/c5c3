@@ -616,6 +616,7 @@ rules:
   - c5c3.io
   resources:
   - controlplanes
+  - databaserestores
   verbs:
   - list
 - apiGroups:

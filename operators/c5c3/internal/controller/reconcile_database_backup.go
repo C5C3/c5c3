@@ -446,7 +446,7 @@ func (r *ControlPlaneReconciler) reconcileDatabaseBackup(
 	}
 	states, err := readDatabaseServices(ctx, r.Client, cp)
 	if err != nil {
-		fail(conditionReasonBackupError, err.Error())
+		failDatabaseBackup(cp, err)
 		return ctrl.Result{}, err
 	}
 
@@ -477,6 +477,13 @@ func (r *ControlPlaneReconciler) reconcileDatabaseBackup(
 	}
 	cp.Status.DatabaseBackups = statuses
 
+	if held, err := r.returnAwaitsRestore(ctx, cp, states); err != nil {
+		failDatabaseBackup(cp, err)
+		return result, errors.Join(append(errs, err)...)
+	} else if held != "" {
+		fail(conditionReasonWaitingForRestore, held)
+		return result, errors.Join(errs...)
+	}
 	if preUpgradeBackupReported(cp, states) {
 		// reconcilePreUpgradeBackup holds the pass, and its reason says for what.
 		return result, errors.Join(errs...)
