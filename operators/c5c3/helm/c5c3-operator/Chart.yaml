@@ -2,7 +2,7 @@ apiVersion: v2
 name: c5c3-operator
 description: A Helm chart for deploying the c5c3 ControlPlane operator
 type: application
-version: 0.23.0
+version: 0.24.0
 appVersion: "0.1.0"
 # The shared naming/label helpers and the Deployment skeleton live in the
 # operator-library library chart so they are defined once for both operator
@@ -17,6 +17,12 @@ annotations:
   artifacthub.io/changes: |
     - kind: changed
       description: "A Memcached the ControlPlane owns serves TLS with a certificate of the ControlPlane's CA and refuses clear text. An existing one moves there step by step, as the condition CacheTLSReady and status.cacheTLS report: a second Memcached serves the services meanwhile, and each service restarts twice. The move loses the cached tokens and signs Horizon users out twice. It needs cert-manager and memcached-operator 0.11.0 or later on every cluster with a Memcached. Set spec.infrastructure.cache.tls.mode, or that of a dedicated cache, to disabled before the upgrade to choose the time. A Memcached without spec.security.tls that the ControlPlane does not own stops its services with reason CacheServesNoTLS until it serves TLS or tls.mode is disabled. A new value of extraConfig may not set tls_enabled or tls_cafile of [cache], use_oslo_cache of [keystone_authtoken], or CACHES of Horizon unless its cache block is in clear text. Upgrade the service operators with this chart, and read docs/guides/day-2-operations.md first. Before a downgrade, set tls.mode to disabled on every cache block and wait for the phase Disabled"
+    - kind: added
+      description: "A ControlPlane dumps every MariaDB it owns once a day and keeps the dumps for 14 days. Each MariaDB gains a CronJob and a PersistentVolumeClaim named <mariadb>-backup, of the size and the storage class of the data volume, which stays when the ControlPlane is deleted. An existing ControlPlane gets both with this chart. Set spec.infrastructure.databaseBackup.suspend to true before the upgrade to prevent that; the volume is then created for the first release change or restore. spec.infrastructure.databaseBackup also sets the schedule, the retention, the volume and an S3 bucket, and DatabaseBackupReady and status.databaseBackups report the runs. The ClusterRole gains the verbs on cronjobs, get, create and patch on persistentvolumeclaims, and patch on controlplanes"
+    - kind: changed
+      description: "A changed spec.openStackRelease waits until the databases of every service that is about to upgrade are dumped. A dump that fails holds the change and runs again. Set spec.infrastructure.databaseBackup.beforeUpgrade to Skip to upgrade without one"
+    - kind: added
+      description: "The kind DatabaseRestore checks a dump, stops the named services, imports their schemas, repairs the Keystone accounts and starts the services again. A verified dump of the previous release is also the way back from an upgrade: the webhook then admits the lower spec.openStackRelease. The ClusterRole gains list and delete on Deployments, which removes the pods of a stopped service, list and patch on the User and Grant resources of the mariadb-operator, and patch on the status of the seven service kinds with a database. The ClusterRole of webhook.standalone gains list on databaserestores"
     - kind: added
       description: "spec.services.nova.remoteCompute works beside a managed message bus (spec.infrastructure.messaging.clusterRef). The ControlPlane creates a broker user for the compute clusters and builds their URL from spec.infrastructure.publishedMessagingTLSEndpoint, which the block then requires, and transportURLSecretRef is refused there. Beside a brownfield bus the reference stays required. Remove spec.services.nova.remoteCompute before a downgrade of this chart, and before spec.infrastructure.messaging.tls.mode disabled: the older CRD requires transportURLSecretRef, and the older webhook refuses the block beside a managed bus"
     - kind: changed

@@ -690,7 +690,7 @@ jobs:
           sbom-output-file: sbom-keystone-federation-proxy.cyclonedx.json
           grype-category: grype-keystone-federation-proxy
 
-  # Release-independent rclone shifter for the OVN database backups, the first
+  # Release-independent rclone shifter for the OVN and MariaDB backups, the first
   # Nix-built image: images/backup-shifter/image.nix, built by build-nix-image
   # (docs/reference/ci-cd/nix-image-build.md). rclone comes from the
   # nixpkgs-images revision flake.lock pins, so the image has no release axis:

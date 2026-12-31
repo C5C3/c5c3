@@ -255,8 +255,10 @@ read_stack_chart_objects() {
 # Run in step 1, before the ControlPlanes. An order is a CR of the group
 # c5c3.io whose spec names a ControlPlane (spec.controlPlaneRef, required on
 # every order kind), applied by a service owner in an assigned namespace as
-# the Quick Start (Orders) does. The eight order kinds and the children each
-# leaves in the ControlPlane's namespace:
+# the Quick Start (Orders) does, or a DatabaseRestore in the namespace of the
+# ControlPlane. The DatabaseRestore leaves Jobs the ControlPlane owns, and its
+# finalizer only deletes them. The eight other order kinds and the children
+# each leaves in the ControlPlane's namespace:
 #   - KeystoneUser, KeystoneProject, KeystoneRoleAssignment,
 #     KeystoneApplicationCredential, KeystoneCatalogEntry and the
 #     KeystoneService of a foreign service: K-ORC CRs, whose finalizers delete
@@ -267,8 +269,8 @@ read_stack_chart_objects() {
 #     VaultDynamicSecret and the mariadb-operator's Database CR;
 #   - RabbitMQVhost: a backup PushSecret and the topology operator's Vhost,
 #     User and Permission CRs.
-# None carries an owner reference to the ControlPlane, so its finalizer
-# leaves them. Once it has deleted Keystone and the eso-tenant-auth
+# None of these children carries an owner reference to the ControlPlane, so its
+# finalizer leaves them. Once it has deleted Keystone and the eso-tenant-auth
 # ServiceAccount nothing can finalize them: ESO holds the SecretStore while a
 # PushSecret with deletionPolicy Delete names it, and wait_for_stack_crs_gone
 # runs out on that store. Step 2 then takes MariaDB, OpenBao and the message

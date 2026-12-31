@@ -129,10 +129,10 @@ rules:
       - patch
       - delete
   # core - persistentvolumeclaims
-  # The backup claim an OVNCentral is projected with, named <name>-backup. The
-  # StatefulSet controller creates and deletes the databases' own claims from
-  # volumeClaimTemplates under its own account, so this grant covers the backup
-  # claim alone.
+  # The backup claims an OVNCentral and a MariaDB of a ControlPlane are projected
+  # with, named <name>-backup. The StatefulSet controller creates and deletes the
+  # databases' own claims from volumeClaimTemplates under its own account, so
+  # this grant covers the backup claims alone.
   - apiGroups:
       - ""
     resources:
@@ -146,8 +146,8 @@ rules:
       - patch
       - delete
   # batch - jobs, cronjobs
-  # jobs covers the db-sync and bootstrap Jobs, cronjobs the recurring database
-  # clean-up.
+  # jobs covers the db-sync and bootstrap Jobs and those of a database dump and a
+  # restore, cronjobs the recurring database clean-up and the backups.
   - apiGroups:
       - batch
     resources:
