@@ -105,23 +105,14 @@ func (t *databaseBackupTarget) servesKeystone() bool {
 	return slices.ContainsFunc(t.services, func(state databaseServiceState) bool { return state.service == keystoneServiceKey })
 }
 
-// databaseBackupTargetFor resolves one managed MariaDB. The problem says what is
-// missing before a dump of it can be taken.
-func (r *ControlPlaneReconciler) databaseBackupTargetFor(
-	ctx context.Context, cp *c5c3v1alpha1.ControlPlane, instance types.NamespacedName, states []databaseServiceState,
+// openDatabaseBackupTarget reads one managed MariaDB on its cluster. The problem says what
+// is missing before a Job can work on its backup volume.
+func (r *ControlPlaneReconciler) openDatabaseBackupTarget(
+	ctx context.Context, cp *c5c3v1alpha1.ControlPlane, instance types.NamespacedName,
 ) (*databaseBackupTarget, *databaseBackupProblem, error) {
 	target := &databaseBackupTarget{
 		NamespacedName: instance, mariadb: &mariadbv1alpha1.MariaDB{}, settings: effectiveDatabaseBackup(cp),
 	}
-	for _, state := range states {
-		if state.instance == instance && state.setUp {
-			target.services = append(target.services, state)
-		}
-	}
-	if len(target.services) == 0 {
-		return nil, waitingForDatabase("no service has set up its schema on it yet"), nil
-	}
-
 	var err error
 	if target.c, err = r.childrenClientFor(ctx, cp, instance.Namespace); err != nil {
 		return nil, waitingForDatabase("its cluster does not answer: %v", err), nil
@@ -135,6 +126,28 @@ func (r *ControlPlaneReconciler) databaseBackupTargetFor(
 	case target.mariadb.Spec.Image == "":
 		return nil, waitingForDatabase("the mariadb-operator has not set its image yet"), nil
 	}
+	return target, nil, nil
+}
+
+// databaseBackupTargetFor resolves one managed MariaDB with the schemas a dump of it
+// holds. The problem says what is missing before one can be taken.
+func (r *ControlPlaneReconciler) databaseBackupTargetFor(
+	ctx context.Context, cp *c5c3v1alpha1.ControlPlane, instance types.NamespacedName, states []databaseServiceState,
+) (*databaseBackupTarget, *databaseBackupProblem, error) {
+	var services []databaseServiceState
+	for _, state := range states {
+		if state.instance == instance && state.setUp {
+			services = append(services, state)
+		}
+	}
+	if len(services) == 0 {
+		return nil, waitingForDatabase("no service has set up its schema on it yet"), nil
+	}
+	target, problem, err := r.openDatabaseBackupTarget(ctx, cp, instance)
+	if err != nil || problem != nil {
+		return nil, problem, err
+	}
+	target.services = services
 	if target.orders, err = target.orderSchemas(ctx); err != nil {
 		return nil, nil, err
 	}

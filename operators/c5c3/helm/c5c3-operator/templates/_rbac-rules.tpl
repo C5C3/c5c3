@@ -138,6 +138,7 @@ Run 'make verify-helm-rbac' to check for drift, or 'make sync-helm-rbac' to upda
   resources:
   - controlplanes/status
   - credentialrotations/status
+  - databaserestores/status
   - keystoneapplicationcredentials/status
   - keystonecatalogentries/status
   - keystoneprojects/status
@@ -161,6 +162,7 @@ Run 'make verify-helm-rbac' to check for drift, or 'make sync-helm-rbac' to upda
 - apiGroups:
   - c5c3.io
   resources:
+  - databaserestores
   - keystoneapplicationcredentials
   - keystonecatalogentries
   - keystoneprojects

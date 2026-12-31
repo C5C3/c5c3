@@ -421,6 +421,14 @@ type databaseDumpSummary struct {
 	MissingCount int      `json:"missingCount"`
 }
 
+// databaseVerifySummary is the termination message of a check that found its dump
+// complete.
+type databaseVerifySummary struct {
+	File      string             `json:"file"`
+	SizeBytes int64              `json:"sizeBytes"`
+	Header    databaseDumpHeader `json:"header"`
+}
+
 // databaseDumpFile is one dump on the volume.
 type databaseDumpFile struct {
 	File      string `json:"file"`

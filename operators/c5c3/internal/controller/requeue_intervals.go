@@ -56,6 +56,15 @@ const (
 	// change and the next one. It leaves a person the time to read the failed pod.
 	preUpgradeBackupRetryDelay = 5 * time.Minute
 
+	// databaseRestorePollInterval is the cadence at which a DatabaseRestore looks at what
+	// it waits for. It waits for Jobs, claims, services and the ControlPlane on several
+	// clusters, and a restore is rare, so it polls instead of watching all of them.
+	databaseRestorePollInterval = 10 * time.Second
+
+	// databaseRestoreRetryDelay is the time between a Job of a restore that failed and
+	// the next one.
+	databaseRestoreRetryDelay = time.Minute
+
 	// esoTenantStoreRequeueAfter is the backoff the ESO-tenant-store sub-reconciler
 	// uses while waiting for the per-ControlPlane SecretStore to reach Ready (the
 	// mTLS client cert to be issued and ESO to validate the OpenBao backend). It

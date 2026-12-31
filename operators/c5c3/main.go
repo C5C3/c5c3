@@ -85,7 +85,7 @@ const openBaoOperatorNamespaceEnv = "OPENBAO_OPERATOR_NAMESPACE"
 const messagingTopologyOperatorNamespaceEnv = "MESSAGING_TOPOLOGY_OPERATOR_NAMESPACE"
 
 var scheme = bootstrap.NewScheme(
-	// c5c3 own API types (ControlPlane, CredentialRotation).
+	// c5c3 own API types (ControlPlane, CredentialRotation, DatabaseRestore, the orders).
 	c5c3v1alpha1.AddToScheme,
 	// Keystone CR — the ControlPlane reconciler projects and Owns a Keystone child.
 	keystonev1alpha1.AddToScheme,
@@ -175,9 +175,9 @@ func main() {
 		CacheByObject:          cacheByObject,
 		SetupFunc: func(mcMgr mcmanager.Manager, opts bootstrap.SetupOptions) error {
 			// The ControlPlane reconciler completes through the multicluster
-			// builder, so it takes mcMgr. The local manager is what the
-			// CredentialRotation reconciler and the webhook run on: both only
-			// ever touch the management cluster.
+			// builder, so it takes mcMgr. The CredentialRotation, DatabaseRestore
+			// and KeystoneService reconcilers and the webhooks watch kinds of the
+			// management cluster alone, so they run on the local manager.
 			mgr := mcMgr.GetLocalManager()
 			// Register the operator's Prometheus collectors on the
 			// controller-runtime registry before wiring controllers, so a
@@ -206,6 +206,16 @@ func main() {
 					Client:   mgr.GetClient(),
 					Scheme:   mgr.GetScheme(),
 					Recorder: mgr.GetEventRecorderFor("credentialrotation-controller"), //nolint:staticcheck // SA1019: reconciler consumes record.EventRecorder (old events API); GetEventRecorder returns the incompatible events/v1 type.
+				}).SetupWithManager(mgr); err != nil {
+					return err
+				}
+				// A DatabaseRestore works on MariaDBs and workloads that can be on a
+				// target cluster, so it resolves their clients through mcMgr.
+				if err := (&controller.DatabaseRestoreReconciler{
+					Client:   mgr.GetClient(),
+					Scheme:   mgr.GetScheme(),
+					Recorder: mgr.GetEventRecorderFor("databaserestore-controller"), //nolint:staticcheck // SA1019: reconciler consumes record.EventRecorder (old events API); GetEventRecorder returns the incompatible events/v1 type.
+					Resolver: mcMgr,
 				}).SetupWithManager(mgr); err != nil {
 					return err
 				}

@@ -303,3 +303,88 @@ fi
 echo "copied the dumps to $BACKUP_REMOTE"
 cat "$scratch/summary.json" >"$log"
 `
+
+// databaseSelectScript finds the dump a restore works on, among the names on stdin.
+const databaseSelectScript = `
+# choose prints DUMP_FILE when it is set and among the names. Otherwise it prints the
+# newest dump that started at or before TARGET_STAMP.
+choose() {
+  local name chosen=''
+  while read -r name; do
+    if ! is_dump "$name"; then
+      continue
+    fi
+    if [ -n "${DUMP_FILE:-}" ]; then
+      if [ "$name" = "$DUMP_FILE" ]; then
+        chosen=$name
+      fi
+    elif ! [[ ${name%%-*} > $TARGET_STAMP ]] && [[ $name > $chosen ]]; then
+      chosen=$name
+    fi
+  done
+  printf '%s' "$chosen"
+}
+`
+
+// databaseFetchScript downloads the dump of a restore when the bucket has a newer
+// matching one than the volume. It runs in the backup-shifter image, before the
+// container that reads the dump, and takes no lock: the file gets its name in one step.
+// Two restores can download the same file at once, and the second one then finds the
+// name taken.
+//
+// It downloads under the suffix .fetch, which databaseDumpScript does not delete. The
+// remote has a slash as in databaseUploadScript: rclone would list nothing for a file.
+const databaseFetchScript = databaseVolumeScriptPrelude + databaseSelectScript + `
+if ! rclone lsf --files-only "$BACKUP_REMOTE/" >"$scratch/remote" 2>"$scratch/fetch.err"; then
+  fail "DumpReadFailed: listing $BACKUP_REMOTE: $(tail_of "$scratch/fetch.err")"
+fi
+remote=$(choose <"$scratch/remote")
+have=$(dumps | choose)
+if ! [[ $remote > $have ]]; then
+  echo "the bucket has no newer dump than the volume"
+  exit 0
+fi
+tmp=$dir/$remote.fetch
+if ! rclone copyto --inplace "$BACKUP_REMOTE/$remote" "$tmp" 2>"$scratch/fetch.err"; then
+  rm -f -- "${tmp:?}"
+  fail "DumpReadFailed: downloading $remote: $(tail_of "$scratch/fetch.err")"
+fi
+sync "$dir"
+if ! mv "$tmp" "$dir/$remote" 2>"$scratch/fetch.err" && [ ! -e "$dir/$remote" ]; then
+  fail "DumpReadFailed: storing $remote: $(tail_of "$scratch/fetch.err")"
+fi
+echo "downloaded $remote"
+`
+
+// databaseVerifyScript reads the dump of a restore from the first byte to the last and
+// leaves its name, its size and its header as JSON. It needs no connection to the
+// database. A damaged dump fails the run: an older one would restore an older state
+// than the one that was asked for.
+//
+// It holds the lock, so no run deletes the dump while it is read, and it removes what a
+// killed download left behind a day ago.
+const databaseVerifyScript = databaseVolumeScriptPrelude + databaseSelectScript + databaseLockScript + `
+find "$dir" -maxdepth 1 -name '*.sql.gz.fetch' -mmin +1440 -delete
+name=$(dumps | choose)
+if [ -z "$name" ]; then
+  if [ -n "${DUMP_FILE:-}" ]; then
+    fail "DumpNotFound: $DUMP_FILE is no longer there"
+  fi
+  fail "DumpNotFound: there is no dump at or before $TARGET_STAMP"
+fi
+file=$dir/$name
+if ! last=$(gzip -dc "$file" 2>"$scratch/verify.err" | tail -n 1); then
+  fail "DumpCorrupt: $name does not unpack: $(tail_of "$scratch/verify.err")"
+fi
+if [[ $last != '` + databaseDumpLastLine + `'* ]]; then
+  fail "DumpCorrupt: $name ends before its last line"
+fi
+# head closes the pipe early, which is no failure of gzip.
+header=$(set +o pipefail; gzip -dc "$file" 2>/dev/null | head -c 4096 | head -n 1)
+prefix='` + databaseDumpHeaderPrefix + `'
+if [[ $header != "$prefix"'{"version":` + databaseDumpHeaderVersion + `,'*'}}' ]]; then
+  fail "DumpCorrupt: $name has no header of version ` + databaseDumpHeaderVersion + `"
+fi
+printf '{"file":"%s","sizeBytes":%s,"header":%s}' "$name" "$(stat -c %s "$file")" "${header#"$prefix"}" >"$log"
+echo "$name is complete"
+`
