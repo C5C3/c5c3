@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The base of 07 back in mode Verify. Rejected by the CEL transition rule on
+# DatabaseRestoreSpec: a restore that has started cannot be taken back.
+apiVersion: c5c3.io/v1alpha1
+kind: DatabaseRestore
+metadata:
+  name: restore-mode
+spec:
+  controlPlaneRef:
+    name: cp-invalid-cr-absent
+  services: [keystone, nova]
+  targetTime: "2026-01-15T12:00:00Z"
+  mode: Verify

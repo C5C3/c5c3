@@ -5,10 +5,10 @@
 // Package v1alpha1 contains the API types for the c5c3 ControlPlane operator
 // It defines the ControlPlane aggregate CRD that projects an
 // OpenStack control plane (Keystone today; more services later) plus the
-// CredentialRotation and SecretAggregate helper CRDs, the KeystoneService
-// registration CRD, and the order CRDs KeystoneUser, KeystoneProject,
-// KeystoneRoleAssignment, KeystoneCatalogEntry, KeystoneApplicationCredential,
-// MariaDBDatabase and RabbitMQVhost.
+// CredentialRotation and SecretAggregate helper CRDs, the one-shot
+// DatabaseRestore CRD, the KeystoneService registration CRD, and the order CRDs
+// KeystoneUser, KeystoneProject, KeystoneRoleAssignment, KeystoneCatalogEntry,
+// KeystoneApplicationCredential, MariaDBDatabase and RabbitMQVhost.
 //
 // DECISION (plan decision #1): the API group is "c5c3.io" (NOT
 // keystone.openstack.c5c3.io). The ControlPlane is a cross-service aggregate,

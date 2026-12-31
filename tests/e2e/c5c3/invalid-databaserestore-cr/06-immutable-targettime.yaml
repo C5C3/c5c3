@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Another targetTime than the base of 03. Rejected by the CEL transition rule on
+# DatabaseRestoreSpec.
+apiVersion: c5c3.io/v1alpha1
+kind: DatabaseRestore
+metadata:
+  name: restore-immutable
+spec:
+  controlPlaneRef:
+    name: cp-invalid-cr-absent
+  services: [keystone, nova]
+  targetTime: "2026-01-16T12:00:00Z"
