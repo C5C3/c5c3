@@ -62,7 +62,7 @@ make_chart() {
   printf 'apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\n' \
     >"$dir/crds/dummy.yaml"
   if [ -n "$extra" ]; then
-    echo '{"properties": {"extraVolumes": {}, "extraVolumeMounts": {}}}' >"$dir/values.schema.json"
+    echo '{"properties": {"extraVolumes": {}, "extraVolumeMounts": {}, "extraEnv": {}}}' >"$dir/values.schema.json"
   else
     echo '{"properties": {"extraEnv": {}}}' >"$dir/values.schema.json"
   fi
@@ -120,6 +120,43 @@ docker exec cobaltcore-worker ${MKDIR_LINE}" "$(stub_calls_matching '^docker ')"
   assert_file_contains_fixed "helm gets GOCOVERDIR=/coverage" "$STUB_DIR/calls/helm" \
     '--set-json extraEnv=[{"name":"GOCOVERDIR","value":"/coverage"}]'
   assert_file_matches "helm install runs" "$STUB_DIR/calls.log" "helm install"
+}
+
+@test "polling limit is merged with the coverage environment" {
+  local tmp
+  new_tmp with-extra-volumes
+  E2E_COVERAGE=true POLL_INTERVAL_LIMIT=1s KIND_NODES=cobaltcore-control-plane run run_deploy "$tmp"
+  assert_eq "deploy exits 0" "0" "$status"
+  assert_file_contains_fixed "both variables reach the chart" "$STUB_DIR/calls/helm" \
+    '--set-json extraEnv=[{"name":"GOCOVERDIR","value":"/coverage"},{"name":"POLL_INTERVAL_LIMIT","value":"1s"}]'
+}
+
+@test "polling limit is passed without coverage" {
+  local tmp
+  new_tmp
+  POLL_INTERVAL_LIMIT=1s run run_deploy "$tmp"
+  assert_eq "deploy exits 0" "0" "$status"
+  assert_file_contains_fixed "the limit reaches the chart" "$STUB_DIR/calls/helm" \
+    '--set-json extraEnv=[{"name":"POLL_INTERVAL_LIMIT","value":"1s"}]'
+}
+
+@test "invalid polling limit is rejected before deployment" {
+  local tmp
+  new_tmp
+  POLL_INTERVAL_LIMIT='1s,other=value' run run_deploy "$tmp"
+  assert_eq "deploy exits 1" "1" "$status"
+  assert_contains "the error names the setting" "$output" "POLL_INTERVAL_LIMIT must be a positive Go duration"
+  assert_eq "kubectl is never called" "" "$(stub_calls kubectl)"
+}
+
+@test "polling limit requires chart environment support before deployment" {
+  local tmp
+  new_tmp
+  echo '{"properties": {}}' >"$tmp/chart/values.schema.json"
+  POLL_INTERVAL_LIMIT=1s run run_deploy "$tmp"
+  assert_eq "deploy exits 1" "1" "$status"
+  assert_contains "the error names the missing support" "$output" "POLL_INTERVAL_LIMIT needs a chart with extraEnv"
+  assert_eq "kubectl is never called" "" "$(stub_calls kubectl)"
 }
 
 # ---------------------------------------------------------------------------

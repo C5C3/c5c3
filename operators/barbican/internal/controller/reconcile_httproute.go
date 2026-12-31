@@ -28,7 +28,7 @@ const (
 
 // requeueHTTPRouteAccepted is the interval for requeuing while waiting for a
 // Gateway controller to report Accepted=True on the HTTPRoute's parent status.
-const requeueHTTPRouteAccepted = commonreconcile.RequeueDeploymentPolling
+var requeueHTTPRouteAccepted = commonreconcile.RequeueDeploymentPolling
 
 // internalBarbicanURL returns the cluster-local Barbican API URL used by the
 // operator's health check. Unlike barbicanPublicEndpoint, this never depends on

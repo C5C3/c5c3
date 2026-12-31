@@ -9,7 +9,6 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	. "github.com/onsi/gomega"
@@ -463,7 +462,7 @@ func TestReconcileNovaRemoteMessaging_ManagedWaits(t *testing.T) {
 
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(halt).To(BeTrue())
-			g.Expect(res.RequeueAfter).To(Equal(15 * time.Second))
+			g.Expect(res.RequeueAfter).To(Equal(infraRequeueAfter))
 			cond := novaCondition(t, cp)
 			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 			g.Expect(cond.Reason).To(Equal(tc.reason))
@@ -529,7 +528,7 @@ func TestReconcileNovaRemoteMessaging_ManagedFailuresStayOnNovaReady(t *testing.
 
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(halt).To(BeTrue())
-			g.Expect(res.RequeueAfter).To(Equal(15 * time.Second))
+			g.Expect(res.RequeueAfter).To(Equal(infraRequeueAfter))
 			g.Expect(novaCondition(t, cp).Reason).To(Equal(reasonNovaRemoteMessagingError))
 			noLeak(g, r, cp, err)
 		})
@@ -589,7 +588,7 @@ func TestReconcileNovaRemoteMessaging_BrownfieldCreatesNoBrokerUser(t *testing.T
 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(halt).To(BeTrue())
-		g.Expect(res.RequeueAfter).To(Equal(15 * time.Second))
+		g.Expect(res.RequeueAfter).To(Equal(infraRequeueAfter))
 		cond := novaCondition(t, cp)
 		g.Expect(cond.Reason).To(Equal(reasonWaitingForRemoteMessaging))
 		g.Expect(cond.Message).To(Equal("services.nova.remoteCompute.transportURLSecretRef: no Secret is named"))

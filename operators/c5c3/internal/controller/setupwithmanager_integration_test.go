@@ -50,6 +50,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
+	"github.com/c5c3/cobaltcore/internal/common/testutil/polling"
 	"github.com/c5c3/cobaltcore/internal/common/testutil/simulators"
 	"github.com/c5c3/cobaltcore/internal/common/testutil/timing"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
@@ -507,6 +508,9 @@ func TestRabbitMQVhostSetup_StartsWithoutTopologyCRDs(t *testing.T) {
 // mappers' exactness is pinned by their unit tests.
 func TestKeystoneServiceSetup_WatchesConverge(t *testing.T) {
 	testutil.SkipIfEnvTestUnavailable(t)
+	if polling.RunWithDefaults(t) {
+		return
+	}
 	g := NewGomegaWithT(t)
 
 	c, ctx, _ := testutil.SetupC5c3EnvTestWithController(
@@ -624,6 +628,9 @@ func TestKeystoneServiceSetup_WatchesConverge(t *testing.T) {
 // attachCheckRetryDelay, which is longer than the test waits.
 func TestControlPlaneSetup_ProjectedChildStatusReEnqueues(t *testing.T) {
 	testutil.SkipIfEnvTestUnavailable(t)
+	if polling.RunWithDefaults(t) {
+		return
+	}
 
 	c, ctx, _ := setupControlPlaneEnvTest(t)
 	ensureReadyClusterSecretStore(t, ctx, c)

@@ -13,7 +13,7 @@
 // default user, the MariaDB operator turning the Database/User/Grant CRs ready,
 // the Job controller completing the schema migration, and the Deployment and
 // DaemonSet controllers counting ready pods. Between those writes the pipeline
-// advances on its own wait intervals (RequeueDatabaseWait is 30s), so a budget
+// advances on its own wait intervals (RequeueDatabaseWait defaults to 30s), so a budget
 // sized to the happy path alone turns an ordinary requeue into a flake.
 package controller
 
@@ -60,7 +60,7 @@ const (
 	eventuallyTimeout = 30 * time.Second
 	// eventuallyLongTimeout covers the states the pipeline reaches only after
 	// waiting out one of its own requeue intervals, RequeueDatabaseWait above all.
-	eventuallyLongTimeout = 2 * RequeueDatabaseWait
+	eventuallyLongTimeout = 60 * time.Second
 	// pollInterval is the polling interval for Eventually assertions.
 	pollInterval = 500 * time.Millisecond
 )

@@ -20,6 +20,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/healthcheck"
 	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	commontestutil "github.com/c5c3/cobaltcore/internal/common/testutil"
+	"github.com/c5c3/cobaltcore/internal/common/testutil/polling"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
 )
@@ -152,6 +153,9 @@ func TestRenderProxyConf_AddsTheTLSVirtualHost(t *testing.T) {
 // A step that waits asks for its own recheck. The probe that comes due earlier keeps its
 // time, and Ready does not depend on the step.
 func TestReconcile_AWaitingListenerKeepsTheProbeAndReady(t *testing.T) {
+	if polling.RunWithDefaults(t) {
+		return
+	}
 	g := NewGomegaWithT(t)
 	ks := testKeystone()
 	ks.Spec.TLS = &commonv1.ListenerTLSSpec{

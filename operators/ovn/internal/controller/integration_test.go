@@ -13,7 +13,7 @@
 // StatefulSet controller counting ready members, the kubelet putting a node
 // address on a pod, the Deployment controller reporting availability, and the
 // Job controller completing a run. Between those writes the pipeline advances on
-// its own wait intervals (RequeueRaftWait is 15s), so a budget sized to the
+// its own wait intervals (RequeueRaftWait defaults to 15s), so a budget sized to the
 // happy path alone turns an ordinary requeue into a flake.
 package controller
 

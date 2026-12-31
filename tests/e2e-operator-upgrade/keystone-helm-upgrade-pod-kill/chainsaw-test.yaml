@@ -139,6 +139,11 @@ spec:
           REPO_ROOT="$(cd ../../.. && pwd)"
           CHART="${REPO_ROOT}/operators/keystone/helm/keystone-operator"
           IMAGE_REPO="${IMAGE_PREFIX:-ghcr.io/c5c3}/keystone-operator"
+          poll_args=()
+          if [[ -n "${POLL_INTERVAL_LIMIT:-}" ]]; then
+            [[ "${POLL_INTERVAL_LIMIT}" =~ ^[0-9a-z.]+$ ]] || { echo "invalid POLL_INTERVAL_LIMIT" >&2; exit 1; }
+            poll_args=(--set-string "extraEnv[0].name=POLL_INTERVAL_LIMIT" --set-string "extraEnv[0].value=${POLL_INTERVAL_LIMIT}")
+          fi
           NS=keystone-system
           SEL=app.kubernetes.io/name=keystone-operator
           pods_json() {
@@ -166,7 +171,8 @@ spec:
             --set "image.repository=${IMAGE_REPO}" \
             --set image.tag=dev \
             --set image.pullPolicy=Never \
-            --set controller.defaultImagePullPolicy=IfNotPresent
+            --set controller.defaultImagePullPolicy=IfNotPresent \
+            "${poll_args[@]}"
 
           deadline=$(( $(date +%s) + 120 ))
           until [ "$(dev_running)" -ge 1 ]; do

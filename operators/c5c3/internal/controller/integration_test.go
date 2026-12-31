@@ -59,6 +59,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/job"
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
+	"github.com/c5c3/cobaltcore/internal/common/testutil/polling"
 	"github.com/c5c3/cobaltcore/internal/common/testutil/simulators"
 	"github.com/c5c3/cobaltcore/internal/common/testutil/timing"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
@@ -7789,6 +7790,9 @@ func TestIntegration_DedicatedNamespaces(t *testing.T) {
 // observedGeneration included, which the reap waits for.
 func TestIntegration_ErrorTracking_DedicatedNamespace(t *testing.T) {
 	testutil.SkipIfEnvTestUnavailable(t)
+	if polling.RunWithDefaults(t) {
+		return
+	}
 	g := NewGomegaWithT(t)
 
 	// Without a Secret event the next pass is a timed one: infraRequeueAfter (15s)
@@ -9510,6 +9514,38 @@ func driveTakeoverToReleased(t testing.TB, ctx context.Context, c client.Client,
 		Data:       map[string][]byte{"password": []byte("super-secret-admin-password")},
 	})).To(Succeed(), "materialize the admin password ESO reads back from OpenBao")
 	keepKeystoneReadyAfterTakeover(t, ctx, c, cp)
+
+	// The password handover can reproject Keystone while the takeover is still
+	// converging. Simulate the Keystone operator observing each new generation.
+	g.Eventually(func() error {
+		child := &keystonev1alpha1.Keystone{}
+		if err := c.Get(ctx, ksKey, child); err != nil {
+			return err
+		}
+		if !conditions.IsReadyAt(child.Status.Conditions, child.Generation) {
+			meta.SetStatusCondition(&child.Status.Conditions, metav1.Condition{
+				Type: "Ready", Status: metav1.ConditionTrue, ObservedGeneration: child.Generation,
+				Reason: "AllReady", Message: "simulated ready",
+			})
+			child.Status.InstalledRelease = child.Spec.Image.Tag
+			if err := c.Status().Update(ctx, child); err != nil {
+				return err
+			}
+		}
+		live := &c5c3v1alpha1.ControlPlane{}
+		if err := c.Get(ctx, cpKey, live); err != nil {
+			return err
+		}
+		cond := meta.FindStatusCondition(live.Status.Conditions, conditionTypeAdoptionReady)
+		if live.Status.Adoption == nil || !live.Status.Adoption.AdminPasswordInOpenBao ||
+			cond == nil || cond.Reason != c5c3v1alpha1.AdoptionReasonKeyRotationReleased ||
+			cond.ObservedGeneration != live.Generation ||
+			child.Spec.Bootstrap.AdminPasswordSecretRef.Name != esKey.Name {
+			return fmt.Errorf("takeover not converged: AdoptionReady=%v, Keystone admin password ref=%s",
+				cond, child.Spec.Bootstrap.AdminPasswordSecretRef.Name)
+		}
+		return nil
+	}, itEventuallyTimeout, itPollInterval).Should(Succeed(), "the takeover should converge on the OpenBao password")
 	waitForAdoptionReason(t, ctx, c, cpKey, c5c3v1alpha1.AdoptionReasonKeyRotationReleased)
 	return cp
 }
