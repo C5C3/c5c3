@@ -597,6 +597,170 @@ spec:
                         mode)
                       rule: '!has(self.credentialsMode) || self.credentialsMode !=
                         ''Dynamic'' || has(self.clusterRef)'
+                  databaseBackup:
+                    description: |-
+                      DatabaseBackup configures the dumps of every managed MariaDB of the
+                      ControlPlane, a dedicated one of a service among them. The block is optional:
+                      without it the operator dumps each of them daily at 02:00, keeps the dumps for
+                      14 days on a volume of the size of the data volume, and dumps again before a
+                      new release starts. A host database is not backed up. The unset fields are
+                      resolved on each pass (DefaultDatabaseBackupSchedule,
+                      DefaultDatabaseBackupRetentionDays), so they carry no schema default.
+                    properties:
+                      beforeUpgrade:
+                        description: |-
+                          BeforeUpgrade says whether a new release waits for a dump. When empty the
+                          operator resolves Required. With Skip there is no way back to the former
+                          release other than an older dump of it.
+                        enum:
+                        - Required
+                        - Skip
+                        type: string
+                      retentionDays:
+                        description: |-
+                          RetentionDays is how long a dump is kept, counted back from the newest dump
+                          on the volume. The newest dump always stays, so a series of failed runs
+                          deletes nothing more. When nil the operator resolves
+                          DefaultDatabaseBackupRetentionDays.
+                        format: int32
+                        minimum: 1
+                        type: integer
+                      s3:
+                        description: |-
+                          S3 also copies the dumps to a bucket after each scheduled run. Without it the
+                          dumps are lost with the cluster that holds their volume.
+                        properties:
+                          bucket:
+                            description: Bucket is the name of the bucket.
+                            minLength: 1
+                            type: string
+                          credentialsSecretRef:
+                            description: |-
+                              CredentialsSecretRef names the Secret with the access key, under the keys
+                              access-key-id and secret-access-key. The Secret lives in the namespace of the
+                              ControlPlane. The operator copies it beside a MariaDB in another namespace.
+                            properties:
+                              key:
+                                type: string
+                              name:
+                                description: |-
+                                  Name is the referenced Secret's name. It must be a non-empty DNS-1123
+                                  subdomain (the Kubernetes object-name grammar). Tightening the shared type
+                                  fixes every consumer at once — a service operator adminPasswordSecretRef /
+                                  database.secretRef / messaging / TLS cert refs and the c5c3
+                                  passwordSecretRef — so an empty name no longer slips through "required".
+                                minLength: 1
+                                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                type: string
+                            required:
+                            - name
+                            type: object
+                          endpoint:
+                            description: |-
+                              Endpoint is the URL of the S3 service. It has to be https, because the upload
+                              carries the access key and dumps with password hashes, and SigV4 signs a
+                              request without encrypting it.
+                            pattern: ^https://
+                            type: string
+                          image:
+                            description: |-
+                              Image is the image with rclone that copies the dumps. When nil the operator
+                              resolves its own backup-shifter image.
+                            properties:
+                              digest:
+                                description: |-
+                                  Digest pins the image by immutable content digest (e.g.
+                                  "sha256:<64 hex chars>"). Optional: at least one of Tag or Digest must be
+                                  set. A pinned digest closes the supply-chain gap where a mutable tag can be
+                                  re-pushed behind a stable name. Without a Tag beside it, release tracking
+                                  that reads the tag is off.
+                                pattern: ^sha256:[a-f0-9]{64}$
+                                type: string
+                              pullPolicy:
+                                description: |-
+                                  PullPolicy sets imagePullPolicy on every container that runs this image.
+                                  Empty leaves the choice to the operator default and then to the rule:
+                                  IfNotPresent for a digest, Always for a tag ("latest" included). The Enum
+                                  is schema-only and has no webhook twin: a CRD older than the operator
+                                  prunes the field before any webhook sees it, so a twin could never answer.
+                                enum:
+                                - Always
+                                - IfNotPresent
+                                - Never
+                                type: string
+                              repository:
+                                description: |-
+                                  Repository is the OCI image repository, optionally including the registry
+                                  host (e.g. "ghcr.io/c5c3/<service>" or "c5c3/<service>"). The pattern is a
+                                  permissive OCI reference — lowercase alphanumeric components separated by
+                                  ".", "_", "-", "/", or ":" (registry port) — so mirror and host:port forms
+                                  are accepted while an empty string (which "required" alone admits) and
+                                  obvious garbage are rejected.
+                                minLength: 1
+                                pattern: ^[a-z0-9]+([._:/-][a-z0-9]+)*$
+                                type: string
+                              tag:
+                                description: |-
+                                  Tag is the OCI image tag (e.g. "2026.1"). It follows the OCI tag grammar:
+                                  up to 128 characters of word characters, dots, and dashes, and must not
+                                  begin with a dot or dash. Optional: at least one of Tag or Digest must be
+                                  set. Beside a Digest the tag only names the release; the digest decides
+                                  what runs. The pattern is enforced only when a tag is present.
+                                pattern: ^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}$
+                                type: string
+                            required:
+                            - repository
+                            type: object
+                            x-kubernetes-validations:
+                            - message: at least one of image.tag or image.digest must
+                                be set
+                              rule: has(self.tag) || has(self.digest)
+                          prefix:
+                            description: |-
+                              Prefix is the key prefix of the dumps. The operator adds the namespace and the
+                              name of the MariaDB to it, so two clusters that share a bucket need a prefix
+                              each.
+                            type: string
+                          region:
+                            description: Region is the S3 region. Most S3-compatible
+                              services ignore it.
+                            type: string
+                        required:
+                        - bucket
+                        - credentialsSecretRef
+                        - endpoint
+                        type: object
+                      schedule:
+                        description: |-
+                          Schedule is the cron expression the dumps are taken on. When empty the
+                          operator resolves DefaultDatabaseBackupSchedule. The validating webhook
+                          parses the expression with the library the CronJob controller uses.
+                        type: string
+                      storage:
+                        description: Storage sizes the volume the dumps of one MariaDB
+                          are written to.
+                        properties:
+                          size:
+                            description: |-
+                              Size is the size of the volume. When empty it is the size of the data volume
+                              of the MariaDB. A volume grows when its storage class allows it and never
+                              shrinks.
+                            pattern: ^[0-9]+(Mi|Gi|Ti)$
+                            type: string
+                          storageClassName:
+                            description: |-
+                              StorageClassName is the storage class of the volume. When empty it is the
+                              class of the data volume of the MariaDB, and the default class of the cluster
+                              when the MariaDB names none.
+                            type: string
+                        type: object
+                      suspend:
+                        description: |-
+                          Suspend stops the schedule. The dump before a new release and the dumps of a
+                          DatabaseRestore are taken all the same, and the volume is then created when
+                          the first of them needs it. Dumps that exist stay.
+                        type: boolean
+                    type: object
                   databaseClearText:
                     default: WaitForOrders
                     description: |-
@@ -15224,6 +15388,102 @@ spec:
                 type: array
                 x-kubernetes-list-map-keys:
                 - type
+                x-kubernetes-list-type: map
+              databaseBackups:
+                description: |-
+                  DatabaseBackups reports the last run and the newest dumps of each managed
+                  MariaDB of the ControlPlane, one entry per MariaDB. It is empty without a
+                  managed database.
+                items:
+                  description: DatabaseInstanceBackupStatus reports the dumps of one
+                    managed MariaDB.
+                  properties:
+                    dumps:
+                      description: |-
+                        Dumps are the newest dumps on the volume, newest first. The list holds at most
+                        20, and the volume can hold more.
+                      items:
+                        description: DatabaseDumpStatus is one dump on the volume.
+                        properties:
+                          file:
+                            description: File is the name of the dump.
+                            type: string
+                          sizeBytes:
+                            description: SizeBytes is the compressed size.
+                            format: int64
+                            type: integer
+                          takenAt:
+                            description: TakenAt is the time the dump started. The
+                              dump holds the state of this time.
+                            format: date-time
+                            type: string
+                        required:
+                        - file
+                        - sizeBytes
+                        - takenAt
+                        type: object
+                      maxItems: 20
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    lastRun:
+                      description: |-
+                        LastRun is the newest finished run of the schedule. A Job made from the
+                        CronJob by hand counts too.
+                      properties:
+                        finishedAt:
+                          description: FinishedAt is the time the Job ended.
+                          format: date-time
+                          type: string
+                        job:
+                          description: Job is the name of the Job.
+                          type: string
+                        message:
+                          description: Message says why the run failed, or what a
+                            complete run left out.
+                          type: string
+                        result:
+                          description: Result is Succeeded or Failed.
+                          type: string
+                      required:
+                      - finishedAt
+                      - job
+                      - result
+                      type: object
+                    name:
+                      description: Name is the name of the MariaDB.
+                      type: string
+                    namespace:
+                      description: Namespace is the namespace of the MariaDB.
+                      type: string
+                    preUpgrade:
+                      description: |-
+                        PreUpgrade is the dump taken for the release the ControlPlane is moving to. It
+                        is removed once every service runs that release.
+                      properties:
+                        file:
+                          description: File is the name of the dump.
+                          type: string
+                        release:
+                          description: Release is the release the ControlPlane was
+                            moving to.
+                          type: string
+                        takenAt:
+                          description: TakenAt is the time the dump started.
+                          format: date-time
+                          type: string
+                      required:
+                      - file
+                      - release
+                      - takenAt
+                      type: object
+                  required:
+                  - name
+                  - namespace
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - namespace
+                - name
                 x-kubernetes-list-type: map
               databaseTLS:
                 description: |-

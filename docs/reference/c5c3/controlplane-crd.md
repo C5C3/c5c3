@@ -297,6 +297,7 @@ notes](#infrastructurespec) below.
 | `messaging` | [`*commonv1.MessagingSpec`](#messagingspec) | No | `nil` (the defaulting webhook never materializes the block) | The shared RabbitMQ message bus. **Opt-in**: a ControlPlane that omits the block provisions no broker, and the webhook invents nothing for it, unlike `database` and `cache`. In managed mode (`clusterRef`) the reconciler provisions **one** `RabbitmqCluster` in the ControlPlane's own namespace whether or not a service consumes it: a bus is shared across services by nature, so declaring it is what asks for it. Brownfield mode (`secretRef`) attaches to an existing broker and provisions nothing. Adding the block to a live ControlPlane is allowed; removing it is rejected in **both** modes. See [MessagingSpec](#messagingspec). |
 | `databaseClearText` | `string` (`WaitForOrders` \| `Refuse`) | No | `WaitForOrders` | When a managed MariaDB that an earlier version of the operator created starts to refuse clear text. The operator first moves it to certificates of the ControlPlane's CA and waits until every service and OpenBao connect with TLS. `WaitForOrders` then also waits until no [`MariaDBDatabase`](./mariadbdatabase-crd.md) order is left on the MariaDB, because the operator cannot tell how the consumers of an order connect. `Refuse` skips that wait. Setting the field back does not make a MariaDB accept clear text again. A MariaDB that this version creates refuses clear text from the start, whatever the value. `database.tls.mode: disabled` turns the encryption off instead. See [reconcileDatabaseTLS](./controlplane-reconciler.md#reconciledatabasetls). |
 | `messagingClearText` | `string` (`WaitForOrders` \| `Refuse`) | No | `WaitForOrders` | When a managed bus that an earlier version of the operator created starts to refuse clear text. The operator first gives the bus a certificate of the ControlPlane's CA and waits until every service connects with TLS. `WaitForOrders` then also waits until no [`RabbitMQVhost`](./rabbitmqvhost-crd.md) order is left on the bus, because the operator cannot tell how the consumers of an order connect. `Refuse` skips that wait, and the `port` an order delivers moves to the TLS listener. A bus that this version creates refuses clear text from the start, whatever the value. `messaging.tls.mode: disabled` turns the encryption off instead. See [reconcileMessagingTLS](./controlplane-reconciler.md#reconcilemessagingtls). |
+| `databaseBackup` | [`*DatabaseBackupSpec`](#databasebackupspec) | No | `nil` | The dumps of every managed MariaDB, the shared one and every dedicated one. A ControlPlane without the block is backed up too. A `host` database is not. |
 | `publishedDatabaseEndpoint` | `string` | No | `""` | The `host:port` a consumer on another cluster than the MariaDB's reaches the shared database at (`MaxLength=262`, and a pattern that admits a host of `[a-zA-Z0-9._-]` characters or a bracketed IPv6 literal, a colon, and a port from 1 to 65535 without a leading zero). The operator publishes nothing itself: the platform operator exposes the port by their own means, for example a LoadBalancer Service or a TCPRoute. Only [`MariaDBDatabase`](./mariadbdatabase-crd.md#orders-on-a-target-cluster) orders read it: an order on a cluster other than Keystone's receives this address, and without it reports `DatabaseNotPublished`. Under `tls.mode: verify-full` the MariaDB server certificate must carry the host as a subject alternative name. No webhook rule applies. |
 | `publishedMessagingEndpoint` | `string` | No | `""` | The clear-text AMQP address, `host:port`, a consumer on another cluster than the broker's reaches the managed bus at (`MaxLength=262`, pattern `^([a-zA-Z0-9._-]+\|\[[0-9a-fA-F:.]+\]):[0-9]{1,5}$`, an IPv6 host in brackets). The operator publishes nothing itself: the platform operator exposes the broker port by their own means and records the address here. [RabbitMQVhost](./rabbitmqvhost-crd.md#orders-on-a-target-cluster) orders on a target cluster alone read it, and only while the bus accepts clear text. No webhook rule. |
 | `publishedMessagingTLSEndpoint` | `string` | No | `""` | The address, `host:port`, of the TLS listener for the same consumers, with the same bounds and pattern. It is a field of its own because the broker listens on two ports. The operator requests the server certificate of a bus it owns with this host as a subject alternative name, a DNS name or an IP address. An order on a target cluster needs one of the two addresses, and on a bus that refuses clear text this one; without it the order reports `MessagingNotPublished`. [`services.nova.remoteCompute`](#servicenovaremotecomputespec) beside a managed bus requires the field, and the compute clusters connect to this address. The ControlPlane never writes the certificate of an adopted bus, so the owner of that bus has to add the host to it. |
@@ -484,6 +485,33 @@ it in the child's `messaging.secretRef`. For a managed bus that is
 `{child}-messaging` with port 5672, or `{child}-messaging-tls` with port 5671 once
 every node serves TLS. The CA bundle stands beside it as `{child}-messaging-ca`. The
 child sees the new address and its `tls` block in one update.
+
+### DatabaseBackupSpec
+
+The operator resolves an unset field on each pass and never writes the result into
+the ControlPlane. The schema carries no default either, so an unset field follows the
+default of the operator version that runs.
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `schedule` | `string` | No | `0 2 * * *` | The cron expression the dumps are taken on. The validating webhook parses it. |
+| `retentionDays` | `*int32` | No | `14` | How long a dump is kept, counted back from the newest dump on the volume (`Minimum` 1). The newest dump always stays. |
+| `suspend` | `bool` | No | `false` | Stops the schedule. The dump before a new release and the dumps of a `DatabaseRestore` are taken all the same. |
+| `beforeUpgrade` | `string` (`Required` \| `Skip`) | No | `Required` | Whether a new release waits for a dump of the databases. |
+| `storage.size` | `string` | No | the size of the data volume | The size of the volume, one per managed MariaDB (pattern `^[0-9]+(Mi\|Gi\|Ti)$`). |
+| `storage.storageClassName` | `string` | No | the class of the data volume | The storage class of the volume. When the MariaDB names no class either, the default class of the cluster applies. |
+| `s3` | [`*DatabaseBackupS3Spec`](#databasebackups3spec) | No | `nil` | Also copies the dumps to a bucket after each scheduled run. |
+
+### DatabaseBackupS3Spec
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `bucket` | `string` | Yes | | The name of the bucket (`MinLength` 1). |
+| `prefix` | `string` | No | `""` | The key prefix of the dumps. The operator adds the namespace and the name of the MariaDB, so two clusters that share a bucket need a prefix each. |
+| `endpoint` | `string` | Yes | | The URL of the S3 service, `https` only: the upload carries the access key and dumps with password hashes. |
+| `region` | `string` | No | `""` | The S3 region. Most S3-compatible services ignore it. |
+| `credentialsSecretRef` | [`commonv1.SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | Yes | | The Secret with the access key, under the keys `access-key-id` and `secret-access-key`, in the namespace of the ControlPlane. |
+| `image` | `*commonv1.ImageSpec` | No | `ghcr.io/c5c3/backup-shifter:latest` | The image with `rclone` that copies the dumps. |
 
 ### MessagingTLSSpec
 
@@ -3794,6 +3822,7 @@ the kind/name and applies it.
 | `certificateAuthority` | [`*CertificateAuthorityStatus`](#certificateauthoritystatus) | The issuer in use, the Secret of the trust bundle, and the CA certificates of the issuer the bundle holds. Nil in External mode. A pass that waits or fails keeps the values of the last good one. |
 | `apiTLS` | [`*APITLSStatus`](#apitlsstatus) | How far the service APIs have come on the way to HTTPS or back. Nil in External mode, before the first pass that projects a service, and while a [database move](#the-database-move) that began before the first phase copies its last writes. See [APITLSReady](#apitlsready). |
 | `databaseTLS` | [`[]DatabaseInstanceTLSStatus`](#databaseinstancetlsstatus) | The TLS state of each managed MariaDB, the shared one and every dedicated one. A `listType=map` list keyed by `namespace` and `name`. See [DatabaseTLSReady](#databasetlsready). |
+| `databaseBackups` | [`[]DatabaseInstanceBackupStatus`](#databaseinstancebackupstatus) | The last run and the newest dumps of each managed MariaDB. A `listType=map` list keyed by `namespace` and `name`. |
 | `cacheTLS` | [`[]CacheInstanceTLSStatus`](#cacheinstancetlsstatus) | The TLS state of each managed Memcached, the shared one and every dedicated one. A `listType=map` list keyed by `namespace` and `name`. Empty without a managed cache. See [CacheTLSReady](#cachetlsready). |
 | `messagingTLS` | [`*MessagingBusTLSStatus`](#messagingbustlsstatus) | The TLS state of the managed `RabbitmqCluster`. Nil without a managed bus, and while the `RabbitmqCluster` does not exist. See [MessagingTLSReady](#messagingtlsready). |
 | `namespaceAssignments` | [`[]NamespaceAssignmentStatus`](#namespaceassignmentstatus) | What each `spec.namespaceAssignments` entry resolves to, one entry per spec entry and in spec order. A `listType=atomic` list, empty when the spec assigns no namespace. See [NamespaceAssignmentsReady](#namespaceassignmentsready). |
@@ -3949,6 +3978,15 @@ it after a return to the source and after the block is removed.
 | `phase` | `string` | `TrustRollout`, `CertificateRollout`, `WaitingForServices`, `WaitingForEngineConnection`, `WaitingForOrderRelease`, `EnforcementRollout`, `StateTransferPreparation`, `StateTransferRollout`, `Enforced`, `Disabled`, `Adopted` or `IssuerNotRoot`. The schema has no enum, because later versions may add phases. [reconcileDatabaseTLS](./controlplane-reconciler.md#reconciledatabasetls) describes each. |
 | `since` | `metav1.Time` | When the MariaDB entered the phase. In a rollout phase it moves on while `spec.updateStrategy.type: Never` of the MariaDB keeps the rollout from starting. |
 | `trustedSince` | `*metav1.Time` | From when on every pod of the MariaDB trusted the CA certificates of the ControlPlane. Set in `TrustRollout` only, which ends five minutes later. |
+
+### DatabaseInstanceBackupStatus
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `namespace`, `name` | `string` | The MariaDB. |
+| `lastRun` | `*DatabaseBackupRunStatus` | The newest finished run of the schedule: `job`, `result` (`Succeeded` or `Failed`), `finishedAt` and `message`. The message says why the run failed, or which schemas of orders a complete run left out. |
+| `dumps` | `[]DatabaseDumpStatus` | The newest dumps on the volume, newest first, 20 at most: `file`, `takenAt` (the start of the dump) and `sizeBytes` (the compressed size). The volume can hold more. |
+| `preUpgrade` | `*DatabasePreUpgradeStatus` | The dump taken for the release the ControlPlane is moving to: `release`, `file` and `takenAt`. Nil once every service runs that release. |
 
 ### CacheInstanceTLSStatus
 
@@ -4267,6 +4305,11 @@ with reason `InfrastructureNotConfigured`, and an empty
 | `spec.infrastructure.database.storageSize` | Pattern `^[0-9]+(Mi\|Gi\|Ti)$`, no schema default (the defaulting webhook fills it from the sizing) |
 | `spec.infrastructure.databaseClearText` | Enum: `WaitForOrders`, `Refuse`; schema default `WaitForOrders` |
 | `spec.infrastructure.messagingClearText` | Enum: `WaitForOrders`, `Refuse`; schema default `WaitForOrders` |
+| `spec.infrastructure.databaseBackup.retentionDays` | Minimum: 1, no schema default |
+| `spec.infrastructure.databaseBackup.beforeUpgrade` | Enum: `Required`, `Skip`; no schema default |
+| `spec.infrastructure.databaseBackup.storage.size` | Pattern `^[0-9]+(Mi\|Gi\|Ti)$`, no schema default |
+| `spec.infrastructure.databaseBackup.s3.bucket` | MinLength 1 |
+| `spec.infrastructure.databaseBackup.s3.endpoint` | Pattern `^https://` |
 | `spec.infrastructure.messaging.tls.mode` | Enum: `disabled`, `verify-full` |
 | `spec.infrastructure.cache.replicas` | Minimum: 1, no schema default (an unset value follows the sizing) |
 | `spec.infrastructure.messaging.replicas` | Minimum: 1, no schema default (an unset value follows the sizing) |
@@ -4497,6 +4540,7 @@ short-circuit on the first error.
 | Nova public endpoint is a URL | `spec.services.nova.publicEndpoint` | `field.Invalid` | Not an absolute HTTP(S) URL with a host. The value is advertised verbatim as the public compute catalog Endpoint and is projected into no child CR, so `https://` alone would register a hostless URL that no client can resolve and nothing downstream would catch. |
 | Nova public endpoint is a bare origin | `spec.services.nova.publicEndpoint` | `field.Invalid` | Carries a path, query, or fragment (a single trailing `/` is allowed, and `novaCatalogURL` trims it before joining `/v2.1`). The `^https?://` pattern anchors only the prefix, so `https://nova.example.com?utm=1` is schema-legal; the ControlPlane appends `/v2.1` when it registers the row, yielding `https://nova.example.com?utm=1/v2.1` and a 404 on every compute call. **Webhook-only.** |
 | Nova public endpoint agrees with the gateway | `spec.services.nova.publicEndpoint` | `field.Invalid` | With `services.nova.gateway` set: the scheme is not `https` (the listener terminates TLS, and the caller's scoped Keystone token rides every compute call to this endpoint), or its host differs from `gateway.hostname` (the listener is what routes that hostname to the Nova API). The port may differ, since Gateway API hostnames carry none. The metadata and console gateways are not read by this rule: neither publishes a catalog row. **Cross-field, webhook-only.** |
+| Database backup schedule | `spec.infrastructure.databaseBackup.schedule` | `field.Invalid` | A non-empty schedule is not a standard cron expression, or it names a time zone. An empty schedule resolves to `0 2 * * *`. **Webhook-only.** |
 | Nova archive schedule | `spec.services.nova.dbArchive.schedule` | `field.Invalid` | A non-empty schedule is not a standard cron expression. Checked here rather than by a CRD `Pattern` marker, because the accepted grammar includes descriptors such as `@daily` that no regex expresses without also rejecting valid expressions. An empty schedule leaves the nova operator's own default in place. **Webhook-only.** |
 | Barbican clean-up schedule | `spec.services.barbican.dbClean.schedule` | `field.Invalid` | A non-empty schedule is not a standard cron expression. Checked here rather than by a CRD `Pattern` marker, because the accepted grammar includes descriptors such as `@daily` that no regex expresses without also rejecting valid expressions. An empty schedule leaves the barbican operator's own default in place. **Webhook-only.** |
 | Nova image resolvable | `spec.services.nova.image` | `field.Invalid` | The image override sets neither `tag` nor `digest` (mirrors the `commonv1.ImageSpec` tag-or-digest rule). |
