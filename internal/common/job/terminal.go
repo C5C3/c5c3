@@ -167,10 +167,12 @@ func RecordJobTerminalState(
 // TerminationMessage reads the termination message a pod of the observed Job
 // left: the pod that succeeded when there is one, otherwise the newest of the
 // Job's pods, its first container, the current termination state or the
-// previous one when the container has already been restarted. It returns ""
-// when there is no pod or no message. Trailing newlines are dropped: a script's
-// `echo ... > /dev/termination-log` ends the file with one, and the kubelet
-// copies the file into the message as it is.
+// previous one when the container has already been restarted. When the first
+// container left none, the message is the one of the first init container that
+// ended with a non-zero exit code: the containers of such a pod never start. It
+// returns "" when there is no pod or no message. Trailing newlines are dropped:
+// a script's `echo ... > /dev/termination-log` ends the file with one, and the
+// kubelet copies the file into the message as it is.
 //
 // The pick matters because a Job runs its retries as new pods, so a failed
 // attempt can sit beside the one that completed, and the List returns them in
@@ -203,15 +205,19 @@ func TerminationMessage(ctx context.Context, reader client.Reader, observed *bat
 			pod = candidate
 		}
 	}
-	statuses := pod.Status.ContainerStatuses
-	if len(statuses) == 0 {
-		return "", nil
+	if statuses := pod.Status.ContainerStatuses; len(statuses) > 0 {
+		for _, terminated := range []*corev1.ContainerStateTerminated{
+			statuses[0].State.Terminated, statuses[0].LastTerminationState.Terminated,
+		} {
+			if terminated != nil && terminated.Message != "" {
+				return strings.TrimRight(terminated.Message, "\n"), nil
+			}
+		}
 	}
-	if terminated := statuses[0].State.Terminated; terminated != nil && terminated.Message != "" {
-		return strings.TrimRight(terminated.Message, "\n"), nil
-	}
-	if terminated := statuses[0].LastTerminationState.Terminated; terminated != nil {
-		return strings.TrimRight(terminated.Message, "\n"), nil
+	for i := range pod.Status.InitContainerStatuses {
+		if terminated := pod.Status.InitContainerStatuses[i].State.Terminated; terminated != nil && terminated.ExitCode != 0 {
+			return strings.TrimRight(terminated.Message, "\n"), nil
+		}
 	}
 	return "", nil
 }

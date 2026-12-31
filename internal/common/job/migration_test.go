@@ -353,6 +353,27 @@ func TestTerminationMessage(t *testing.T) {
 	earlierJob.Labels[batchv1.ControllerUidLabel] = "earlier-uid"
 	otherNamespace := terminatedJobPod("check-x", corev1.PodSucceeded, now, "foreign")
 	otherNamespace.Namespace = "other-ns"
+	// initStatus is the status of an init container that ended with exitCode.
+	initStatus := func(exitCode int32, message string) corev1.ContainerStatus {
+		return corev1.ContainerStatus{State: corev1.ContainerState{
+			Terminated: &corev1.ContainerStateTerminated{ExitCode: exitCode, Message: message},
+		}}
+	}
+	// The kubelet reports the containers of a pod whose init container failed as
+	// waiting, and they never start.
+	initFailed := terminatedJobPod("check-a", corev1.PodFailed, now, "")
+	initFailed.Status.ContainerStatuses[0].State = corev1.ContainerState{
+		Waiting: &corev1.ContainerStateWaiting{Reason: "PodInitializing"},
+	}
+	initFailed.Status.InitContainerStatuses = []corev1.ContainerStatus{
+		initStatus(0, "first step done"), initStatus(1, "DumpIncomplete\n"),
+	}
+	initFailedWithoutMain := initFailed.DeepCopy()
+	initFailedWithoutMain.Status.ContainerStatuses = nil
+	mainWins := terminatedJobPod("check-a", corev1.PodFailed, now, "upload failed")
+	mainWins.Status.InitContainerStatuses = []corev1.ContainerStatus{initStatus(1, "init")}
+	initSucceeded := terminatedJobPod("check-a", corev1.PodSucceeded, now, "")
+	initSucceeded.Status.InitContainerStatuses = []corev1.ContainerStatus{initStatus(0, "init done")}
 
 	cases := []struct {
 		name string
@@ -399,6 +420,26 @@ func TestTerminationMessage(t *testing.T) {
 			name: "a pod of the same Job name in another namespace is ignored",
 			pods: []client.Object{otherNamespace, terminatedJobPod("check-a", corev1.PodFailed, now, "own")},
 			want: "own",
+		},
+		{
+			name: "a failed init container reports when the first container never ran",
+			pods: []client.Object{initFailed},
+			want: "DumpIncomplete",
+		},
+		{
+			name: "a failed init container reports without any container status",
+			pods: []client.Object{initFailedWithoutMain},
+			want: "DumpIncomplete",
+		},
+		{
+			name: "the first container wins over a failed init container",
+			pods: []client.Object{mainWins},
+			want: "upload failed",
+		},
+		{
+			name: "an init container that succeeded is not reported",
+			pods: []client.Object{initSucceeded},
+			want: "",
 		},
 	}
 	for _, tc := range cases {
