@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# A controlPlaneRef.namespace. Rejected by the CEL rule on DatabaseRestoreSpec:
+# a restore belongs in the namespace of its ControlPlane.
+apiVersion: c5c3.io/v1alpha1
+kind: DatabaseRestore
+metadata:
+  name: restore-foreign-namespace
+spec:
+  controlPlaneRef:
+    name: cp-invalid-cr-absent
+    namespace: openstack
+  services: [keystone, nova]
+  targetTime: "2026-01-15T12:00:00Z"

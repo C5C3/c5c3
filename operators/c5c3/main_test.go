@@ -39,6 +39,8 @@ func TestSchemeRegistersAllExpectedGVKs(t *testing.T) {
 		{Group: "c5c3.io", Version: "v1alpha1", Kind: "ControlPlaneList"},
 		{Group: "c5c3.io", Version: "v1alpha1", Kind: "CredentialRotation"},
 		{Group: "c5c3.io", Version: "v1alpha1", Kind: "CredentialRotationList"},
+		{Group: "c5c3.io", Version: "v1alpha1", Kind: "DatabaseRestore"},
+		{Group: "c5c3.io", Version: "v1alpha1", Kind: "DatabaseRestoreList"},
 		{Group: "c5c3.io", Version: "v1alpha1", Kind: "KeystoneService"},
 		{Group: "c5c3.io", Version: "v1alpha1", Kind: "KeystoneServiceList"},
 		{Group: "c5c3.io", Version: "v1alpha1", Kind: "KeystoneUser"},

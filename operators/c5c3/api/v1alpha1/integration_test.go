@@ -115,6 +115,7 @@ func TestIntegration_CRD_CELOnly_CRDsInstalled(t *testing.T) {
 	g.Expect(names).To(ConsistOf(
 		"controlplanes.c5c3.io",
 		"credentialrotations.c5c3.io",
+		"databaserestores.c5c3.io",
 		"keystoneapplicationcredentials.c5c3.io",
 		"keystonecatalogentries.c5c3.io",
 		"keystoneprojects.c5c3.io",
@@ -1936,6 +1937,96 @@ func TestIntegration_CRD_CELOnly_CredentialRotation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rotation := stamp(&CredentialRotation{Spec: tc.spec}, "rotation", newNamespace(t, ctx, c, "celonly-rotation-"))
 			expectAdmission(t, c.Create(ctx, rotation), tc.wantSub)
+		})
+	}
+}
+
+// TestIntegration_CRD_CELOnly_DatabaseRestore pins the schema of a DatabaseRestore: its
+// defaults, its limits, and the two rules that compare it with its predecessor. The kind
+// has no webhook, so these rules are all there is.
+//
+// Rules: databaserestore_types.go:89, 90, 91
+func TestIntegration_CRD_CELOnly_DatabaseRestore(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	c, ctx, _ := setupEnvTestNoWebhook(t)
+
+	target := metav1.NewTime(time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC))
+	base := func(ns string) *DatabaseRestore {
+		return stamp(&DatabaseRestore{Spec: DatabaseRestoreSpec{
+			ControlPlaneRef: ControlPlaneRefSpec{Name: "cp"},
+			Services:        []DatabaseServiceName{"keystone", "nova"},
+			TargetTime:      target,
+		}}, "restore", ns)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		mutate  func(spec *DatabaseRestoreSpec)
+		wantSub string // empty: the object must be admitted
+	}{
+		{name: "minimal", mutate: func(*DatabaseRestoreSpec) {}},
+		{
+			name: "every-service",
+			mutate: func(spec *DatabaseRestoreSpec) {
+				spec.Services = []DatabaseServiceName{"keystone", "glance", "placement", "barbican", "neutron", "cinder", "nova"}
+			},
+		},
+		{name: "no-service", mutate: func(spec *DatabaseRestoreSpec) { spec.Services = []DatabaseServiceName{} }, wantSub: "should have at least 1 items"},
+		{name: "service-without-a-database", mutate: func(spec *DatabaseRestoreSpec) { spec.Services[1] = "horizon" }, wantSub: "Unsupported value"},
+		{name: "service-twice", mutate: func(spec *DatabaseRestoreSpec) { spec.Services[1] = "keystone" }, wantSub: "Duplicate value"},
+		{name: "unknown-mode", mutate: func(spec *DatabaseRestoreSpec) { spec.Mode = "Rollback" }, wantSub: "Unsupported value"},
+		{name: "unknown-safety-backup", mutate: func(spec *DatabaseRestoreSpec) { spec.SafetyBackup = "Never" }, wantSub: "Unsupported value"},
+		{
+			name:    "controlplane-of-another-namespace",
+			mutate:  func(spec *DatabaseRestoreSpec) { spec.ControlPlaneRef.Namespace = "openstack" },
+			wantSub: "controlPlaneRef.namespace is not supported",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			restore := base(newNamespace(t, ctx, c, "celonly-restore-"))
+			tc.mutate(&restore.Spec)
+			expectAdmission(t, c.Create(ctx, restore), tc.wantSub)
+			if tc.wantSub == "" {
+				g := NewGomegaWithT(t)
+				g.Expect(restore.Spec.Mode).To(Equal(DatabaseRestoreModeVerify))
+				g.Expect(restore.Spec.SafetyBackup).To(Equal(DatabaseRestoreSafetyBackupRequired))
+			}
+		})
+	}
+
+	const immutable = "controlPlaneRef, services and targetTime are immutable"
+	for _, tc := range []struct {
+		name    string
+		mode    DatabaseRestoreMode
+		mutate  func(spec *DatabaseRestoreSpec)
+		wantSub string // empty: the update must be admitted
+	}{
+		{name: "another-controlplane", mutate: func(spec *DatabaseRestoreSpec) { spec.ControlPlaneRef.Name = "other" }, wantSub: immutable},
+		{name: "fewer-services", mutate: func(spec *DatabaseRestoreSpec) { spec.Services = spec.Services[:1] }, wantSub: immutable},
+		{
+			name:    "another-target-time",
+			mutate:  func(spec *DatabaseRestoreSpec) { spec.TargetTime = metav1.NewTime(target.Add(time.Hour)) },
+			wantSub: immutable,
+		},
+		{name: "verify-to-restore", mutate: func(spec *DatabaseRestoreSpec) { spec.Mode = DatabaseRestoreModeRestore }},
+		{
+			name:    "restore-to-verify",
+			mode:    DatabaseRestoreModeRestore,
+			mutate:  func(spec *DatabaseRestoreSpec) { spec.Mode = DatabaseRestoreModeVerify },
+			wantSub: "a restore cannot go back to mode Verify",
+		},
+		{
+			name:   "skip-the-safety-backup-of-a-restore",
+			mode:   DatabaseRestoreModeRestore,
+			mutate: func(spec *DatabaseRestoreSpec) { spec.SafetyBackup = DatabaseRestoreSafetyBackupSkip },
+		},
+	} {
+		t.Run("update/"+tc.name, func(t *testing.T) {
+			restore := base(newNamespace(t, ctx, c, "celonly-restore-"))
+			restore.Spec.Mode = tc.mode
+			NewGomegaWithT(t).Expect(c.Create(ctx, restore)).To(Succeed())
+			tc.mutate(&restore.Spec)
+			expectAdmission(t, c.Update(ctx, restore), tc.wantSub)
 		})
 	}
 }
