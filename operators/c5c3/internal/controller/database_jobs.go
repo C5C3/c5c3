@@ -98,6 +98,10 @@ type databaseDumpService struct {
 	Schemas []string `json:"schemas"`
 }
 
+// databaseDumpContainer is the name of the container that writes a dump. It tells the
+// safety dump of a DatabaseRestore from its other Jobs.
+const databaseDumpContainer = "dump"
+
 // databaseBackupClaimName names the volume the dumps of a MariaDB are written to.
 func databaseBackupClaimName(instance string) string {
 	return instance + databaseBackupSuffix
@@ -168,6 +172,32 @@ func databaseDumpEnv(
 		env = append(env, corev1.EnvVar{Name: "RETENTION_DAYS", Value: strconv.Itoa(int(retentionDays))})
 	}
 	return env, nil
+}
+
+// databaseNodeHosts are the addresses of the nodes of the MariaDB, one by one.
+func databaseNodeHosts(m *mariadbv1alpha1.MariaDB) []string {
+	hosts := make([]string, max(m.Spec.Replicas, 1))
+	for i := range hosts {
+		hosts[i] = fmt.Sprintf("%s-%d.%s-internal.%s.svc", m.Name, i, m.Name, m.Namespace)
+	}
+	return hosts
+}
+
+// databaseImportEnv returns what databaseImportScript reads: the dump as it was verified,
+// the schemas of services, and the nodes that must have no session on them.
+func databaseImportEnv(
+	m *mariadbv1alpha1.MariaDB, dump c5c3v1alpha1.DatabaseRestoreDumpStatus, services []databaseServiceState,
+) []corev1.EnvVar {
+	var schemas []string
+	for _, state := range services {
+		schemas = append(schemas, state.schemas...)
+	}
+	return []corev1.EnvVar{
+		{Name: "DUMP_FILE", Value: dump.File},
+		{Name: "DUMP_SIZE", Value: strconv.FormatInt(dump.SizeBytes, 10)},
+		{Name: "IMPORT_SCHEMAS", Value: strings.Join(schemas, "\n")},
+		{Name: "TARGET_NODES", Value: strings.Join(databaseNodeHosts(m), " ")},
+	}
 }
 
 // databaseVolumeContainer is a container in the image of the MariaDB that works on the
@@ -300,7 +330,7 @@ func databasePreUpgradeJob(cp *c5c3v1alpha1.ControlPlane, target *databaseBackup
 	if err != nil {
 		return nil, err
 	}
-	dump := databaseSQLContainer(target.mariadb, "dump", databaseDumpScript, databaseServiceHost(target.mariadb), env)
+	dump := databaseSQLContainer(target.mariadb, databaseDumpContainer, databaseDumpScript, databaseServiceHost(target.mariadb), env)
 	return &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: databasePreUpgradeJobName(target.Name), Namespace: target.Namespace, Labels: databaseBackupLabels(target.Name),

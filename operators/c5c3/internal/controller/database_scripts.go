@@ -388,3 +388,66 @@ fi
 printf '{"file":"%s","sizeBytes":%s,"header":%s}' "$name" "$(stat -c %s "$file")" "${header#"$prefix"}" >"$log"
 echo "$name is complete"
 `
+
+// databaseImportScript replaces the schemas IMPORT_SCHEMAS with their state in
+// DUMP_FILE, as root on one node of the MariaDB.
+//
+//   - It fails with DumpChanged when the file is not the one that was verified, and with
+//     DatabaseInUse when a node has a session on one of the schemas. Until then no
+//     schema has changed.
+//   - It drops each schema and creates it again with the character set and the collation
+//     of the dump, so a table that is younger than the dump goes. The switch for foreign
+//     keys is needed because DROP removes the tables one after the other.
+//   - --one-database makes the client skip every statement of the dump that belongs to
+//     another service. A schema the MariaDB lacks is created empty by the dump. The
+//     client follows the text of the dump for that, so databaseDumpScript keeps the
+//     schemas of orders out of it.
+//
+// A run that was killed halfway left a part of the data behind. The next run starts from
+// the first schema again.
+const databaseImportScript = databaseTargetScriptPrelude + databaseVolumeScriptPrelude + databaseLockScript + `
+file=$dir/$DUMP_FILE
+size=$(stat -c %s "$file" 2>/dev/null || echo 0)
+if [ "$size" != "$DUMP_SIZE" ]; then
+  fail "DumpChanged: $DUMP_FILE had $DUMP_SIZE bytes when it was checked and has $size now"
+fi
+mapfile -t schemas <<<"$IMPORT_SCHEMAS"
+
+if ! gzip -dc "$file" 2>"$scratch/import.err" | grep -a '^CREATE DATABASE ' >"$scratch/databases"; then
+  fail "DumpChanged: $DUMP_FILE names no schema: $(tail_of "$scratch/import.err")"
+fi
+declare -A options=()
+pattern="^CREATE DATABASE /\*!32312 IF NOT EXISTS\*/ $bt([^$bt]+)$bt /\*!40100 DEFAULT (CHARACTER SET [a-z0-9_]+( COLLATE [a-z0-9_]+)?) \*/;"
+while read -r line; do
+  if [[ $line =~ $pattern ]]; then
+    options[${BASH_REMATCH[1]}]=${BASH_REMATCH[2]}
+  fi
+done <"$scratch/databases"
+names=()
+for schema in "${schemas[@]}"; do
+  if [ -z "${options[$schema]:-}" ]; then
+    fail "DumpChanged: $DUMP_FILE does not create the schema $schema"
+  fi
+  names+=("$(sql_str "$schema")")
+done
+list=$(IFS=,; printf '%s' "${names[*]}")
+
+for node in $TARGET_NODES; do
+  if ! sessions=$(tgt_sql "$node" -e "SELECT DISTINCT CONCAT(USER, '@', HOST) FROM information_schema.PROCESSLIST WHERE DB IN ($list) LIMIT 5" 2>"$scratch/import.err"); then
+    fail "ImportFailed: asking $node for sessions: $(tail_of "$scratch/import.err")"
+  fi
+  if [ -n "$sessions" ]; then
+    fail "DatabaseInUse: ${sessions//$'\n'/, }"
+  fi
+done
+
+for schema in "${schemas[@]}"; do
+  if ! {
+    tgt_sql "$TARGET_HOST" -e "SET SESSION foreign_key_checks=0; CREATE OR REPLACE DATABASE $(sql_id "$schema") ${options[$schema]}" &&
+      gzip -dc "$file" | tgt_sql "$TARGET_HOST" --one-database "$schema"
+  } 2>"$scratch/import.err"; then
+    fail "ImportFailed: schema $schema: $(tail_of "$scratch/import.err")"
+  fi
+  echo "imported the schema $schema from $DUMP_FILE"
+done
+`

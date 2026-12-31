@@ -14,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/c5c3/cobaltcore/internal/common/job"
 	"github.com/c5c3/cobaltcore/internal/common/release"
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
 )
@@ -62,9 +63,11 @@ func (p *databaseRestorePass) verifyDump(ctx context.Context, target *databaseBa
 		fetch = append(fetch, databaseShifterContainer(p.cp, target.NamespacedName, s3, "fetch", databaseFetchScript, env...))
 	}
 	pod := databaseJobPod(target.mariadb, fetch, databaseVolumeContainer(target.mariadb, "verify", databaseVerifyScript, env))
-	// The retention can delete the dump between the check in mode Verify and the restore,
-	// so a change of the mode checks it again.
-	j, run, err := p.runJob(ctx, target, "verify", string(p.restore.Spec.Mode), pod)
+	rerunKey, err := p.verifyRerunKey(ctx, target)
+	if err != nil {
+		return none, err
+	}
+	j, run, err := p.runJob(ctx, target, "verify", rerunKey, databaseJobSpec(target.Name, pod))
 	if err != nil {
 		return none, err
 	}
@@ -95,6 +98,33 @@ func (p *databaseRestorePass) verifyDump(ctx context.Context, target *databaseBa
 		return restoreWaits(conditionReasonVerifyingDumps, "%s", message), nil
 	}
 	return p.recordDump(target, dump, found), nil
+}
+
+// verifyRerunKey is the key under which the dump of target is checked. The retention can
+// delete the dump between the check in mode Verify and the restore, so a change of the mode
+// checks it again. In mode Restore the key also names the newest other Job on the volume and
+// how it ended: one that still runs can delete the file after the check, so its end checks
+// the file again. The Jobs of a DatabaseRestore delete no dump and are left out. One that
+// fails every minute would otherwise repeat the check for as long as it does.
+func (p *databaseRestorePass) verifyRerunKey(ctx context.Context, target *databaseBackupTarget) (string, error) {
+	key := string(p.restore.Spec.Mode)
+	if p.restore.Spec.Mode != c5c3v1alpha1.DatabaseRestoreModeRestore {
+		return key, nil
+	}
+	jobs, err := listDatabaseJobs(ctx, target.reads, target.NamespacedName)
+	if err != nil {
+		return "", err
+	}
+	var last metav1.Time
+	for i := range jobs {
+		if jobs[i].Labels[databaseRestoreMark] != "" {
+			continue
+		}
+		if ended := finishedDatabaseJobAt(&jobs[i]); last.Before(&ended) {
+			last, key = ended, fmt.Sprintf("%s@%s@%s", p.restore.Spec.Mode, jobs[i].UID, job.TerminalCondition(&jobs[i]))
+		}
+	}
+	return key, nil
 }
 
 // dump returns the entry of status.dumps for target, and adds one when there is none.

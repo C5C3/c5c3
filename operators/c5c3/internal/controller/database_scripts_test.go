@@ -24,6 +24,8 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
+
+	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
 )
 
 // databaseScriptStub stands in for the clients of the backup scripts as shell
@@ -32,6 +34,9 @@ import (
 // an import writes. A call without MYSQL_PWD fails, and every call appends its arguments to
 // $STUB/argv.
 //
+//   - sessions-HOST lists the sessions of a node, and unreachable-HOST makes it refuse a
+//     connection. import-dies and import-fails name the table after which an import is
+//     killed, and after which its client fails.
 //   - The bucket is the directory $STUB/bucket. rclone fails with the text of
 //     bucket.fail while that file exists.
 const databaseScriptStub = `
@@ -58,9 +63,51 @@ mariadb() {
   esac
 }
 
+# stub_import HOST ONE SQL answers the calls of an import.
 stub_import() {
-  echo "stub: unexpected call for $1: $3" >&2
-  return 8
+  local schema current='' kind name rows
+  case $3 in
+    'SELECT DISTINCT CONCAT(USER'*)
+      if [ -f "$STUB/unreachable-$1" ]; then
+        echo "ERROR 2002 (HY000): Can't connect to server on '$1' (115)" >&2
+        return 1
+      fi
+      if [ -f "$STUB/sessions-$1" ]; then
+        printf '%s\n' "$3" >"$STUB/asked"
+        cat "$STUB/sessions-$1"
+      fi
+      ;;
+    'SET SESSION foreign_key_checks=0; CREATE OR REPLACE DATABASE '*)
+      schema=${3#*DATABASE $bt}
+      schema=${schema%%$bt*}
+      rm -rf "${STUB:?}/db/${schema:?}"
+      mkdir "$STUB/db/$schema"
+      printf '%s\n' "$3" >>"$STUB/created"
+      ;;
+    '')
+      while read -r kind name rows; do
+        case $kind in
+          USE) current=${name#$bt} current=${current%$bt;} ;;
+          TABLE)
+            if [ "$current" = "$2" ]; then
+              printf '%s' "$rows" >"$STUB/db/$2/$name"
+              if [ "$(cat "$STUB/import-dies" 2>/dev/null)" = "$name" ]; then
+                kill -KILL $$
+              fi
+              if [ "$(cat "$STUB/import-fails" 2>/dev/null)" = "$name" ]; then
+                echo "ERROR 1114 (HY000) at line 40: The table '$name' is full" >&2
+                return 1
+              fi
+            fi
+            ;;
+        esac
+      done
+      ;;
+    *)
+      echo "stub: unexpected call for $1: $3" >&2
+      return 8
+      ;;
+  esac
 }
 
 rclone() {
@@ -824,4 +871,149 @@ func TestDatabaseVerifyScript_AbandonedDownload(t *testing.T) {
 	g.Expect(h.run(databaseVerifyScript, scriptTarget("20990101T000000Z", "")).exit).To(BeZero())
 	g.Expect(h.volume()).To(ContainElement(running))
 	g.Expect(h.volume()).NotTo(ContainElement(abandoned))
+}
+
+// scriptImport is the environment of an import of Keystone and Nova from the dump file on
+// the volume into a MariaDB with two nodes.
+func (h *databaseScriptHost) scriptImport(file string) []corev1.EnvVar {
+	h.t.Helper()
+	m := backupMariaDB()
+	m.Spec.Replicas = 2
+	env := databaseImportEnv(m, c5c3v1alpha1.DatabaseRestoreDumpStatus{
+		File: file, SizeBytes: int64(len(h.read(filepath.Join("volume", file)))),
+	}, []databaseServiceState{
+		{service: "keystone", schemas: []string{"keystone"}},
+		{service: "nova", schemas: []string{"nova_api", "nova", "nova_cell0"}},
+	})
+	return append(env, corev1.EnvVar{Name: "TARGET_HOST", Value: databaseNodeHosts(m)[0]},
+		secretKeyEnv("TARGET_ROOT_PASSWORD", "root", "password"))
+}
+
+// databases returns the rows of every table by schema and name.
+func (h *databaseScriptHost) databases() map[string]string {
+	h.t.Helper()
+	files, err := filepath.Glob(filepath.Join(h.dir, "db", "*", "*"))
+	NewWithT(h.t).Expect(err).NotTo(HaveOccurred())
+	rows := map[string]string{}
+	for _, file := range files {
+		name, err := filepath.Rel(h.dir, file)
+		NewWithT(h.t).Expect(err).NotTo(HaveOccurred())
+		rows[strings.TrimPrefix(name, "db/")] = h.read(name)
+	}
+	return rows
+}
+
+// dumpedAndChanged takes a dump of the databases of withScriptDatabases and of an order,
+// and changes them after it.
+func (h *databaseScriptHost) dumpedAndChanged() (file string, dumped map[string]string) {
+	h.t.Helper()
+	h.withScriptDatabases().table("tenant", "orders", "42")
+	dumped = h.databases()
+	file = scriptSummary(h.t, h.run(databaseDumpScript, scriptDumpEnv(h.t, databaseDumpReasonScheduled, "tenant"))).File
+	h.table("keystone", "project", "none")
+	h.table("keystone", "younger", "created after the dump")
+	h.table("nova", "instances", "one two")
+	h.table("tenant", "orders", "43")
+	return file, dumped
+}
+
+func TestDatabaseImportScript(t *testing.T) {
+	g := NewWithT(t)
+	h := newDatabaseScriptHost(t)
+	file, want := h.dumpedAndChanged()
+
+	res := h.run(databaseImportScript, h.scriptImport(file))
+	g.Expect(res.exit).To(BeZero(), res.output)
+	want["tenant/orders"] = "43"
+	g.Expect(h.databases()).To(Equal(want), "a younger table is gone, and the schema of the order is left alone")
+	g.Expect(h.read("created")).To(HavePrefix("SET SESSION foreign_key_checks=0; CREATE OR REPLACE DATABASE `keystone` " +
+		"CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci\n"))
+	argv := h.read("argv")
+	g.Expect(argv).To(ContainSubstring("-h openstack-db-0.openstack-db-internal.openstack.svc -P 3306 -u root -N -B --one-database keystone\n"))
+	g.Expect(argv).To(ContainSubstring("-h openstack-db-1.openstack-db-internal.openstack.svc"), "every node is asked for sessions")
+	g.Expect(h.volume()).To(ConsistOf(file, strings.TrimSuffix(file, ".sql.gz")+"-order-tenant.sql.gz"))
+}
+
+// TestDatabaseImportScript_ChangesNothing covers what stops an import before the first
+// schema is dropped.
+func TestDatabaseImportScript_ChangesNothing(t *testing.T) {
+	const second = "openstack-db-1.openstack-db-internal.openstack.svc"
+	for name, tc := range map[string]struct {
+		change func(h *databaseScriptHost, file string)
+		want   string
+	}{
+		"a session on the second node": {
+			change: func(h *databaseScriptHost, _ string) {
+				h.write("sessions-"+second, "nova@10.0.0.7:41234\nkeystone@10.0.0.8:5000\n")
+			},
+			want: "DatabaseInUse: nova@10.0.0.7:41234, keystone@10.0.0.8:5000",
+		},
+		"a node that does not answer": {
+			change: func(h *databaseScriptHost, _ string) { h.write("unreachable-"+second, "") },
+			want:   "ImportFailed: asking " + second + " for sessions: ERROR 2002",
+		},
+		"another file": {
+			change: func(h *databaseScriptHost, file string) {
+				h.write("volume/"+file, h.read("volume/"+file)+"x")
+			},
+			want: "DumpChanged: ",
+		},
+		"no file": {
+			change: func(h *databaseScriptHost, file string) { h.remove("volume/" + file) },
+			want:   "DumpChanged: ",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewWithT(t)
+			h := newDatabaseScriptHost(t)
+			file, _ := h.dumpedAndChanged()
+			env := h.scriptImport(file)
+			tc.change(h, file)
+			before := h.databases()
+			res := h.run(databaseImportScript, env)
+			g.Expect(res.exit).To(Equal(1))
+			g.Expect(res.message).To(HavePrefix(tc.want))
+			g.Expect(h.databases()).To(Equal(before))
+			g.Expect(h.read("created")).To(BeEmpty())
+		})
+	}
+
+	t.Run("a dump without one of the schemas", func(t *testing.T) {
+		g := NewWithT(t)
+		h := newDatabaseScriptHost(t).withScriptDatabases()
+		const file = "20260115T020000Z-scheduled.sql.gz"
+		h.dump(file, scriptHeader("2026.1"), "CREATE DATABASE /*!32312 IF NOT EXISTS*/ `keystone` /*!40100 DEFAULT CHARACTER SET utf8mb3 */;",
+			"USE `keystone`;", scriptLastLine)
+		res := h.run(databaseImportScript, h.scriptImport(file))
+		g.Expect(res.exit).To(Equal(1))
+		g.Expect(res.message).To(Equal("DumpChanged: " + file + " does not create the schema nova_api"))
+		g.Expect(h.read("created")).To(BeEmpty())
+	})
+}
+
+// TestDatabaseImportScript_RunsAgain covers an import that ended halfway.
+func TestDatabaseImportScript_RunsAgain(t *testing.T) {
+	for name, tc := range map[string]struct {
+		marker  string
+		message string
+	}{
+		"killed":               {marker: "import-dies"},
+		"a client that failed": {marker: "import-fails", message: "ImportFailed: schema nova_api: ERROR 1114 (HY000) at line 40: The table 'cell_mappings' is full"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewWithT(t)
+			h := newDatabaseScriptHost(t)
+			file, want := h.dumpedAndChanged()
+			h.write(tc.marker, "cell_mappings")
+			res := h.run(databaseImportScript, h.scriptImport(file))
+			g.Expect(res.exit).NotTo(BeZero())
+			g.Expect(strings.TrimSpace(res.message)).To(Equal(tc.message))
+			g.Expect(h.databases()).To(HaveKeyWithValue("nova/instances", "one two"), "the import stopped before this schema")
+
+			h.remove(tc.marker)
+			g.Expect(h.run(databaseImportScript, h.scriptImport(file)).exit).To(BeZero())
+			want["tenant/orders"] = "43"
+			g.Expect(h.databases()).To(Equal(want))
+		})
+	}
 }

@@ -85,11 +85,22 @@ func newDatabaseRestoreHarness(
 	return h
 }
 
-// databaseRestorePlane is the ControlPlane of databaseBackupPlane with a backup volume.
+// databaseRestorePlane is the ControlPlane of databaseBackupPlane with a backup volume and a
+// MariaDB that is Ready. It has no schedule yet.
 func databaseRestorePlane(t *testing.T, services ...c5c3v1alpha1.DatabaseServiceName) *databaseRestoreHarness {
 	t.Helper()
 	cp, objs := databaseBackupPlane()
-	return newDatabaseRestoreHarness(t, databaseRestoreOf(services...), cp, append(objs, backupVolume()))
+	return newDatabaseRestoreHarness(t, databaseRestoreOf(services...), cp, append(readyMariaDBs(objs), backupVolume()))
+}
+
+// readyMariaDBs makes every MariaDB among objs Ready.
+func readyMariaDBs(objs []client.Object) []client.Object {
+	for _, obj := range objs {
+		if m, ok := obj.(*mariadbv1alpha1.MariaDB); ok {
+			m.Status.Conditions = []metav1.Condition{trueCondition("Ready")}
+		}
+	}
+	return objs
 }
 
 // world returns the live ControlPlane, services and MariaDB, as far as they exist.
@@ -233,14 +244,22 @@ func TestDatabaseRestore_VerifiesTheDump(t *testing.T) {
 }
 
 // TestDatabaseRestore_ModeRestoreChecksAgain covers a retention that deleted the dump
-// while the restore waited in mode Verify.
+// while the restore waited in mode Verify, and once more in the run that is active when the
+// mode changes: the check follows the last run that can delete the file.
 func TestDatabaseRestore_ModeRestoreChecksAgain(t *testing.T) {
 	h := databaseRestorePlane(t, "keystone")
 	h.waits("VerifyingDumps")
 	h.end(verifyJob, time.Second, batchv1.JobComplete, found(restoredDump, "2026.1"))
 	h.waits("Verified")
 
+	h.dumpByHand()
 	h.change(func(spec *c5c3v1alpha1.DatabaseRestoreSpec) { spec.Mode = c5c3v1alpha1.DatabaseRestoreModeRestore })
+	first := h.job(verifyJob).UID
+	h.Expect(h.waits("WaitingForBackupRun").Message).To(ContainSubstring("Job by-hand works on its backup volume"))
+	h.Expect(h.condition("DumpsVerified").Status).To(Equal(metav1.ConditionFalse), "the first check is worth nothing any more")
+	h.Expect(h.job(verifyJob).UID).To(Equal(first), "no check starts before the run has ended")
+	h.end("by-hand", time.Second, batchv1.JobComplete, "")
+
 	h.waits("VerifyingDumps")
 	j := h.job(verifyJob)
 	h.Expect(databaseJobRuns(*j)).To(BeTrue(), "the first check was replaced")
@@ -406,7 +425,7 @@ func TestDatabaseRestore_WaitsForNoOther(t *testing.T) {
 	objs = append(objs, olderRestore("elsewhere", func(r *c5c3v1alpha1.DatabaseRestore) { r.Spec.ControlPlaneRef.Name = "other-cp" }), backupVolume())
 	restore := databaseRestoreOf("keystone")
 	restore.Spec.Mode = c5c3v1alpha1.DatabaseRestoreModeRestore
-	h := newDatabaseRestoreHarness(t, restore, cp, objs)
+	h := newDatabaseRestoreHarness(t, restore, cp, readyMariaDBs(objs))
 	h.waits("VerifyingDumps")
 }
 

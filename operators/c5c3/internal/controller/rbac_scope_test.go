@@ -39,14 +39,36 @@ func grantedVerbs(role *rbacv1.ClusterRole, group, resource string) []string {
 	return slices.Compact(verbs)
 }
 
-// TestRBAC_NoDeploymentGrant guards least privilege on Deployments: since the
-// K-ORC restart was removed, the operator holds no verb on any Deployment, so no
-// ClusterRole rule may reach apps/deployments. The chart's ClusterRole mirrors config/rbac/role.yaml (make
-// verify-helm-rbac), so this covers the shipped chart too.
-func TestRBAC_NoDeploymentGrant(t *testing.T) {
+// TestRBAC_DeploymentsListAndDeleteOnly guards least privilege on Deployments. A
+// DatabaseRestore lists and deletes those of the services it stops (deleteWorkloads), and
+// their operators create them again, so the role holds these two verbs and no other. The
+// chart's ClusterRole mirrors config/rbac/role.yaml (make verify-helm-rbac), so this covers
+// the shipped chart too.
+func TestRBAC_DeploymentsListAndDeleteOnly(t *testing.T) {
 	g := NewGomegaWithT(t)
-	g.Expect(grantedVerbs(operatorRole(g), "apps", "deployments")).To(BeEmpty(),
-		"the operator holds no verb on any Deployment")
+	g.Expect(grantedVerbs(operatorRole(g), "apps", "deployments")).To(Equal([]string{"delete", "list"}))
+}
+
+// TestRBAC_DatabaseRestoreGrants pins the other grants a DatabaseRestore needs. A fake
+// client enforces none, so a missing verb would only show on a cluster, after the services
+// have stopped.
+func TestRBAC_DatabaseRestoreGrants(t *testing.T) {
+	g := NewGomegaWithT(t)
+	role := operatorRole(g)
+
+	g.Expect(grantedVerbs(role, "c5c3.io", "databaserestores")).To(Equal([]string{"get", "list", "update", "watch"}))
+	g.Expect(grantedVerbs(role, "c5c3.io", "databaserestores/status")).To(Equal([]string{"get", "update"}))
+	for _, resource := range []string{"users", "grants"} {
+		g.Expect(grantedVerbs(role, "k8s.mariadb.com", resource)).To(Equal([]string{"list", "patch"}), resource)
+	}
+	g.Expect(grantedVerbs(role, "k8s.mariadb.com", "databases")).To(ContainElements("list", "patch"))
+	for group, resource := range map[string]string{
+		"keystone": "keystones", "glance": "glances", "placement": "placements", "barbican": "barbicans",
+		"neutron": "neutrons", "cinder": "cinders", "nova": "novas",
+	} {
+		g.Expect(grantedVerbs(role, group+".openstack.c5c3.io", resource)).To(ContainElement("patch"), resource)
+		g.Expect(grantedVerbs(role, group+".openstack.c5c3.io", resource+"/status")).To(Equal([]string{"patch"}), resource)
+	}
 }
 
 // TestRBAC_DatabaseBackupGrants pins the grants the dumps of a managed MariaDB need. The

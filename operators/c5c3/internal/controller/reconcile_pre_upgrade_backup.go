@@ -15,6 +15,7 @@ import (
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
@@ -145,6 +146,12 @@ func (r *ControlPlaneReconciler) reconcilePreUpgradeBackup(
 	}
 	if failing != "" {
 		fail(failing, "no service gets the new release yet: "+strings.Join(messages, "; "))
+	} else if preUpgradeBackupReported(cp, states) {
+		// The MariaDB that lacks a dump has no service with whole data and holds nothing, so
+		// the reason of an earlier pass is over. Generation 0 hands the condition back to
+		// reconcileDatabaseBackup, which writes it later in this pass. Removing the condition
+		// would reset its transition time.
+		conditions.GetCondition(cp.Status.Conditions, conditionTypeDatabaseBackupReady).ObservedGeneration = 0
 	}
 	if err := errors.Join(errs...); err != nil {
 		return ctrl.Result{}, err
@@ -199,7 +206,7 @@ func (r *ControlPlaneReconciler) suspendDatabaseBackup(
 
 // dumpBeforeUpgrade takes the dump of instance before the change to release and records
 // it in the status. It returns what the pass still waits for, and nil once the dump is
-// recorded.
+// recorded or when instance has no service with whole data to dump.
 //
 // No other Job may work on the volume before or after the dump. A scheduled run that
 // started late would otherwise read schemas the upgrade changes.
@@ -242,6 +249,30 @@ func (r *ControlPlaneReconciler) dumpBeforeUpgrade(
 		}
 	}
 	name := databasePreUpgradeJobName(target.Name)
+	// A dump that runs between the stop and the end of the import holds data that is being
+	// replaced. A restore starts its services after their projection, so the dump follows as
+	// soon as the data is there.
+	restore, err := r.runningDatabaseRestore(ctx, cp)
+	if err != nil {
+		return nil, err
+	}
+	if restore != nil && databaseRestoreBegun(restore) {
+		if !meta.IsStatusConditionTrue(restore.Status.Conditions, conditionTypeDataImported) {
+			return running("Job %s waits until DatabaseRestore %s has imported its data", name, restore.Name), nil
+		}
+		// An earlier restore can have left another service half filled. This restore does not
+		// complete it and waits for the release behind the dump, so the dump goes on without
+		// that service.
+		target.services = slices.DeleteFunc(target.services, func(state databaseServiceState) bool {
+			mark := serviceMark(state)
+			return mark != "" && mark != string(restore.UID)
+		})
+		if len(target.services) == 0 {
+			return nil, nil
+		}
+	} else if i := slices.IndexFunc(target.services, func(state databaseServiceState) bool { return serviceMark(state) != "" }); i >= 0 {
+		return running("Job %s waits: %s", name, halfRestored(target.services[i])), nil
+	}
 	jobs, err := listDatabaseJobs(ctx, target.reads, instance)
 	if err != nil {
 		return nil, err

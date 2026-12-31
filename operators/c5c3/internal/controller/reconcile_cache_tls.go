@@ -332,9 +332,13 @@ func (s *cacheTLSStep) advance(ctx context.Context) (cacheTLSReport, error) {
 		return cacheTLSReport{}, err
 	}
 
+	_, held, err := s.r.tlsPhaseHold(ctx, s.cp)
+	if err != nil {
+		return cacheTLSReport{}, err
+	}
 	var report cacheTLSReport
-	next, cutover := s.turn(), keystoneCutoverRuns(s.cp)
-	if next == "" || cutover {
+	next := s.turn()
+	if next == "" || held != "" {
 		if report, err = s.hold(ctx); err != nil {
 			return cacheTLSReport{}, err
 		}
@@ -342,8 +346,8 @@ func (s *cacheTLSStep) advance(ctx context.Context) (cacheTLSReport, error) {
 			next = cachePhases[s.recorded.Phase].next
 		}
 	}
-	if next != "" && cutover {
-		report.holds = append(report.holds, cutoverHoldsPhase)
+	if next != "" && held != "" {
+		report.holds = append(report.holds, held)
 		next = ""
 	}
 	if next != "" {

@@ -76,6 +76,13 @@ Run 'make verify-helm-rbac' to check for drift, or 'make sync-helm-rbac' to upda
 - apiGroups:
   - apps
   resources:
+  - deployments
+  verbs:
+  - delete
+  - list
+- apiGroups:
+  - apps
+  resources:
   - statefulsets
   verbs:
   - get
@@ -91,6 +98,12 @@ Run 'make verify-helm-rbac' to check for drift, or 'make sync-helm-rbac' to upda
   - list
   - patch
   - watch
+- apiGroups:
+  - barbican.openstack.c5c3.io
+  resources:
+  - barbicans/status
+  verbs:
+  - patch
 - apiGroups:
   - batch
   resources:
@@ -221,6 +234,12 @@ Run 'make verify-helm-rbac' to check for drift, or 'make sync-helm-rbac' to upda
   - patch
   - watch
 - apiGroups:
+  - cinder.openstack.c5c3.io
+  resources:
+  - cinders/status
+  verbs:
+  - patch
+- apiGroups:
   - discovery.k8s.io
   resources:
   - endpointslices
@@ -291,6 +310,12 @@ Run 'make verify-helm-rbac' to check for drift, or 'make sync-helm-rbac' to upda
   - patch
   - watch
 - apiGroups:
+  - glance.openstack.c5c3.io
+  resources:
+  - glances/status
+  verbs:
+  - patch
+- apiGroups:
   - horizon.openstack.c5c3.io
   resources:
   - horizons
@@ -312,6 +337,14 @@ Run 'make verify-helm-rbac' to check for drift, or 'make sync-helm-rbac' to upda
   - list
   - patch
   - watch
+- apiGroups:
+  - k8s.mariadb.com
+  resources:
+  - grants
+  - users
+  verbs:
+  - list
+  - patch
 - apiGroups:
   - k8s.mariadb.com
   resources:
@@ -350,6 +383,12 @@ Run 'make verify-helm-rbac' to check for drift, or 'make sync-helm-rbac' to upda
   - list
   - patch
   - watch
+- apiGroups:
+  - keystone.openstack.c5c3.io
+  resources:
+  - keystones/status
+  verbs:
+  - patch
 - apiGroups:
   - kubebao.org
   resources:
@@ -403,6 +442,12 @@ Run 'make verify-helm-rbac' to check for drift, or 'make sync-helm-rbac' to upda
   - patch
   - watch
 - apiGroups:
+  - neutron.openstack.c5c3.io
+  resources:
+  - neutrons/status
+  verbs:
+  - patch
+- apiGroups:
   - nova.openstack.c5c3.io
   resources:
   - novacomputes
@@ -421,6 +466,12 @@ Run 'make verify-helm-rbac' to check for drift, or 'make sync-helm-rbac' to upda
   - list
   - patch
   - watch
+- apiGroups:
+  - nova.openstack.c5c3.io
+  resources:
+  - novas/status
+  verbs:
+  - patch
 - apiGroups:
   - openbao.org
   resources:
@@ -490,6 +541,12 @@ Run 'make verify-helm-rbac' to check for drift, or 'make sync-helm-rbac' to upda
   - list
   - patch
   - watch
+- apiGroups:
+  - placement.openstack.c5c3.io
+  resources:
+  - placements/status
+  verbs:
+  - patch
 - apiGroups:
   - policy
   resources:

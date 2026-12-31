@@ -340,7 +340,7 @@ func databaseBackupCronJob(
 	if err != nil {
 		return nil, err
 	}
-	dump := databaseSQLContainer(target.mariadb, "dump", databaseDumpScript, databaseServiceHost(target.mariadb), env)
+	dump := databaseSQLContainer(target.mariadb, databaseDumpContainer, databaseDumpScript, databaseServiceHost(target.mariadb), env)
 	pod := databaseJobPod(target.mariadb, nil, dump)
 	if s3 := target.settings.S3; s3 != nil {
 		pod = databaseJobPod(target.mariadb, []corev1.Container{dump},
@@ -369,13 +369,21 @@ func databaseBackupCronJob(
 
 // databaseBackupSuspension says why no scheduled run may start on target, and is empty
 // when one may. A dump during an upgrade or a move holds a state between two releases
-// or a part of the data.
-func databaseBackupSuspension(cp *c5c3v1alpha1.ControlPlane, target *databaseBackupTarget) string {
+// or a part of the data, and one during a restore, or after one that ended early, may hold
+// a half-filled schema. restore is the DatabaseRestore of cp that runs, or nil.
+func databaseBackupSuspension(
+	cp *c5c3v1alpha1.ControlPlane, target *databaseBackupTarget, restore *c5c3v1alpha1.DatabaseRestore,
+) string {
 	if target.settings.Suspend {
 		return "spec.infrastructure.databaseBackup.suspend is true"
 	}
+	if restore != nil {
+		return fmt.Sprintf("DatabaseRestore %s is unfinished", restore.Name)
+	}
 	for _, state := range target.services {
 		switch {
+		case serviceMark(state) != "":
+			return halfRestored(state)
 		case state.upgrading:
 			return fmt.Sprintf("service %s is upgrading from %s to %s", state.service, state.installed, state.upgradesTo())
 		case state.behind():
@@ -386,6 +394,13 @@ func databaseBackupSuspension(cp *c5c3v1alpha1.ControlPlane, target *databaseBac
 		return "the database move of Keystone has not switched yet"
 	}
 	return ""
+}
+
+// halfRestored says why the data of a service with a serviceMark is not dumped while no
+// DatabaseRestore runs.
+func halfRestored(state databaseServiceState) string {
+	return fmt.Sprintf("the schemas of service %s may be half filled by a DatabaseRestore that ended early; "+
+		"another one that names the service completes them", state.service)
 }
 
 // databaseMovePending reports whether a declared database move has not moved Keystone to
@@ -541,7 +556,11 @@ func (r *ControlPlaneReconciler) reconcileInstanceBackup(
 	}
 	report.problem = cmp.Or(report.problem, credentials)
 
-	cause := databaseBackupSuspension(cp, target)
+	restore, err := r.runningDatabaseRestore(ctx, cp)
+	if err != nil {
+		return report, err
+	}
+	cause := databaseBackupSuspension(cp, target, restore)
 	cronJob := live.cronJob
 	if cronJob != nil || (hasVolume && credentials == nil && !target.settings.Suspend) {
 		if cronJob, err = databaseBackupCronJob(cp, target, cause != "" || credentials != nil); err != nil {
@@ -568,6 +587,9 @@ func (r *ControlPlaneReconciler) reconcileInstanceBackup(
 		}
 	}
 	if err := r.observeDatabaseBackupRun(ctx, cp, target, &report, cronJob, jobs); err != nil {
+		return report, err
+	}
+	if report.status.Dumps, err = observeSafetyDump(ctx, target, report.status.Dumps, jobs); err != nil {
 		return report, err
 	}
 
@@ -681,6 +703,37 @@ func (r *ControlPlaneReconciler) observeDatabaseBackupRun(
 			}
 		})
 	return nil
+}
+
+// observeSafetyDump returns the dumps on the volume after the newest safety dump of a
+// DatabaseRestore, or recorded when that knows it already.
+func observeSafetyDump(
+	ctx context.Context, target *databaseBackupTarget, recorded []c5c3v1alpha1.DatabaseDumpStatus, jobs []batchv1.Job,
+) ([]c5c3v1alpha1.DatabaseDumpStatus, error) {
+	var newest *batchv1.Job
+	for i := range jobs {
+		j := &jobs[i]
+		if j.Labels[databaseRestoreMark] == "" || j.Spec.Template.Spec.Containers[0].Name != databaseDumpContainer ||
+			job.TerminalCondition(j) != batchv1.JobComplete {
+			continue
+		}
+		if newest == nil || newest.CreationTimestamp.Before(&j.CreationTimestamp) {
+			newest = j
+		}
+	}
+	// A dump starts after its Job was created.
+	if newest == nil || (len(recorded) > 0 && !recorded[0].TakenAt.Before(&newest.CreationTimestamp)) {
+		return recorded, nil
+	}
+	message, err := job.TerminationMessage(ctx, target.reads, newest)
+	if err != nil {
+		return recorded, err
+	}
+	// A message that was lost costs an entry in the list. The next run lists the dump.
+	if summary, err := parseDatabaseDumpSummary(message); err == nil {
+		return listedDatabaseDumps(recorded, summary), nil
+	}
+	return recorded, nil
 }
 
 // databaseMetricSuffix is the Job suffix job.RecordJobTerminalState builds the key of

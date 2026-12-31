@@ -49,6 +49,9 @@ const (
 	// conditionReasonWaitingForDatabaseMove reports a ControlPlane without a phase whose
 	// Keystone is moving to another database.
 	conditionReasonWaitingForDatabaseMove = "WaitingForDatabaseMove"
+	// conditionReasonWaitingForDatabaseRestore reports the same for a DatabaseRestore that
+	// has stopped services.
+	conditionReasonWaitingForDatabaseRestore = "WaitingForDatabaseRestore"
 )
 
 var (
@@ -168,12 +171,33 @@ func (r *ControlPlaneReconciler) projectedListenerTLS(
 // status has to lead back to where they are: a read error therefore ends the pass, and no
 // phase is recorded.
 //
-// While a database move copies the last writes the status stays empty, because the first
-// phase restarts Keystone.
+// While a database move copies the last writes, or a DatabaseRestore has stopped services,
+// the status stays empty, because the first phase restarts Keystone.
 func (r *ControlPlaneReconciler) ensureAPITLSPhase(ctx context.Context, cp *c5c3v1alpha1.ControlPlane) error {
+	if reason, _, err := r.tlsPhaseHold(ctx, cp); err != nil || reason != "" {
+		return err
+	}
+	return r.startAPITLSPhase(ctx, cp)
+}
+
+// tlsPhaseHold says why no move of cp to TLS may change a phase that restarts services now.
+// Both return values are empty when it may.
+func (r *ControlPlaneReconciler) tlsPhaseHold(ctx context.Context, cp *c5c3v1alpha1.ControlPlane) (reason, message string, err error) {
+	if keystoneCutoverRuns(cp) {
+		return conditionReasonWaitingForDatabaseMove, cutoverHoldsPhase, nil
+	}
+	restore, err := r.stoppingDatabaseRestore(ctx, cp)
+	if err != nil || restore == "" {
+		return "", "", err
+	}
+	return conditionReasonWaitingForDatabaseRestore, "the phase stays until DatabaseRestore " + restore + " has ended", nil
+}
+
+// startAPITLSPhase is ensureAPITLSPhase for a ControlPlane without a hold.
+func (r *ControlPlaneReconciler) startAPITLSPhase(ctx context.Context, cp *c5c3v1alpha1.ControlPlane) error {
 	phase := apiTLSPhase(cp)
 	_, final := apiTLSFinalMessages[phase]
-	if cp.IsExternalKeystone() || keystoneCutoverRuns(cp) || slices.Contains(apiTLSRolloutPhases, phase) ||
+	if cp.IsExternalKeystone() || slices.Contains(apiTLSRolloutPhases, phase) ||
 		slices.Contains(apiTLSWaitingPhases, phase) || final {
 		return nil
 	}
@@ -243,12 +267,16 @@ func (r *ControlPlaneReconciler) reconcileAPITLS(ctx context.Context, cp *c5c3v1
 		return ctrl.Result{RequeueAfter: infraRequeueAfter}, nil
 	}
 
-	if err := r.ensureAPITLSPhase(ctx, cp); err != nil {
+	holdReason, hold, err := r.tlsPhaseHold(ctx, cp)
+	if err == nil && holdReason == "" {
+		err = r.startAPITLSPhase(ctx, cp)
+	}
+	if err != nil {
 		fail(conditionReasonAPITLSError, err.Error())
 		return ctrl.Result{}, err
 	}
 	if cp.Status.APITLS == nil {
-		fail(conditionReasonWaitingForDatabaseMove, cutoverHoldsPhase)
+		fail(holdReason, hold)
 		return ctrl.Result{RequeueAfter: apiTLSRequeueAfter}, nil
 	}
 
@@ -263,8 +291,8 @@ func (r *ControlPlaneReconciler) reconcileAPITLS(ctx context.Context, cp *c5c3v1
 		fail(conditionReasonAPITLSError, err.Error())
 		return ctrl.Result{}, err
 	}
-	if report.next != "" && keystoneCutoverRuns(cp) {
-		report = apiTLSReport{holds: []string{cutoverHoldsPhase}}
+	if report.next != "" && holdReason != "" {
+		report = apiTLSReport{holds: []string{hold}}
 	}
 	result := ctrl.Result{}
 	if report.next != "" {
