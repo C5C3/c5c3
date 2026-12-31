@@ -66,7 +66,8 @@ func newDatabaseBackupHarness(
 	h := &databaseBackupHarness{WithT: NewWithT(t), t: t, cp: cp, events: record.NewFakeRecorder(50), calls: &interceptor.Funcs{}}
 	build := func(objs []client.Object) client.Client {
 		return interceptor.NewClient(
-			fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).WithStatusSubresource(&c5c3v1alpha1.ControlPlane{}).Build(),
+			fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).
+				WithStatusSubresource(&c5c3v1alpha1.ControlPlane{}, &c5c3v1alpha1.DatabaseRestore{}).Build(),
 			interceptor.Funcs{
 				List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 					if h.calls.List != nil {

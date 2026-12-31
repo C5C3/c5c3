@@ -137,6 +137,7 @@ rules:
   resources:
   - controlplanes/status
   - credentialrotations/status
+  - databaserestores/status
   - keystoneapplicationcredentials/status
   - keystonecatalogentries/status
   - keystoneprojects/status
@@ -160,6 +161,7 @@ rules:
 - apiGroups:
   - c5c3.io
   resources:
+  - databaserestores
   - keystoneapplicationcredentials
   - keystonecatalogentries
   - keystoneprojects

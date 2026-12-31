@@ -32,6 +32,7 @@ tests:
             apiGroups:
               - c5c3.io
             resources:
+              - databaserestores
               - keystoneapplicationcredentials
               - keystonecatalogentries
               - keystoneprojects
@@ -73,7 +74,8 @@ tests:
               - watch
 
   # The order reconcilers read the orders and update them to install and
-  # release their finalizers; they never create or delete one.
+  # release their finalizers; they never create or delete one. The DatabaseRestore
+  # reconciler does the same with its kind, so controller-gen merges the grants.
   - it: should grant get/list/watch/update on the order kinds and nothing more
     asserts:
       - contains:
@@ -82,6 +84,7 @@ tests:
             apiGroups:
               - c5c3.io
             resources:
+              - databaserestores
               - keystoneapplicationcredentials
               - keystonecatalogentries
               - keystoneprojects
@@ -102,6 +105,7 @@ tests:
             resources:
               - controlplanes/status
               - credentialrotations/status
+              - databaserestores/status
               - keystoneapplicationcredentials/status
               - keystonecatalogentries/status
               - keystoneprojects/status
@@ -133,6 +137,7 @@ tests:
             apiGroups:
               - c5c3.io
             resources:
+              - databaserestores
               - keystoneapplicationcredentials
               - keystonecatalogentries
               - keystoneprojects

@@ -58,7 +58,7 @@ import (
 )
 
 // TestSetupWithManager_AllControllersStart registers the production
-// ControlPlaneReconciler, CredentialRotationReconciler and
+// ControlPlaneReconciler, CredentialRotationReconciler, DatabaseRestoreReconciler and
 // KeystoneServiceReconciler via their real SetupWithManager methods against an
 // envtest manager that has every watched CRD installed (c5c3 + keystone CRDs
 // plus the shared fake CRDs for MariaDB, Memcached, ESO, cert-manager, and
@@ -116,6 +116,14 @@ func TestSetupWithManager_AllControllersStart(t *testing.T) {
 				Client:   mgr.GetClient(),
 				Scheme:   mgr.GetScheme(),
 				Recorder: mgr.GetEventRecorderFor("credentialrotation-controller"),
+			}).SetupWithManager(mgr); err != nil {
+				return err
+			}
+			if err := (&DatabaseRestoreReconciler{
+				Client:   mgr.GetClient(),
+				Scheme:   mgr.GetScheme(),
+				Recorder: mgr.GetEventRecorderFor("databaserestore-controller"),
+				Resolver: mcMgr,
 			}).SetupWithManager(mgr); err != nil {
 				return err
 			}

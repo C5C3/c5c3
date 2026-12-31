@@ -70,15 +70,27 @@ rclone() {
     return 1
   fi
   case "$1 $3" in
-    'copy '*[!/])
+    'copy '*[!/] | 'lsf '*[!/])
       echo "stub: a request that fails makes $3 a file" >&2
       return 9
       ;;
   esac
-  if [ "$1" = copy ]; then
-    mkdir -p "$STUB/bucket/${3#:s3:}"
-    cp "$2"/*.sql.gz "$STUB/bucket/${3#:s3:}/"
-  fi
+  case $1 in
+    copy)
+      mkdir -p "$STUB/bucket/${3#:s3:}"
+      cp "$2"/*.sql.gz "$STUB/bucket/${3#:s3:}/"
+      ;;
+    lsf) ls "$STUB/bucket/${3#:s3:}" ;;
+    copyto)
+      if [ -f "$STUB/download.fail" ]; then
+        echo partial >"$4"
+        cat "$STUB/download.fail" >&2
+        return 1
+      fi
+      cp "$STUB/bucket/${3#:s3:}" "$4"
+      ;;
+    *) return 9 ;;
+  esac
 }
 `
 
@@ -625,4 +637,191 @@ func TestDatabaseUploadScript(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(entries).To(HaveLen(4))
 	g.Expect(h.read("argv")).To(ContainSubstring("rclone copy " + filepath.Join(h.dir, "volume") + " :s3:" + remote + "/ --include /*.sql.gz\n"))
+}
+
+// scriptHeader is the first line of a dump of Keystone at release.
+func scriptHeader(release string) string {
+	return databaseDumpHeaderPrefix + `{"version":1,"controlPlane":"openstack/lab","database":"openstack/openstack-db",` +
+		`"services":{"keystone":{"release":"` + release + `","schemas":["keystone"]}}}`
+}
+
+const scriptLastLine = databaseDumpLastLine + " on 2026-01-15  2:00:01"
+
+// scriptTarget is the environment of a restore to stamp. file pins the dump.
+func scriptTarget(stamp, file string) []corev1.EnvVar {
+	return []corev1.EnvVar{
+		{Name: "TARGET_STAMP", Value: stamp}, {Name: "DUMP_FILE", Value: file}, {Name: "BACKUP_REMOTE", Value: ":s3:backups/db"},
+	}
+}
+
+func TestDatabaseVerifyScript(t *testing.T) {
+	g := NewWithT(t)
+	h := newDatabaseScriptHost(t)
+	names := []string{
+		"20260113T020000Z-scheduled.sql.gz", "20260114T093000Z-pre-upgrade.sql.gz",
+		"20260114T101500Z-safety.sql.gz", "20260115T020000Z-scheduled.sql.gz",
+	}
+	for _, name := range names {
+		h.dump(name, scriptHeader("2026.1"), "INSERT", scriptLastLine)
+	}
+	h.write("volume/20260114T110000Z-scheduled.sql.gz.tmp", "a run that was killed")
+	h.write("volume/20260114T110000Z-notes.sql.gz", "a file of somebody else")
+
+	for stamp, want := range map[string]string{
+		"20260113T020000Z": names[0], // a dump that started at the target time counts
+		"20260114T093001Z": names[1],
+		"20260114T120000Z": names[2],
+		"20270101T000000Z": names[3],
+	} {
+		res := h.run(databaseVerifyScript, scriptTarget(stamp, ""))
+		g.Expect(res.exit).To(BeZero(), res.output)
+		var found databaseVerifySummary
+		g.Expect(json.Unmarshal([]byte(res.message), &found)).To(Succeed(), res.message)
+		g.Expect(found.File).To(Equal(want), stamp)
+		g.Expect(found.SizeBytes).To(BeEquivalentTo(len(h.read("volume/" + want))))
+		g.Expect(found.Header).To(Equal(databaseDumpHeader{
+			Version: "1", ControlPlane: "openstack/lab", Database: "openstack/openstack-db",
+			Services: map[string]databaseDumpService{"keystone": {Release: "2026.1", Schemas: []string{"keystone"}}},
+		}))
+	}
+
+	early := h.run(databaseVerifyScript, scriptTarget("20260113T015959Z", ""))
+	g.Expect(early.exit).To(Equal(1))
+	g.Expect(early.message).To(Equal("DumpNotFound: there is no dump at or before 20260113T015959Z"))
+	g.Expect(h.read("argv")).To(BeEmpty(), "the check needs no client")
+}
+
+// A restore that verified a dump works on that one, or on none.
+func TestDatabaseVerifyScript_PinnedDump(t *testing.T) {
+	g := NewWithT(t)
+	h := newDatabaseScriptHost(t)
+	const pinned, newer = "20260113T020000Z-scheduled.sql.gz", "20260114T020000Z-scheduled.sql.gz"
+	h.dump(pinned, scriptHeader("2026.1"), scriptLastLine)
+	h.dump(newer, scriptHeader("2026.2"), scriptLastLine)
+
+	res := h.run(databaseVerifyScript, scriptTarget("20260120T000000Z", pinned))
+	g.Expect(res.exit).To(BeZero(), res.output)
+	g.Expect(res.message).To(ContainSubstring(`"file":"` + pinned + `"`))
+
+	h.remove("volume/" + pinned)
+	res = h.run(databaseVerifyScript, scriptTarget("20260120T000000Z", pinned))
+	g.Expect(res.exit).To(Equal(1))
+	g.Expect(res.message).To(Equal("DumpNotFound: " + pinned + " is no longer there"))
+}
+
+func TestDatabaseVerifyScript_DamagedDump(t *testing.T) {
+	const name = "20260115T020000Z-scheduled.sql.gz"
+	for _, tc := range []struct {
+		name  string
+		write func(h *databaseScriptHost)
+		want  string
+	}{
+		{"truncated file", func(h *databaseScriptHost) {
+			packed := h.gzip(scriptHeader("2026.1") + "\nINSERT\n" + scriptLastLine + "\n")
+			h.write("volume/"+name, packed[:len(packed)-12])
+		}, "DumpCorrupt: " + name + " does not unpack: "},
+		{"no last line", func(h *databaseScriptHost) {
+			h.dump(name, scriptHeader("2026.1"), "INSERT")
+		}, "DumpCorrupt: " + name + " ends before its last line"},
+		{"no header", func(h *databaseScriptHost) {
+			h.dump(name, "-- MariaDB dump 10.20", scriptLastLine)
+		}, "DumpCorrupt: " + name + " has no header of version 1"},
+		{"header of another version", func(h *databaseScriptHost) {
+			h.dump(name, strings.Replace(scriptHeader("2026.1"), `"version":1,`, `"version":12,`, 1), scriptLastLine)
+		}, "DumpCorrupt: " + name + " has no header of version 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			h := newDatabaseScriptHost(t)
+			h.dump("20260114T020000Z-scheduled.sql.gz", scriptHeader("2026.1"), scriptLastLine)
+			tc.write(h)
+			res := h.run(databaseVerifyScript, scriptTarget("20260120T000000Z", ""))
+			g.Expect(res.exit).To(Equal(1))
+			g.Expect(res.message).To(HavePrefix(tc.want), "the older dump, which is complete, must not take its place")
+		})
+	}
+}
+
+// The header of a dump can be followed by more than a pipe holds, so gzip still writes
+// when the script has read enough.
+func TestDatabaseVerifyScript_LargeDump(t *testing.T) {
+	g := NewWithT(t)
+	h := newDatabaseScriptHost(t)
+	h.dump("20260115T020000Z-scheduled.sql.gz", scriptHeader("2026.1"), strings.Repeat("INSERT\n", 200_000), scriptLastLine)
+	res := h.run(databaseVerifyScript, scriptTarget("20260120T000000Z", ""))
+	g.Expect(res.exit).To(BeZero(), res.output)
+}
+
+func TestDatabaseFetchScript(t *testing.T) {
+	const older, newer = "20260113T020000Z-scheduled.sql.gz", "20260114T020000Z-scheduled.sql.gz"
+	newHost := func(t *testing.T) *databaseScriptHost {
+		h := newDatabaseScriptHost(t)
+		h.dump(older, scriptHeader("2026.1"), scriptLastLine)
+		for _, name := range []string{older, newer} {
+			h.write("bucket/backups/db/"+name, h.gzip(scriptHeader("2026.2")+"\n"+scriptLastLine+"\n"))
+		}
+		return h
+	}
+
+	t.Run("a dump only the bucket has", func(t *testing.T) {
+		g := NewWithT(t)
+		h := newHost(t)
+		res := h.run(databaseFetchScript, scriptTarget("20260120T000000Z", ""))
+		g.Expect(res.exit).To(BeZero(), res.output)
+		g.Expect(h.volume()).To(ConsistOf(older, newer))
+		g.Expect(h.read("volume/" + newer)).To(Equal(h.read("bucket/backups/db/" + newer)))
+	})
+	t.Run("the volume has the newest match", func(t *testing.T) {
+		g := NewWithT(t)
+		h := newHost(t)
+		before := h.read("volume/" + older)
+		res := h.run(databaseFetchScript, scriptTarget("20260113T120000Z", ""))
+		g.Expect(res.exit).To(BeZero(), res.output)
+		g.Expect(h.volume()).To(ConsistOf(older))
+		g.Expect(h.read("volume/" + older)).To(Equal(before))
+		g.Expect(h.read("argv")).NotTo(ContainSubstring("copyto"))
+	})
+	t.Run("a pinned dump the volume lost", func(t *testing.T) {
+		g := NewWithT(t)
+		h := newHost(t)
+		h.remove("volume/" + older)
+		h.dump(newer, scriptHeader("2026.2"), scriptLastLine)
+		res := h.run(databaseFetchScript, scriptTarget("20260120T000000Z", older))
+		g.Expect(res.exit).To(BeZero(), res.output)
+		g.Expect(h.volume()).To(ConsistOf(older, newer))
+	})
+	t.Run("the bucket does not answer", func(t *testing.T) {
+		g := NewWithT(t)
+		h := newHost(t)
+		h.write("bucket.fail", "Failed to lsf: connection refused")
+		res := h.run(databaseFetchScript, scriptTarget("20260120T000000Z", ""))
+		g.Expect(res.exit).To(Equal(1))
+		g.Expect(res.message).To(Equal("DumpReadFailed: listing :s3:backups/db: Failed to lsf: connection refused"))
+	})
+	t.Run("a download that breaks off", func(t *testing.T) {
+		g := NewWithT(t)
+		h := newHost(t)
+		h.write("download.fail", "Failed to copyto: unexpected EOF")
+		res := h.run(databaseFetchScript, scriptTarget("20260120T000000Z", ""))
+		g.Expect(res.exit).To(Equal(1))
+		g.Expect(res.message).To(Equal("DumpReadFailed: downloading " + newer + ": Failed to copyto: unexpected EOF"))
+		g.Expect(h.volume()).To(ConsistOf(older), "nothing of it stays")
+	})
+}
+
+// A scheduled run leaves a download alone, and a check removes one that was abandoned.
+func TestDatabaseVerifyScript_AbandonedDownload(t *testing.T) {
+	g := NewWithT(t)
+	h := newDatabaseScriptHost(t).withScriptDatabases()
+	const running, abandoned = "20260114T020000Z-scheduled.sql.gz.fetch", "20260113T020000Z-scheduled.sql.gz.fetch"
+	h.write("volume/"+running, "half")
+	h.write("volume/"+abandoned, "half")
+	old := time.Now().Add(-25 * time.Hour)
+	g.Expect(os.Chtimes(filepath.Join(h.dir, "volume", abandoned), old, old)).To(Succeed())
+
+	g.Expect(h.run(databaseDumpScript, scriptDumpEnv(t, databaseDumpReasonScheduled)).exit).To(BeZero())
+	g.Expect(h.volume()).To(ContainElements(running, abandoned))
+	g.Expect(h.run(databaseVerifyScript, scriptTarget("20990101T000000Z", "")).exit).To(BeZero())
+	g.Expect(h.volume()).To(ContainElement(running))
+	g.Expect(h.volume()).NotTo(ContainElement(abandoned))
 }
