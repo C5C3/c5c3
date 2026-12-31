@@ -62,9 +62,15 @@ const (
 	// skipPreStopChecksDwell is how long a pod keeps running with skipPreStopChecksLabel
 	// before it is deleted. The hook reads the label from a file in the pod, which the
 	// kubelet updates a moment after the label changes, but not in a pod that is
-	// terminating. A pod deleted too early waits for the other nodes until its grace
-	// period of seven days is over. The Cluster Operator allows the update three seconds.
+	// terminating. The Cluster Operator allows the update three seconds.
 	skipPreStopChecksDwell = 10 * time.Second
+
+	// jointRestartGraceSeconds is the grace period a broker pod is deleted with in a joint
+	// restart, in place of its own of seven days. A busy kubelet can update the file later
+	// than skipPreStopChecksDwell. The hook then waits for nodes that this node cannot
+	// reach any more, and the grace period is all that ends it. It has to be in the delete
+	// itself: the kubelet does not end a running hook when a second delete shortens it.
+	jointRestartGraceSeconds = 120
 )
 
 // The reasons of MessagingTLSReady that are no c5c3v1alpha1.MessagingTLSPhase. The step
@@ -632,7 +638,8 @@ func (s *busTLSStep) restartTogether(ctx context.Context, phase c5c3v1alpha1.Mes
 		}
 	}
 	for i := range stale {
-		if err := s.r.Delete(ctx, &stale[i]); client.IgnoreNotFound(err) != nil {
+		err := s.r.Delete(ctx, &stale[i], client.GracePeriodSeconds(jointRestartGraceSeconds))
+		if client.IgnoreNotFound(err) != nil {
 			return messagingTLSReport{}, fmt.Errorf("deleting pod %s: %w", stale[i].Name, err)
 		}
 	}

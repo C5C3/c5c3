@@ -70,6 +70,9 @@ type messagingTLSHarness struct {
 	// the patches and deletes of single pods, in order.
 	podLists  int
 	podWrites []string
+	// podGraces holds the grace period in seconds each of those deletes asked for, nil for
+	// the one of the pod.
+	podGraces []*int64
 	// afterPass runs after every pass, unless it is nil.
 	afterPass func()
 }
@@ -156,6 +159,9 @@ func (h *messagingTLSHarness) interceptor() interceptor.Funcs {
 		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 			if err := answer("delete", obj); err != nil {
 				return err
+			}
+			if pod, isPod := obj.(*corev1.Pod); isPod && pod.Namespace == messagingTLSBus.Namespace {
+				h.podGraces = append(h.podGraces, (&client.DeleteOptions{}).ApplyOptions(opts).GracePeriodSeconds)
 			}
 			return c.Delete(ctx, obj, opts...)
 		},
@@ -914,7 +920,7 @@ func TestReconcileMessagingTLS_JointRestart(t *testing.T) {
 			g.Expect(pod.Labels).To(HaveKeyWithValue("skipPreStopChecks", "true"), "no node waits for the others in its preStop hook")
 		}
 
-		h.podWrites = nil
+		h.podWrites, h.podGraces = nil, nil
 		h.now = start.Add(skipPreStopChecksDwell - time.Second)
 		g.Expect(h.pass().RequeueAfter).To(Equal(time.Second))
 		h.expect(busInterNode, "restarts 3 of its 3 nodes together at 2026-12-21T12:00:10Z")
@@ -924,6 +930,9 @@ func TestReconcileMessagingTLS_JointRestart(t *testing.T) {
 		h.pass()
 		h.expect(busInterNode, "restarts 3 of its 3 nodes together")
 		g.Expect(h.podWrites).To(Equal([]string{deleted + "0", deleted + "1", deleted + "2"}))
+		g.Expect(h.podGraces).To(HaveLen(3))
+		g.Expect(h.podGraces).To(HaveEach(HaveValue(BeEquivalentTo(120))),
+			"a hook that reads the old file after all ends within two minutes")
 
 		h.podWrites = nil
 		h.pass()
