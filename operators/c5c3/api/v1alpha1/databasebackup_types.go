@@ -161,7 +161,7 @@ type DatabaseInstanceBackupStatus struct {
 	Dumps []DatabaseDumpStatus `json:"dumps,omitempty"`
 
 	// PreUpgrade is the dump taken for the release the ControlPlane is moving to. It
-	// is removed once every service runs that release.
+	// is removed once every service on the MariaDB was asked for that release.
 	// +optional
 	PreUpgrade *DatabasePreUpgradeStatus `json:"preUpgrade,omitempty"`
 }

@@ -11,7 +11,9 @@ import (
 
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -277,6 +279,25 @@ func TestReadDatabaseServices_ReadError(t *testing.T) {
 	g.Expect(err).To(MatchError(refused))
 	g.Expect(err).To(MatchError(HavePrefix("reading Cinder openstack/controlplane-cinder: ")))
 	g.Expect(states).To(BeNil())
+}
+
+// TestReadDatabaseServices_KindNotServed covers a service whose operator is installed
+// after the ControlPlane.
+func TestReadDatabaseServices_KindNotServed(t *testing.T) {
+	g := NewWithT(t)
+	c := databaseServicesClient(t, interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*cinderv1alpha1.Cinder); ok {
+				return &meta.NoKindMatchError{GroupKind: schema.GroupKind{Kind: "Cinder"}}
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	states, err := readDatabaseServices(t.Context(), c, databaseServicesControlPlane())
+	g.Expect(err).NotTo(HaveOccurred())
+	cinder := databaseServiceNamed(states, "cinder")
+	g.Expect(cinder.child).To(BeNil())
+	g.Expect(cinder.setUp).To(BeFalse())
 }
 
 func TestReleaseOlder(t *testing.T) {

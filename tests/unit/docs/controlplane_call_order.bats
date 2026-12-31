@@ -18,12 +18,13 @@
 #   - the condition table of Step 6 in docs/quick-start-controlplane.md, which
 #     lists the conditions of the aggregate alone
 # check_call_order compares the table's Step column with the calls, then the
-# sentence and the Step 6 table with the table's Sets column. It prints the
-# first entry where each list parts from the one it is compared with, and
-# nothing when all three agree. That the Step 6 table names every entry of
-# subConditionTypes is checked by quick_start_controlplane_nova.bats. The
-# fixture tests prove each check on a scratch tree before the last test runs
-# it on the repository.
+# sentence and the Step 6 table with the table's Sets column. Two steps may
+# set one condition; both lists name it once, where the first of them stands.
+# It prints the first entry where each list parts from the one it is compared
+# with, and nothing when all three agree. That the Step 6 table names every
+# entry of subConditionTypes is checked by quick_start_controlplane_nova.bats.
+# The fixture tests prove each check on a scratch tree before the last test
+# runs it on the repository.
 #
 # Usage: bin/bats tests/unit/docs/controlplane_call_order.bats
 
@@ -92,7 +93,7 @@ check_call_order() {
     echo "no step table in $reconciler"
     return
   fi
-  sets="$(step_table "$reconciler" 4 | grep -vx 'none')"
+  sets="$(step_table "$reconciler" 4 | grep -vx 'none' | awk '!seen[$0]++')"
 
   first_difference "step table row" "$calls" "$steps"
   first_difference "condition sentence entry" "${sets//"$outside"/}" "$(condition_sentence "$crd")"
@@ -255,6 +256,19 @@ check_fixture() {
 | `Outside\2/'
   assert_eq "an OutsideReady row" "Step 6 table row 4: OutsideReady, want nothing" \
     "$(check_fixture "$root")"
+}
+
+@test "a condition two steps set is named once, where the first of them stands" {
+  local root
+  root="$(build_fixture)"
+  rewrite "$root/controller.go" 's/reconcileRefresh/reconcileEarlyOutside/'
+  rewrite "$root/reconciler.md" \
+    's/^| 3 | `reconcileRefresh` | none /| 3 | `reconcileEarlyOutside` | `OutsideReady`, not in `Ready` /'
+  assert_eq "OutsideReady at its second step" \
+    "condition sentence entry 3: GammaReady, want OutsideReady" "$(check_fixture "$root")"
+
+  rewrite "$root/crd.md" 's/`GammaReady`$/`OutsideReady`/; s/^and `OutsideReady`\.$/and `GammaReady`./'
+  assert_eq "OutsideReady at its first step" "" "$(check_fixture "$root")"
 }
 
 @test "the repository's three lists follow the order Reconcile calls the sub-reconcilers in" {

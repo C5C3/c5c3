@@ -35,8 +35,8 @@ import (
 	c5c3metrics "github.com/c5c3/cobaltcore/operators/c5c3/internal/metrics"
 )
 
-// The reasons of DatabaseBackupReady, beside conditionReasonNoManagedDatabase and
-// conditionReasonWaitingForDatabase.
+// The reasons of DatabaseBackupReady, beside conditionReasonNoManagedDatabase,
+// conditionReasonWaitingForDatabase and those of reconcilePreUpgradeBackup.
 const (
 	conditionReasonBackupScheduled             = "BackupScheduled"
 	conditionReasonBackupSuspended             = "BackupSuspended"
@@ -385,6 +385,17 @@ func databaseMovePending(cp *c5c3v1alpha1.ControlPlane) bool {
 	return adoption == nil || adoption.DatabaseMove == nil || adoption.DatabaseMove.SwitchedAt == nil
 }
 
+// recordDatabaseBackup writes status into status.databaseBackups.
+func recordDatabaseBackup(cp *c5c3v1alpha1.ControlPlane, status c5c3v1alpha1.DatabaseInstanceBackupStatus) {
+	for i := range cp.Status.DatabaseBackups {
+		if recorded := &cp.Status.DatabaseBackups[i]; recorded.Namespace == status.Namespace && recorded.Name == status.Name {
+			*recorded = status
+			return
+		}
+	}
+	cp.Status.DatabaseBackups = append(cp.Status.DatabaseBackups, status)
+}
+
 // reconcileDatabaseBackup drives DatabaseBackupReady and status.databaseBackups. For
 // every managed MariaDB with a service that is set up it keeps the volume of the dumps,
 // the CronJob that writes them and the credentials of the bucket, and it reports the
@@ -438,6 +449,10 @@ func (r *ControlPlaneReconciler) reconcileDatabaseBackup(
 	}
 	cp.Status.DatabaseBackups = statuses
 
+	if preUpgradeBackupReported(cp, states) {
+		// reconcilePreUpgradeBackup holds the pass, and its reason says for what.
+		return result, errors.Join(errs...)
+	}
 	message := strings.Join(messages, "; ")
 	switch {
 	case failing != "":
@@ -481,6 +496,12 @@ func (r *ControlPlaneReconciler) reconcileInstanceBackup(
 	ctx context.Context, cp *c5c3v1alpha1.ControlPlane, instance types.NamespacedName, states []databaseServiceState,
 ) (databaseBackupReport, error) {
 	report := databaseBackupReport{status: recordedDatabaseBackup(cp, instance)}
+	awaitsDump := len(servicesAwaitingUpgrade(cp, states, instance)) > 0
+	if !awaitsDump {
+		// The next release change takes a dump of its own, also one to the same release
+		// after a restore.
+		report.status.PreUpgrade = nil
+	}
 	target, problem, err := r.databaseBackupTargetFor(ctx, cp, instance, states)
 	if err != nil || problem != nil {
 		report.problem = problem
@@ -521,6 +542,13 @@ func (r *ControlPlaneReconciler) reconcileInstanceBackup(
 	if err != nil {
 		return report, err
 	}
+	if !awaitsDump {
+		if err := deleteDatabaseJobs(ctx, target.c, jobs, func(j batchv1.Job) bool {
+			return j.Name == databasePreUpgradeJobName(target.Name) && isControlPlaneChild(&j, cp)
+		}); err != nil {
+			return report, err
+		}
+	}
 	if target.settings.S3 == nil && !slices.ContainsFunc(jobs, databaseJobRuns) {
 		if err := deleteDatabaseBackupCredentials(ctx, target.c, cp, instance); err != nil {
 			return report, err
@@ -559,6 +587,21 @@ func databaseJobRuns(j batchv1.Job) bool {
 	return job.TerminalCondition(&j) == ""
 }
 
+// deleteDatabaseJobs deletes the Jobs that match. A dump that is stopped leaves a *.tmp
+// file at most, which the next one removes.
+func deleteDatabaseJobs(ctx context.Context, c client.Client, jobs []batchv1.Job, match func(batchv1.Job) bool) error {
+	for i := range jobs {
+		if !match(jobs[i]) {
+			continue
+		}
+		err := c.Delete(ctx, &jobs[i], client.PropagationPolicy(metav1.DeletePropagationBackground))
+		if client.IgnoreNotFound(err) != nil {
+			return fmt.Errorf("deleting Job %s/%s: %w", jobs[i].Namespace, jobs[i].Name, err)
+		}
+	}
+	return nil
+}
+
 // deleteDatabaseBackupCredentials removes the copy of the bucket credentials beside a
 // MariaDB in another namespace. A Secret of that name this ControlPlane did not write
 // stays.
@@ -593,7 +636,8 @@ func (r *ControlPlaneReconciler) observeDatabaseBackupRun(
 	// CronJob, which is watched. A run that was started by hand and fails changes nothing
 	// there.
 	for i := range jobs {
-		byHand := !slices.ContainsFunc(cronJob.Status.Active, func(ref corev1.ObjectReference) bool { return ref.UID == jobs[i].UID })
+		byHand := metav1.IsControlledBy(&jobs[i], cronJob) &&
+			!slices.ContainsFunc(cronJob.Status.Active, func(ref corev1.ObjectReference) bool { return ref.UID == jobs[i].UID })
 		if databaseJobRuns(jobs[i]) && byHand {
 			report.requeueAfter = databaseGateRequeueAfter
 		}

@@ -11,6 +11,7 @@ import (
 	"reflect"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -118,7 +119,9 @@ func readDatabaseService(
 		state.projected = keystoneImage(cp).Tag
 	}
 
-	if err := reader.Get(ctx, state.name, resource.object); apierrors.IsNotFound(err) {
+	// A kind the cluster does not serve has no resources. Its operator can be installed
+	// after the ControlPlane.
+	if err := reader.Get(ctx, state.name, resource.object); apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
 		return state, nil
 	} else if err != nil {
 		return databaseServiceState{}, fmt.Errorf("reading %s %s: %w", state.kind, state.name, err)

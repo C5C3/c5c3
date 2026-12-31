@@ -5,8 +5,10 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path"
 	"slices"
@@ -19,6 +21,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -26,6 +29,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/job"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
+	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
 )
@@ -118,6 +122,11 @@ func databaseBackupS3SecretName(
 
 func databaseBackupS3CopyName(instance string) string {
 	return instance + databaseBackupSuffix + "-s3"
+}
+
+// databasePreUpgradeJobName names the Job that dumps a MariaDB before a release change.
+func databasePreUpgradeJobName(instance string) string {
+	return naming.BoundedName(instance, databaseBackupSuffix+"-pre-upgrade", validation.DNS1123LabelMaxLength)
 }
 
 // databaseServiceHost is the address that reaches any node of the MariaDB.
@@ -281,6 +290,82 @@ func databaseJobSpec(instance string, pod corev1.PodSpec) batchv1.JobSpec {
 			Spec:       pod,
 		},
 	}
+}
+
+// databasePreUpgradeJob dumps target before a release change. It leaves the upload to the
+// next scheduled run, so a bucket that is down does not hold the change.
+func databasePreUpgradeJob(cp *c5c3v1alpha1.ControlPlane, target *databaseBackupTarget) (*batchv1.Job, error) {
+	env, err := databaseDumpEnv(cp, target.NamespacedName, databaseDumpReasonPreUpgrade,
+		*target.settings.RetentionDays, target.services, target.orders)
+	if err != nil {
+		return nil, err
+	}
+	dump := databaseSQLContainer(target.mariadb, "dump", databaseDumpScript, databaseServiceHost(target.mariadb), env)
+	return &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: databasePreUpgradeJobName(target.Name), Namespace: target.Namespace, Labels: databaseBackupLabels(target.Name),
+		},
+		Spec: databaseJobSpec(target.Name, databaseJobPod(target.mariadb, nil, dump)),
+	}, nil
+}
+
+// databaseJobOutcome is the state of a Job on a backup volume after a pass.
+type databaseJobOutcome struct {
+	// observed is the Job the pass read, nil when there was none.
+	observed *batchv1.Job
+	// started reports that the pass created a Job.
+	started bool
+	// done reports that the Job is complete, and message is what it left.
+	done    bool
+	message string
+	// failed says why the Job failed, and is empty for any other state.
+	failed string
+	// requeueAfter is the time until a failed Job is due again.
+	requeueAfter time.Duration
+}
+
+// runDatabaseJob runs j under rerunKey through job.RunJobWithRerunKeyFunc. A failed Job
+// is deleted once retryDelay has passed since it ended, so a later pass runs it again. c
+// is an uncachedClient, and claim makes a Job the caller's own or refuses one that is not.
+func runDatabaseJob(
+	ctx context.Context, c client.Client, j *batchv1.Job, rerunKey string, retryDelay time.Duration,
+	claim func(client.Object) error,
+) (databaseJobOutcome, error) {
+	done, observed, err := job.RunJobWithRerunKeyFunc(ctx, c, j, rerunKey, claim)
+	failed := errors.Is(err, job.ErrJobFailed)
+	if err != nil && !failed {
+		return databaseJobOutcome{}, fmt.Errorf("running Job %s/%s: %w", j.Namespace, j.Name, err)
+	}
+	outcome := databaseJobOutcome{observed: observed, done: done}
+	if !done && !failed {
+		// A Job that ended under another key was replaced in this pass.
+		outcome.started = observed == nil || !databaseJobRuns(*observed)
+		return outcome, nil
+	}
+	if outcome.message, err = job.TerminationMessage(ctx, c, observed); err != nil {
+		return databaseJobOutcome{}, err
+	}
+	if failed {
+		return outcome.fail(ctx, c, cmp.Or(outcome.message, failedDatabaseJobMessage(observed)), retryDelay)
+	}
+	return outcome, nil
+}
+
+// fail turns the outcome of a Job that ended into a failure for reason, and deletes the
+// Job when another one is due.
+func (o databaseJobOutcome) fail(
+	ctx context.Context, c client.Client, reason string, retryDelay time.Duration,
+) (databaseJobOutcome, error) {
+	o.done, o.failed = false, reason
+	ended := finishedDatabaseJobAt(o.observed)
+	if o.requeueAfter = retryDelay - time.Since(ended.Time); o.requeueAfter > 0 {
+		return o, nil
+	}
+	o.requeueAfter = commonreconcile.RequeueNextPass
+	if err := c.Delete(ctx, o.observed, client.PropagationPolicy(metav1.DeletePropagationBackground)); client.IgnoreNotFound(err) != nil {
+		return o, fmt.Errorf("deleting the failed Job %s/%s: %w", o.observed.Namespace, o.observed.Name, err)
+	}
+	return o, nil
 }
 
 // databaseBackupLabels are the labels of everything that belongs to the backup volume

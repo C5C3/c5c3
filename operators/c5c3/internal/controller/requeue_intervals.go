@@ -47,6 +47,15 @@ const (
 	// child is still converging to Ready.
 	infraRequeueAfter = 15 * time.Second
 
+	// preUpgradeBackupPollInterval is the cadence at which a release change looks at the
+	// dump it waits for. No watch reaches the Job: the operator caches the Jobs of an
+	// adoption alone.
+	preUpgradeBackupPollInterval = 10 * time.Second
+
+	// preUpgradeBackupRetryDelay is the time between a failed dump before a release
+	// change and the next one. It leaves a person the time to read the failed pod.
+	preUpgradeBackupRetryDelay = 5 * time.Minute
+
 	// esoTenantStoreRequeueAfter is the backoff the ESO-tenant-store sub-reconciler
 	// uses while waiting for the per-ControlPlane SecretStore to reach Ready (the
 	// mTLS client cert to be issued and ESO to validate the OpenBao backend). It

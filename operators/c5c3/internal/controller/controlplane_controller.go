@@ -769,9 +769,9 @@ func (r *ControlPlaneReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	// Run the sub-reconcilers in two phases via the shared table-driven chain.
 	//
 	// The blocking prefix — Sizing → Namespaces → CertificateAuthority →
-	// Infrastructure → ESOTenantStore → DBCredentials → AdminPassword → Keystone —
-	// runs through RunPipeline and short-circuits at the first non-zero result or
-	// error, because each step genuinely feeds the next: a later step applying
+	// Infrastructure → ESOTenantStore → DBCredentials → AdminPassword →
+	// PreUpgradeBackup → Keystone — runs through RunPipeline and short-circuits at
+	// the first non-zero result or error, because each step genuinely feeds the next: a later step applying
 	// before its predecessor converged would fail or wedge.
 	//
 	// The tail is a RunSequentialGroup of sixteen members (Adoption,
@@ -880,6 +880,11 @@ func (r *ControlPlaneReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		}},
 		{Name: "AdminPassword", Fn: func(ctx context.Context) (ctrl.Result, error) {
 			return r.reconcileAdminPassword(ctx, &cp)
+		}},
+		// Keystone is the first service to get a new release, so the databases are dumped
+		// here. The step passes at once while no service waits for one.
+		{Name: "PreUpgradeBackup", Fn: func(ctx context.Context) (ctrl.Result, error) {
+			return r.reconcilePreUpgradeBackup(ctx, &cp)
 		}},
 		// Keystone is the first service with an API, so an empty status.apiTLS is filled
 		// here. APITLS moves the phase on after the pipeline.

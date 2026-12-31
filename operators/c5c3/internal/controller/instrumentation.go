@@ -60,11 +60,12 @@ var subReconcilerConditionTypes = map[string]string{
 	// The dumps of the databases, and the TLS state of the databases, of the message bus,
 	// of the service APIs and of the caches, the five conditions of the ControlPlane that
 	// Ready does not aggregate.
-	"DatabaseBackup": conditionTypeDatabaseBackupReady,
-	"DatabaseTLS":    conditionTypeDatabaseTLSReady,
-	"MessagingTLS":   conditionTypeMessagingTLSReady,
-	"APITLS":         conditionTypeAPITLSReady,
-	"CacheTLS":       conditionTypeCacheTLSReady,
+	"PreUpgradeBackup": conditionTypeDatabaseBackupReady,
+	"DatabaseBackup":   conditionTypeDatabaseBackupReady,
+	"DatabaseTLS":      conditionTypeDatabaseTLSReady,
+	"MessagingTLS":     conditionTypeMessagingTLSReady,
+	"APITLS":           conditionTypeAPITLSReady,
+	"CacheTLS":         conditionTypeCacheTLSReady,
 	// The KeystoneService controller's two block legs. The names carry the CR
 	// kind as a prefix because "Catalog" and "ServiceAccounts" already label the
 	// ControlPlane's own legs (the identity row and the registration

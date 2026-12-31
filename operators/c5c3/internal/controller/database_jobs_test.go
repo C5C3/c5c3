@@ -152,6 +152,8 @@ func TestDatabaseBackupNames(t *testing.T) {
 	long := strings.Repeat("d", 60)
 	g.Expect(databaseBackupCronJobName(long)).To(And(HaveLen(52), HaveSuffix("-backup")))
 	g.Expect(databaseBackupCronJobName(long)).NotTo(Equal(databaseBackupCronJobName(long + "x")))
+	g.Expect(databasePreUpgradeJobName(long)).To(And(HaveLen(63), HaveSuffix("-backup-pre-upgrade")))
+	g.Expect(databasePreUpgradeJobName(long)).NotTo(Equal(databasePreUpgradeJobName(long + "x")))
 }
 
 func TestDatabaseDumpEnv_Target(t *testing.T) {
