@@ -1,0 +1,628 @@
+// SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+//
+// SPDX-License-Identifier: Apache-2.0
+
+package controller
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/types"
+)
+
+// databaseScriptStub stands in for the clients of the backup scripts as shell
+// functions, beside databaseDumpStub. The MariaDB is the directory $STUB/db with one
+// directory per schema and one file per table, which mariadb-dump prints and the client of
+// an import writes. A call without MYSQL_PWD fails, and every call appends its arguments to
+// $STUB/argv.
+//
+//   - The bucket is the directory $STUB/bucket. rclone fails with the text of
+//     bucket.fail while that file exists.
+const databaseScriptStub = `
+mariadb() {
+  printf 'mariadb %s\n' "$*" >>"$STUB/argv"
+  [ -n "${MYSQL_PWD:-}" ] || return 9
+  local host='' sql='' one='' schema
+  while [ $# -gt 0 ]; do
+    case $1 in
+      -h) host=$2; shift 2 ;;
+      -e) sql=$2; shift 2 ;;
+      --one-database) one=$2; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  case $sql in
+    'SELECT s.SCHEMA_NAME, COUNT(t.TABLE_NAME)'*)
+      for schema in "$STUB"/db/*/; do
+        schema=${schema%/}
+        printf '%s\t%s\n' "${schema##*/}" "$(ls "$schema" | wc -l | tr -d ' ')"
+      done
+      ;;
+    *) stub_import "$host" "$one" "$sql" ;;
+  esac
+}
+
+stub_import() {
+  echo "stub: unexpected call for $1: $3" >&2
+  return 8
+}
+
+rclone() {
+  printf 'rclone %s\n' "$*" >>"$STUB/argv"
+  if [ -f "$STUB/bucket.fail" ]; then
+    cat "$STUB/bucket.fail" >&2
+    return 1
+  fi
+  case "$1 $3" in
+    'copy '*[!/])
+      echo "stub: a request that fails makes $3 a file" >&2
+      return 9
+      ;;
+  esac
+  if [ "$1" = copy ]; then
+    mkdir -p "$STUB/bucket/${3#:s3:}"
+    cp "$2"/*.sql.gz "$STUB/bucket/${3#:s3:}/"
+  fi
+}
+`
+
+// databaseDumpStub is mariadb-dump. It is a file in $STUB/bin, because the script runs the
+// client through timeout.
+//
+//   - dump-exit is its exit code after its first schema, and dump-truncated makes it end
+//     with 0 before its last line. dump-exit-of and dump-truncated-of name a schema whose
+//     dump alone ends like that.
+//   - dump-hangs-of names a schema whose dump waits for a lock and does not end.
+const databaseDumpStub = `#!/usr/bin/env bash
+printf 'mariadb-dump %s\n' "$*" >>"$STUB/argv"
+[ -n "${MYSQL_PWD:-}" ] || exit 9
+while [ "$1" != --databases ]; do shift; done
+shift
+printf '/*M!999999\\- enable the sandbox mode */ \n-- MariaDB dump 10.20-12.3.3-MariaDB\n'
+for schema in "$@"; do
+  printf 'CREATE DATABASE /*!32312 IF NOT EXISTS*/ \x60%s\x60 /*!40100 DEFAULT CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci */;\n\n' "$schema"
+  printf 'USE \x60%s\x60;\n' "$schema"
+  for table in "$STUB/db/$schema"/*; do
+    if [ -f "$table" ]; then
+      printf 'TABLE %s %s\n' "${table##*/}" "$(cat "$table")"
+    fi
+  done
+  if [ -f "$STUB/dump-exit" ]; then
+    echo "mariadb-dump: Got error: 2013: Lost connection to server during query" >&2
+    exit "$(cat "$STUB/dump-exit")"
+  fi
+  if [ "$(cat "$STUB/dump-exit-of" 2>/dev/null)" = "$schema" ]; then
+    echo "mariadb-dump: Couldn't execute 'SHOW FIELDS FROM v': View 'broken.v' references invalid table(s)" >&2
+    exit 2
+  fi
+  if [ "$(cat "$STUB/dump-hangs-of" 2>/dev/null)" = "$schema" ]; then
+    exec sleep 60
+  fi
+done
+if [ ! -f "$STUB/dump-truncated" ] && [ "$(cat "$STUB/dump-truncated-of" 2>/dev/null)" != "$schema" ]; then
+  printf '\n-- Dump completed on 2026-12-31  2:00:01\n'
+fi
+`
+
+// databaseScriptHost is the harness of the backup scripts: one volume, one MariaDB and
+// one bucket that several runs share.
+type databaseScriptHost struct {
+	t   *testing.T
+	dir string
+}
+
+// databaseScriptRun is the end of one run.
+type databaseScriptRun struct {
+	exit    int
+	output  string
+	message string
+}
+
+// databaseScriptPassword holds a quote, a backslash and the characters a shell
+// expands, so a password that reached an argument or a printed line shows.
+const databaseScriptPassword = `root'pw\"z$HOME`
+
+func newDatabaseScriptHost(t *testing.T) *databaseScriptHost {
+	t.Helper()
+	if err := exec.CommandContext(t.Context(), moveScriptBash, "-c", `[ "${BASH_VERSINFO[0]}" -ge 4 ] && command -v flock`).Run(); err != nil {
+		t.Skipf("%s with bash 4 and flock is unavailable; the backup scripts cannot be exercised here", moveScriptBash)
+	}
+	h := &databaseScriptHost{t: t, dir: t.TempDir()}
+	for _, name := range []string{"volume", "db", "bin"} {
+		NewWithT(t).Expect(os.MkdirAll(filepath.Join(h.dir, name), 0o750)).To(Succeed())
+	}
+	NewWithT(t).Expect(os.WriteFile(filepath.Join(h.dir, "bin", "mariadb-dump"), []byte(databaseDumpStub), 0o700)).To(Succeed()) //nolint:gosec // G306: the script executes it
+	return h
+}
+
+// table creates a table with its rows, and its schema.
+func (h *databaseScriptHost) table(schema, name, rows string) {
+	h.t.Helper()
+	h.write(filepath.Join("db", schema, name), rows)
+}
+
+func (h *databaseScriptHost) write(name, content string) {
+	h.t.Helper()
+	path := filepath.Join(h.dir, name)
+	NewWithT(h.t).Expect(os.MkdirAll(filepath.Dir(path), 0o750)).To(Succeed())
+	NewWithT(h.t).Expect(os.WriteFile(path, []byte(content), 0o600)).To(Succeed())
+}
+
+func (h *databaseScriptHost) remove(name string) {
+	h.t.Helper()
+	NewWithT(h.t).Expect(os.RemoveAll(filepath.Join(h.dir, name))).To(Succeed())
+}
+
+func (h *databaseScriptHost) read(name string) string {
+	h.t.Helper()
+	content, err := os.ReadFile(filepath.Join(h.dir, name)) //nolint:gosec // G304: a file of the test's own directory
+	if errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	NewWithT(h.t).Expect(err).NotTo(HaveOccurred())
+	return string(content)
+}
+
+// volume lists what is on the volume, without the lock file.
+func (h *databaseScriptHost) volume() []string {
+	h.t.Helper()
+	entries, err := os.ReadDir(filepath.Join(h.dir, "volume"))
+	NewWithT(h.t).Expect(err).NotTo(HaveOccurred())
+	var names []string
+	for _, entry := range entries {
+		if entry.Name() != ".lock" {
+			names = append(names, entry.Name())
+		}
+	}
+	return names
+}
+
+// dump puts a dump on the volume.
+func (h *databaseScriptHost) dump(name string, lines ...string) {
+	h.t.Helper()
+	h.write(filepath.Join("volume", name), h.gzip(strings.Join(lines, "\n")+"\n"))
+}
+
+func (h *databaseScriptHost) gzip(content string) string {
+	h.t.Helper()
+	var packed bytes.Buffer
+	writer := gzip.NewWriter(&packed)
+	_, err := writer.Write([]byte(content))
+	NewWithT(h.t).Expect(errors.Join(err, writer.Close())).To(Succeed())
+	return packed.String()
+}
+
+// unpack returns the content of a dump on the volume.
+func (h *databaseScriptHost) unpack(name string) string {
+	h.t.Helper()
+	g := NewWithT(h.t)
+	reader, err := gzip.NewReader(strings.NewReader(h.read(filepath.Join("volume", name))))
+	g.Expect(err).NotTo(HaveOccurred())
+	content, err := io.ReadAll(reader)
+	g.Expect(err).NotTo(HaveOccurred())
+	return string(content)
+}
+
+// command prepares a run of script with env after the stub and prefix.
+func (h *databaseScriptHost) command(ctx context.Context, script, prefix string, env []corev1.EnvVar) (*exec.Cmd, string) {
+	h.t.Helper()
+	run, err := os.MkdirTemp(h.dir, "run-")
+	NewWithT(h.t).Expect(err).NotTo(HaveOccurred())
+	file := filepath.Join(run, "run.sh")
+	NewWithT(h.t).Expect(os.WriteFile(file, []byte(databaseScriptStub+prefix+script), 0o600)).To(Succeed())
+	cmd := exec.CommandContext(ctx, moveScriptBash, "-c", `. "$RUN/run.sh"`) //nolint:gosec // G204: a constant command
+	cmd.Env = []string{
+		"PATH=" + filepath.Join(h.dir, "bin") + ":" + os.Getenv("PATH"), "RUN=" + run, "STUB=" + h.dir, "BACKUP_DIR=" + filepath.Join(h.dir, "volume"),
+		"SCRATCH_DIR=" + run, "TERMINATION_LOG=" + filepath.Join(run, "message"), "IMAGE=mariadb:12.3.3",
+	}
+	for _, v := range env {
+		value := v.Value
+		if v.ValueFrom != nil {
+			value = databaseScriptPassword
+		}
+		cmd.Env = append(cmd.Env, v.Name+"="+value)
+	}
+	return cmd, run
+}
+
+// run runs script with env and reports its end.
+func (h *databaseScriptHost) run(script string, env []corev1.EnvVar) databaseScriptRun {
+	h.t.Helper()
+	res, _ := h.runIn(script, "", env)
+	return res
+}
+
+// runIn is run with shell code before the script. It also returns the scratch directory
+// of the run.
+func (h *databaseScriptHost) runIn(script, prefix string, env []corev1.EnvVar) (databaseScriptRun, string) {
+	h.t.Helper()
+	g := NewWithT(h.t)
+	cmd, dir := h.command(h.t.Context(), script, prefix, env)
+	out, err := cmd.CombinedOutput()
+	relative, relErr := filepath.Rel(h.dir, dir)
+	g.Expect(relErr).NotTo(HaveOccurred())
+	res := databaseScriptRun{output: string(out), message: h.read(filepath.Join(relative, "message"))}
+	if err != nil {
+		var exitErr *exec.ExitError
+		g.Expect(errors.As(err, &exitErr)).To(BeTrue(), "the script must fail by exiting: %v", err)
+		res.exit = exitErr.ExitCode()
+	}
+	g.Expect(h.read("argv")).NotTo(ContainSubstring(databaseScriptPassword), "a password reached an argument")
+	g.Expect(res.output+res.message).NotTo(ContainSubstring(databaseScriptPassword), "a password reached the output")
+	return res, relative
+}
+
+// scriptSummary decodes the message of a dump.
+func scriptSummary(t *testing.T, res databaseScriptRun) databaseDumpSummary {
+	t.Helper()
+	g := NewWithT(t)
+	g.Expect(res.exit).To(BeZero(), res.output)
+	var summary databaseDumpSummary
+	g.Expect(json.Unmarshal([]byte(res.message), &summary)).To(Succeed(), res.message)
+	return summary
+}
+
+// scriptDumpEnv is the environment of a dump of Keystone and Nova, as the operator
+// renders it.
+func scriptDumpEnv(t *testing.T, reason string, orders ...string) []corev1.EnvVar {
+	t.Helper()
+	env, err := databaseDumpEnv(databaseServicesControlPlane(), types.NamespacedName{Namespace: "openstack", Name: "openstack-db"},
+		reason, retentionOf(reason), []databaseServiceState{
+			{service: "keystone", schemas: []string{"keystone"}, installed: "2026.1", asked: "2026.1"},
+			{
+				service: "nova", schemas: []string{"nova_api", "nova", "nova_cell0"},
+				installed: "2026.1", asked: "2026.2", upgrading: true,
+			},
+		}, orders)
+	NewWithT(t).Expect(err).NotTo(HaveOccurred())
+	return append(env, corev1.EnvVar{Name: "TARGET_HOST", Value: "openstack-db.openstack.svc"},
+		corev1.EnvVar{Name: "TARGET_CA", Value: databaseTLSMountPath + "ca.crt"}, secretKeyEnv("TARGET_ROOT_PASSWORD", "root", "password"))
+}
+
+func retentionOf(reason string) int32 {
+	if reason == databaseDumpReasonSafety {
+		return 0
+	}
+	return 14
+}
+
+// withScriptDatabases creates what scriptDumpEnv expects.
+func (h *databaseScriptHost) withScriptDatabases() *databaseScriptHost {
+	h.t.Helper()
+	h.table("mysql", "user", "root")
+	h.table("keystone", "project", "admin")
+	h.table("nova_api", "cell_mappings", "cell0 cell1")
+	h.table("nova", "instances", "one")
+	h.table("nova_cell0", "instances", "none")
+	return h
+}
+
+func TestDatabaseDumpScript(t *testing.T) {
+	g := NewWithT(t)
+	h := newDatabaseScriptHost(t).withScriptDatabases()
+	h.table("tenant", "orders", "42")
+	before := time.Now().UTC().Truncate(time.Second)
+
+	summary := scriptSummary(t, h.run(databaseDumpScript, scriptDumpEnv(t, databaseDumpReasonScheduled, "tenant")))
+
+	g.Expect(summary.File).To(HaveSuffix("-scheduled.sql.gz"))
+	order := strings.TrimSuffix(summary.File, ".sql.gz") + "-order-tenant.sql.gz"
+	g.Expect(h.volume()).To(ConsistOf(summary.File, order))
+	taken, ok := databaseDumpTime(summary.File)
+	g.Expect(ok).To(BeTrue())
+	g.Expect(taken).To(BeTemporally(">=", before))
+	g.Expect(summary.SizeBytes).To(BeEquivalentTo(len(h.read(filepath.Join("volume", summary.File)))))
+	g.Expect(summary.Dumps).To(Equal([]databaseDumpFile{{File: summary.File, SizeBytes: summary.SizeBytes}}), "no restore can pick the file of an order")
+	g.Expect(summary.Missing).To(BeEmpty())
+
+	content := h.unpack(summary.File)
+	first, _, _ := strings.Cut(content, "\n")
+	g.Expect(first).To(Equal(`-- c5c3-database-backup {"version":1,"controlPlane":"openstack/controlplane",` +
+		`"database":"openstack/openstack-db","services":{"keystone":{"release":"2026.1","schemas":["keystone"]},` +
+		`"nova":{"release":"2026.1","target":"2026.2","schemas":["nova_api","nova","nova_cell0"]}}}`))
+	lines := strings.Split(strings.TrimSuffix(content, "\n"), "\n")
+	g.Expect(lines[len(lines)-1]).To(HavePrefix("-- Dump completed"))
+	g.Expect(content).NotTo(ContainSubstring("tenant"), "an import runs the text of this file as root")
+	g.Expect(h.unpack(order)).To(And(ContainSubstring("TABLE orders 42"), Not(ContainSubstring("keystone"))))
+	g.Expect(content).NotTo(ContainSubstring("TABLE user"), "the users of the database are not dumped")
+	g.Expect(h.read("argv")).To(ContainSubstring("mariadb-dump --ssl-ca=" + databaseTLSMountPath + "ca.crt --ssl-verify-server-cert " +
+		"-h openstack-db.openstack.svc -P 3306 -u root --single-transaction --skip-add-locks --skip-no-autocommit " +
+		"--routines --events --databases keystone nova_api nova nova_cell0\n"))
+	g.Expect(h.read("argv")).To(ContainSubstring("--routines --events --databases tenant\n"))
+}
+
+// TestDatabaseDumpScript_OrderThatFails covers an order whose schema mariadb-dump refuses,
+// for example for an invalid view. The services and the other orders are saved.
+func TestDatabaseDumpScript_OrderThatFails(t *testing.T) {
+	for name, marker := range map[string]string{"mariadb-dump fails": "dump-exit-of", "mariadb-dump ended early": "dump-truncated-of"} {
+		t.Run(name, func(t *testing.T) {
+			g := NewWithT(t)
+			h := newDatabaseScriptHost(t).withScriptDatabases()
+			for _, schema := range []string{"broken", "tenant"} {
+				h.table(schema, "orders", "42")
+			}
+			h.write(marker, "broken")
+			res := h.run(databaseDumpScript, scriptDumpEnv(t, databaseDumpReasonPreUpgrade, "broken", "tenant"))
+			summary := scriptSummary(t, res)
+			g.Expect(summary.Missing).To(Equal([]string{"broken"}))
+			g.Expect(res.output).To(ContainSubstring("left out the schema broken of an order"))
+			g.Expect(h.volume()).To(ConsistOf(summary.File, strings.TrimSuffix(summary.File, ".sql.gz")+"-order-tenant.sql.gz"))
+		})
+	}
+}
+
+// TestDatabaseDumpScript_OrderThatHangs covers an order whose owner holds a lock on a table
+// of it. The run gives up on that order before its Job is killed and saves the next one.
+func TestDatabaseDumpScript_OrderThatHangs(t *testing.T) {
+	g := NewWithT(t)
+	end, err := strconv.Atoi(databaseOrdersEndSeconds)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(int64(end)).To(BeNumerically("<", databaseJobDeadlineSeconds))
+
+	h := newDatabaseScriptHost(t).withScriptDatabases()
+	for _, schema := range []string{"locked", "tenant"} {
+		h.table(schema, "orders", "42")
+	}
+	h.write("dump-hangs-of", "locked")
+	// SECONDS is the time since the start of the script.
+	res, _ := h.runIn(databaseDumpScript, fmt.Sprintf("SECONDS=%d\n", end-8), scriptDumpEnv(t, databaseDumpReasonPreUpgrade, "locked", "tenant"))
+	summary := scriptSummary(t, res)
+	g.Expect(summary.Missing).To(Equal([]string{"locked"}))
+	g.Expect(res.output).To(MatchRegexp("left out the schema locked of an order: mariadb-dump did not end within [1-4] seconds"))
+	g.Expect(h.volume()).To(ConsistOf(summary.File, strings.TrimSuffix(summary.File, ".sql.gz")+"-order-tenant.sql.gz"))
+}
+
+func TestDatabaseDumpScript_NothingIsLeftOfABrokenDump(t *testing.T) {
+	for name, tc := range map[string]struct{ file, content, want string }{
+		"mariadb-dump fails":       {file: "dump-exit", content: "2", want: "DumpFailed: mariadb-dump: Got error: 2013"},
+		"mariadb-dump ended early": {file: "dump-truncated", want: "DumpIncomplete: "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewWithT(t)
+			h := newDatabaseScriptHost(t).withScriptDatabases()
+			h.write(tc.file, tc.content)
+			res := h.run(databaseDumpScript, scriptDumpEnv(t, databaseDumpReasonScheduled))
+			g.Expect(res.exit).To(Equal(1), res.output)
+			g.Expect(res.message).To(HavePrefix(tc.want))
+			g.Expect(h.volume()).To(BeEmpty())
+
+			h.remove(tc.file)
+			scriptSummary(t, h.run(databaseDumpScript, scriptDumpEnv(t, databaseDumpReasonScheduled)))
+			g.Expect(h.volume()).To(HaveLen(1))
+		})
+	}
+}
+
+// TestDatabaseDumpScript_LeftoverOfAKilledRun covers a file no run could clean up.
+func TestDatabaseDumpScript_LeftoverOfAKilledRun(t *testing.T) {
+	g := NewWithT(t)
+	h := newDatabaseScriptHost(t).withScriptDatabases()
+	h.write("volume/20261230T020000Z-scheduled.sql.gz.tmp", "half")
+	h.write("volume/20261230T020000Z-scheduled.sql.gz.fetch", "a download of a restore")
+	summary := scriptSummary(t, h.run(databaseDumpScript, scriptDumpEnv(t, databaseDumpReasonScheduled)))
+	g.Expect(h.volume()).To(ConsistOf(summary.File, "20261230T020000Z-scheduled.sql.gz.fetch"))
+}
+
+func TestDatabaseDumpScript_Schemas(t *testing.T) {
+	emptied := func(h *databaseScriptHost) { h.remove("db/nova_cell0/instances") }
+	absent := func(h *databaseScriptHost) { h.remove("db/nova_cell0") }
+	for name, mutate := range map[string]func(*databaseScriptHost){"absent": absent, "without a table": emptied} {
+		t.Run("a schema of a service "+name, func(t *testing.T) {
+			g := NewWithT(t)
+			h := newDatabaseScriptHost(t).withScriptDatabases()
+			mutate(h)
+			res := h.run(databaseDumpScript, scriptDumpEnv(t, databaseDumpReasonPreUpgrade))
+			g.Expect(res.exit).To(Equal(1), res.output)
+			g.Expect(res.message).To(Equal("SchemaMissing: nova_cell0"))
+			g.Expect(h.volume()).To(BeEmpty())
+		})
+		t.Run("a safety dump with a schema "+name, func(t *testing.T) {
+			g := NewWithT(t)
+			h := newDatabaseScriptHost(t).withScriptDatabases()
+			mutate(h)
+			summary := scriptSummary(t, h.run(databaseDumpScript, scriptDumpEnv(t, databaseDumpReasonSafety)))
+			g.Expect(summary.Missing).To(Equal([]string{"nova_cell0"}))
+			content := h.unpack(summary.File)
+			g.Expect(content).To(HavePrefix(`-- c5c3-database-backup {"version":1,"controlPlane":"openstack/controlplane",` +
+				`"database":"openstack/openstack-db","services":{"keystone":{"release":"2026.1","schemas":["keystone"]}}}` + "\n"))
+			g.Expect(content).To(ContainSubstring("TABLE cell_mappings"), "what is left of the service is saved")
+		})
+	}
+
+	t.Run("a schema of an order", func(t *testing.T) {
+		g := NewWithT(t)
+		h := newDatabaseScriptHost(t).withScriptDatabases()
+		h.write("db/empty/.keep", "")
+		orders := []string{"empty"}
+		for i := range 12 {
+			orders = append(orders, fmt.Sprintf("gone_%02d", i))
+		}
+		summary := scriptSummary(t, h.run(databaseDumpScript, scriptDumpEnv(t, databaseDumpReasonScheduled, orders...)))
+		g.Expect(summary.Missing).To(Equal(orders[1:11]))
+		g.Expect(summary.MissingCount).To(Equal(12))
+		g.Expect(h.unpack(strings.TrimSuffix(summary.File, ".sql.gz") + "-order-empty.sql.gz")).To(ContainSubstring("USE `empty`"))
+	})
+
+	t.Run("a safety dump without anything to save", func(t *testing.T) {
+		g := NewWithT(t)
+		h := newDatabaseScriptHost(t)
+		h.table("mysql", "user", "root")
+		res := h.run(databaseDumpScript, scriptDumpEnv(t, databaseDumpReasonSafety))
+		g.Expect(res.message).To(HavePrefix(`{"file":"",`))
+		g.Expect(scriptSummary(t, res).Missing).To(Equal([]string{"keystone", "nova_api", "nova", "nova_cell0"}))
+		g.Expect(h.volume()).To(BeEmpty())
+	})
+}
+
+func TestDatabaseDumpScript_Retention(t *testing.T) {
+	const (
+		newest   = "20261115T020000Z-scheduled.sql.gz"
+		edge     = "20261101T020000Z-pre-upgrade.sql.gz"
+		expired  = "20261101T015959Z-safety.sql.gz"
+		tenant   = "20261101T020000Z-pre-upgrade-order-tenant.sql.gz"
+		ancient  = "20250101T020000Z-scheduled.sql.gz"
+		somebody = "notes.sql.gz"
+	)
+	fill := func(h *databaseScriptHost) {
+		for _, name := range []string{newest, edge, tenant, expired, ancient, somebody} {
+			h.dump(name, "x")
+		}
+		h.dump("20250101T020000Z-scheduled-order-tenant.sql.gz", "x")
+	}
+
+	t.Run("counts back from the newest dump", func(t *testing.T) {
+		g := NewWithT(t)
+		h := newDatabaseScriptHost(t).withScriptDatabases()
+		fill(h)
+		h.write("dump-exit", "2")
+		for range 2 {
+			g.Expect(h.run(databaseDumpScript, scriptDumpEnv(t, databaseDumpReasonScheduled)).exit).To(Equal(1))
+			g.Expect(h.volume()).To(ConsistOf(newest, edge, tenant, somebody), "the file of an order goes with its dump")
+		}
+	})
+
+	t.Run("keeps the only dump", func(t *testing.T) {
+		g := NewWithT(t)
+		h := newDatabaseScriptHost(t).withScriptDatabases()
+		h.dump(ancient, "x")
+		h.write("dump-exit", "2")
+		g.Expect(h.run(databaseDumpScript, scriptDumpEnv(t, databaseDumpReasonScheduled)).exit).To(Equal(1))
+		g.Expect(h.volume()).To(Equal([]string{ancient}))
+	})
+
+	t.Run("a safety dump deletes none", func(t *testing.T) {
+		g := NewWithT(t)
+		h := newDatabaseScriptHost(t).withScriptDatabases()
+		fill(h)
+		scriptSummary(t, h.run(databaseDumpScript, scriptDumpEnv(t, databaseDumpReasonSafety)))
+		g.Expect(h.volume()).To(HaveLen(8))
+	})
+}
+
+func TestDatabaseDumpScript_SummaryIsBounded(t *testing.T) {
+	g := NewWithT(t)
+	h := newDatabaseScriptHost(t).withScriptDatabases()
+	var names []string
+	for day := 1; day <= 25; day++ {
+		names = append(names, fmt.Sprintf("202611%02dT020000Z-pre-upgrade.sql.gz", day))
+		h.dump(names[len(names)-1], "x")
+	}
+	orders := make([]string, 0, 30)
+	for i := range 30 {
+		orders = append(orders, fmt.Sprintf("o%02d_%s", i, strings.Repeat("x", 60)))
+	}
+	env := scriptDumpEnv(t, databaseDumpReasonSafety, orders...)
+	res := h.run(databaseDumpScript, env)
+	summary := scriptSummary(t, res)
+	g.Expect(len(res.message)).To(BeNumerically("<", 4096))
+	g.Expect(summary.MissingCount).To(Equal(30))
+	g.Expect(summary.Dumps).To(HaveLen(20))
+	listed := make([]string, 0, len(summary.Dumps))
+	for _, dump := range summary.Dumps {
+		listed = append(listed, dump.File)
+	}
+	slices.Reverse(names)
+	g.Expect(listed).To(Equal(append([]string{summary.File}, names[:19]...)))
+}
+
+// TestDatabaseDumpScript_Lock covers the volume lock: a second run waits, a killed
+// holder leaves no lock behind, and an image without flock is named.
+func TestDatabaseDumpScript_Lock(t *testing.T) {
+	// hold keeps the lock until the file release exists.
+	const hold = `exec 8>"$BACKUP_DIR/.lock"; flock 8; : >"$STUB/held"; while [ ! -e "$STUB/release" ]; do sleep 0.05; done`
+	holder := func(g Gomega, h *databaseScriptHost, ctx context.Context) *exec.Cmd {
+		cmd, _ := h.command(ctx, hold, "", nil)
+		g.Expect(cmd.Start()).To(Succeed())
+		g.Eventually(func() error { _, err := os.Stat(filepath.Join(h.dir, "held")); return err }, "10s", "20ms").Should(Succeed())
+		return cmd
+	}
+	for name, end := range map[string]func(*databaseScriptHost, context.CancelFunc){
+		"the holder ends":   func(h *databaseScriptHost, _ context.CancelFunc) { h.write("release", "") },
+		"the holder killed": func(_ *databaseScriptHost, kill context.CancelFunc) { kill() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewWithT(t)
+			h := newDatabaseScriptHost(t).withScriptDatabases()
+			ctx, kill := context.WithCancel(t.Context())
+			defer kill()
+			first := holder(g, h, ctx)
+
+			second, _ := h.command(t.Context(), databaseDumpScript, "", scriptDumpEnv(t, databaseDumpReasonScheduled))
+			g.Expect(second.Start()).To(Succeed())
+			g.Consistently(h.volume, "500ms", "50ms").Should(BeEmpty())
+			g.Expect(h.read("argv")).To(BeEmpty(), "the run talks to nobody before it has the lock")
+
+			end(h, kill)
+			_ = first.Wait()
+			g.Expect(second.Wait()).To(Succeed())
+			g.Expect(h.volume()).To(HaveLen(1))
+		})
+	}
+
+	t.Run("no flock in the image", func(t *testing.T) {
+		g := NewWithT(t)
+		h := newDatabaseScriptHost(t).withScriptDatabases()
+		const without = `command() { if [ "$2" = flock ]; then return 1; fi; builtin command "$@"; }` + "\n"
+		res, _ := h.runIn(databaseDumpScript, without, scriptDumpEnv(t, databaseDumpReasonScheduled))
+		g.Expect(res.exit).To(Equal(1))
+		g.Expect(res.message).To(HavePrefix("LockUnavailable: the MariaDB image mariadb:12.3.3 has no flock"))
+		g.Expect(h.volume()).To(BeEmpty())
+	})
+}
+
+// scheduledRun is one run of the CronJob with s3: the dump, and the upload in the same
+// scratch directory when the dump succeeded.
+func (h *databaseScriptHost) scheduledRun(remote string) databaseScriptRun {
+	h.t.Helper()
+	res, scratch := h.runIn(databaseDumpScript, "", scriptDumpEnv(h.t, databaseDumpReasonScheduled))
+	if res.exit != 0 {
+		return res
+	}
+	h.write("summary-of-the-dump", res.message)
+	prefix := `cp "$STUB/` + scratch + `/summary.json" "$SCRATCH_DIR/"` + "\n"
+	upload, _ := h.runIn(databaseUploadScript, prefix, []corev1.EnvVar{{Name: "BACKUP_REMOTE", Value: ":s3:" + remote}})
+	return upload
+}
+
+func TestDatabaseUploadScript(t *testing.T) {
+	const remote = "backups/lab/openstack/openstack-db"
+	g := NewWithT(t)
+	h := newDatabaseScriptHost(t).withScriptDatabases()
+	h.write("bucket.fail", "Failed to copy: connection refused")
+
+	// The bucket is down: the dumps that hold somebody up are complete all the same.
+	preUpgrade := scriptSummary(t, h.run(databaseDumpScript, scriptDumpEnv(t, databaseDumpReasonPreUpgrade))).File
+	safety := scriptSummary(t, h.run(databaseDumpScript, scriptDumpEnv(t, databaseDumpReasonSafety))).File
+	failed := h.scheduledRun(remote)
+	g.Expect(failed.exit).To(Equal(1))
+	g.Expect(failed.message).To(HavePrefix("UploadFailed: Failed to copy: connection refused"))
+	kept := h.volume()
+	g.Expect(kept).To(HaveLen(3))
+	g.Expect(kept).To(ContainElements(preUpgrade, safety))
+
+	h.remove("bucket.fail")
+	uploaded := scriptSummary(t, h.scheduledRun(remote))
+	g.Expect(uploaded.File).To(HaveSuffix("-scheduled.sql.gz"))
+	g.Expect(uploaded.Dumps).To(HaveLen(4))
+	g.Expect(h.read("summary-of-the-dump")).To(ContainSubstring(uploaded.File), "the upload repeats the summary of the dump")
+	entries, err := os.ReadDir(filepath.Join(h.dir, "bucket", remote))
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(entries).To(HaveLen(4))
+	g.Expect(h.read("argv")).To(ContainSubstring("rclone copy " + filepath.Join(h.dir, "volume") + " :s3:" + remote + "/ --include /*.sql.gz\n"))
+}
