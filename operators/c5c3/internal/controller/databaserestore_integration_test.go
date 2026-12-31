@@ -8,15 +8,20 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
 	esov1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
+	orcv1alpha1 "github.com/k-orc/openstack-resource-controller/v3/api/v1alpha1"
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -87,11 +92,37 @@ func (r *databaseRestoreRun) report(key client.ObjectKey, conditionType string, 
 	}, itEventuallyTimeout, itPollInterval).Should(Succeed())
 }
 
+// settleKORC writes the conditions of every K-ORC resource that has no Progressing, as
+// K-ORC does when it has looked at one.
+func (r *databaseRestoreRun) settleKORC() {
+	r.t.Helper()
+	g := NewGomegaWithT(r.t)
+	for _, list := range []client.ObjectList{
+		&orcv1alpha1.ApplicationCredentialList{}, &orcv1alpha1.UserList{}, &orcv1alpha1.DomainList{}, &orcv1alpha1.RegionList{},
+		&orcv1alpha1.ServiceList{}, &orcv1alpha1.EndpointList{},
+	} {
+		g.Expect(r.c.List(r.ctx, list, client.InNamespace(r.key.Namespace))).To(Succeed())
+		g.Expect(meta.EachListItem(list, func(item runtime.Object) error {
+			if meta.FindStatusCondition(item.(orcv1alpha1.ObjectWithConditions).GetConditions(), orcv1alpha1.ConditionProgressing) != nil {
+				return nil
+			}
+			patch, err := json.Marshal(map[string]any{"status": map[string]any{"conditions": []metav1.Condition{
+				{Type: orcv1alpha1.ConditionAvailable, Status: metav1.ConditionTrue, Reason: "Success", LastTransitionTime: metav1.Now()},
+				{Type: orcv1alpha1.ConditionProgressing, Status: metav1.ConditionFalse, Reason: "Success", LastTransitionTime: metav1.Now()},
+			}}})
+			if err != nil {
+				return err
+			}
+			return client.IgnoreNotFound(r.c.Status().Patch(r.ctx, item.(client.Object), client.RawPatch(types.MergePatchType, patch)))
+		})).To(Succeed())
+	}
+}
+
 // TestIntegration_DatabaseRestore_Restores restores a Keystone against a real API server.
 // It covers what a fake client cannot: the partial apply of spec.suspend beside the
-// projection of the ControlPlane, a release and conditions the schema of Keystone accepts,
-// a Deployment that stays until its pods have ended, and the ControlPlane, which suspends
-// its schedule because the restore appears.
+// projection of the ControlPlane, statuses the schemas of Keystone and K-ORC accept, a
+// Deployment that stays until its pods have ended, and the ControlPlane, which suspends
+// its schedule because the restore appears and replaces the admin credential.
 func TestIntegration_DatabaseRestore_Restores(t *testing.T) {
 	testutil.SkipIfEnvTestUnavailable(t)
 	g := NewGomegaWithT(t)
@@ -181,6 +212,37 @@ func TestIntegration_DatabaseRestore_Restores(t *testing.T) {
 	g.Expect(keystone.Spec).To(Equal(*projected))
 	g.Expect(keystone.Annotations).NotTo(HaveKey(databaseRestoreMark))
 	run.report(keystoneKey, conditionTypeReady, metav1.ConditionTrue)
+
+	cp := integrationMinimalControlPlane(cpKey.Name, cpKey.Namespace)
+	credential := &orcv1alpha1.ApplicationCredential{}
+	credentialKey := client.ObjectKey{Namespace: cpKey.Namespace, Name: adminAppCredentialName(cp)}
+	g.Expect(c.Get(ctx, credentialKey, credential)).To(Succeed())
+	adopted := credential.UID
+	run.until(conditionTypeAccountsRepaired, "AdoptingAdminCredential")
+	g.Expect(c.Get(ctx, credentialKey, credential)).To(Succeed())
+	g.Expect(credential.UID).To(Equal(adopted))
+	run.settleKORC()
+	run.until(conditionTypeAccountsRepaired, "RemintingAdminCredential")
+	g.Eventually(func(g Gomega) {
+		run.until(conditionTypeAccountsRepaired, "RemintingAdminCredential")
+		g.Expect(c.Get(ctx, credentialKey, credential)).To(Succeed())
+		g.Expect(credential.UID).NotTo(Equal(adopted))
+	}, itEventuallyTimeout, itPollInterval).Should(Succeed(), "the ControlPlane replaces the credential of the dump")
+	reminted := credential.UID
+	simulateApplicationCredentialAvailableWhenPresent(t, ctx, c, credentialKey)
+	run.settleKORC()
+	simulateCloudsYamlMaterializedWhenPresent(t, ctx, c, cp)
+	run.until(conditionTypeAccountsRepaired, "RereadingAccounts")
+	g.Eventually(func(g Gomega) {
+		run.settleKORC()
+		_, err := run.reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: run.key})
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(c.Get(ctx, run.key, restore)).To(Succeed())
+		g.Expect(conditions.GetCondition(restore.Status.Conditions, conditionTypeAccountsRepaired)).To(
+			HaveField("Status", metav1.ConditionTrue))
+	}, itEventuallyTimeout, itPollInterval).Should(Succeed())
+	g.Expect(c.Get(ctx, credentialKey, credential)).To(Succeed())
+	g.Expect(credential.UID).To(Equal(reminted), "one new credential")
 	restore = run.until(conditionTypeReady, conditionReasonRestoreCompleted)
 	g.Expect(restore.Status.FinishedAt).NotTo(BeNil())
 

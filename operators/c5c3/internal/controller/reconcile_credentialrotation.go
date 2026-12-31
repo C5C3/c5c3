@@ -209,7 +209,7 @@ func (r *CredentialRotationReconciler) Reconcile(ctx context.Context, req ctrl.R
 	// Perform the nudge: clear the password-hash annotation so reconcileKORC
 	// deletes+recreates the AC (the re-mint) on its next pass. Clearing (vs
 	// deleting the key) keeps the AC CR schema-valid and the change minimal.
-	if err := r.clearPasswordHashAnnotation(ctx, ac); err != nil {
+	if err := clearPasswordHashAnnotation(ctx, r.Client, ac); err != nil {
 		return ctrl.Result{}, fmt.Errorf("clearing password-hash annotation to nudge re-mint: %w", err)
 	}
 	if r.Recorder != nil {
@@ -511,14 +511,14 @@ func (r *CredentialRotationReconciler) passwordHashChanged(
 // reconcileKORC re-mints on its next pass. It is a no-op (no Update) when the
 // annotation is already empty/absent so a repeated reconcile does not churn the
 // object.
-func (r *CredentialRotationReconciler) clearPasswordHashAnnotation(
-	ctx context.Context, ac *orcv1alpha1.ApplicationCredential,
+func clearPasswordHashAnnotation(
+	ctx context.Context, c client.Client, ac *orcv1alpha1.ApplicationCredential,
 ) error {
 	if ac.Annotations == nil || ac.Annotations[adminPasswordHashAnnotation] == "" {
 		return nil
 	}
 	ac.Annotations[adminPasswordHashAnnotation] = ""
-	return r.Update(ctx, ac)
+	return c.Update(ctx, ac)
 }
 
 // finish sets the Ready condition + ObservedGeneration and persists status,

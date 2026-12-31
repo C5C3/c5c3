@@ -50,13 +50,14 @@ const (
 	conditionTypeServicesStopped   = "ServicesStopped"
 	conditionTypeSafetyBackupReady = "SafetyBackupReady"
 	conditionTypeDataImported      = "DataImported"
+	conditionTypeAccountsRepaired  = "AccountsRepaired"
 	conditionTypeServicesStarted   = "ServicesStarted"
 )
 
 // databaseRestoreConditionTypes lists them in the order a restore goes through them.
 var databaseRestoreConditionTypes = []string{
 	conditionTypeDumpsVerified, conditionTypeServicesStopped, conditionTypeSafetyBackupReady,
-	conditionTypeDataImported, conditionTypeServicesStarted,
+	conditionTypeDataImported, conditionTypeAccountsRepaired, conditionTypeServicesStarted,
 }
 
 // The reasons of Ready that no other condition carries.
@@ -86,16 +87,20 @@ const (
 	conditionReasonSafetyBackupReady      = "SafetyBackupReady"
 	conditionReasonSafetyBackupSkipped    = "SafetyBackupSkipped"
 	conditionReasonDataImported           = "DataImported"
+	conditionReasonAccountsRepaired       = "AccountsRepaired"
+	conditionReasonKeystoneNotRestored    = "KeystoneNotRestored"
 	conditionReasonServicesStarted        = "ServicesStarted"
 )
 
-// The reasons a restore waits with after its check.
+// The reasons a restore waits with after its check. While the accounts are repaired the
+// reason is the phase in status.accountRepair.
 const (
 	conditionReasonStoppingServices              = "StoppingServices"
 	conditionReasonSafetyBackupRunning           = "SafetyBackupRunning"
 	conditionReasonImportingData                 = "ImportingData"
 	conditionReasonImportFailed                  = "ImportFailed"
 	conditionReasonWaitingForDatabaseCredentials = "WaitingForDatabaseCredentials"
+	conditionReasonAccountRepairFailed           = "AccountRepairFailed"
 	conditionReasonStartingServices              = "StartingServices"
 	conditionReasonServiceStaysSuspended         = "ServiceStaysSuspended"
 )
@@ -254,6 +259,8 @@ func (p *databaseRestorePass) advance(ctx context.Context) (ctrl.Result, error) 
 			databaseRestoreStep{conditionTypeServicesStopped, p.stopServices},
 			databaseRestoreStep{conditionTypeSafetyBackupReady, p.saveData},
 			databaseRestoreStep{conditionTypeDataImported, p.importData},
+			databaseRestoreStep{conditionTypeAccountsRepaired, p.startKeystone},
+			databaseRestoreStep{conditionTypeAccountsRepaired, p.repairAccounts},
 			databaseRestoreStep{conditionTypeServicesStarted, p.startServices})
 	}
 	for i, step := range steps {

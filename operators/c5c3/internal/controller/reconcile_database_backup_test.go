@@ -65,6 +65,7 @@ func newDatabaseBackupHarness(
 	registerServiceKinds(t, s)
 	h := &databaseBackupHarness{WithT: NewWithT(t), t: t, cp: cp, events: record.NewFakeRecorder(50), calls: &interceptor.Funcs{}}
 	subresources := append(databaseServiceChildren(cp, ""), &c5c3v1alpha1.ControlPlane{}, &c5c3v1alpha1.DatabaseRestore{})
+	subresources = append(subresources, accountResources()...)
 	build := func(objs []client.Object) client.Client {
 		return interceptor.NewClient(
 			fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).WithStatusSubresource(subresources...).Build(),
@@ -86,6 +87,14 @@ func newDatabaseBackupHarness(
 						return h.calls.Apply(ctx, c, obj, opts...)
 					}
 					return c.Apply(ctx, obj, opts...)
+				},
+				SubResourcePatch: func(
+					ctx context.Context, c client.Client, subResource string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption,
+				) error {
+					if h.calls.SubResourcePatch != nil {
+						return h.calls.SubResourcePatch(ctx, c, subResource, obj, patch, opts...)
+					}
+					return c.SubResource(subResource).Patch(ctx, obj, patch, opts...)
 				},
 			})
 	}
