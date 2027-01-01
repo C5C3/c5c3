@@ -161,7 +161,7 @@ kinds (`ClusterSecretStore` and `SecretStore`):
 | `NeutronMetadataAgent` | `Watches()` | Per-CR fan-out via `neutronMetadataAgentToControlPlaneMapper`, waking every ControlPlane with `services.nova` and `services.neutron` whose OVN central namespace is the agent's namespace. Agents are user-authored and only read, for the clusters the metadata shared secret is copied to, so they carry no owner reference. `neutronMetadataAgentDeliveryPredicate` admits an agent being created, deleted or starting to be deleted, and a change of `spec.novaMetadata.sharedSecretRef.name`; status writes and generic events are dropped. The leg sits behind the discovery probe with the other neutron-operator kinds |
 | `OVNCentral` | `Watches()` | Per-CR fan-out via `ovnCentralToControlPlaneMapper`. The central is deployed outside the plane and only named by `spec.services.neutron.ovn.centralRef`, so it carries no owner reference an `Owns()` could match; the leg re-runs `reconcileOVN` when the central's status moves instead of waiting for the periodic requeue. The ovn-operator is installed only for a plane that runs a network service, so the leg sits behind the discovery probe with the other sibling-operator kinds |
 | `PodDisruptionBudget` | `Owns()` | Restores the budget of a managed bus of several brokers (`ensureRabbitMQBudget`) when it is deleted or edited. The watch is unconditional: every cluster serves `policy/v1` |
-| `Issuer` (unstructured `issuerGVK`) | `Owns()` | Restores a deleted or edited Issuer of the internal CA. Owned as `*unstructured.Unstructured`, like the `Certificate` kind, so the operator takes no cert-manager Go dependency. A named issuer is no child and has no watch: while it is missing or not ready, `reconcileCertificateAuthority` reads it again every 15 seconds |
+| `Issuer` (unstructured `issuerGVK`) | `Owns()` | Restores a deleted or edited Issuer of the internal CA, and of the [console CA](#the-console-ca) of a Nova in the ControlPlane's namespace. Owned as `*unstructured.Unstructured`, like the `Certificate` kind, so the operator takes no cert-manager Go dependency. A named issuer is no child and has no watch: while it is missing or not ready, `reconcileCertificateAuthority` reads it again every 15 seconds |
 | `CronJob` | `Owns()` + cross-namespace `Watches()` | Re-reconciles when the schedule of a database dump changes. The CronJob controller reports the end of each run it started in the status of the CronJob, and that is how a run reaches `status.databaseBackups`: its Job carries no adoption-check label, so it is not in the cache |
 | `DatabaseRestore` | `Watches()` | Per-CR via `databaseRestoreToControlPlaneMapper`, to the ControlPlane its `spec.controlPlaneRef` names in the same namespace. A person authors the CR, so it has no owner reference. The ControlPlane suspends the dumps for it, holds the database TLS, the API TLS and the cache TLS, and starts the services that are restored |
 | `SizingProfile` | `Watches()` | Per-CR fan-out via `sizingProfileToControlPlaneMapper`, which lists every ControlPlane and enqueues those whose `spec.sizing.profileRef.name` names the event's profile. The kind is cluster-scoped and only referenced, so it carries no owner reference an `Owns()` could match. The watch is unconditional, because the CRD ships in the c5c3 chart; a List error is logged and drops the event. |
@@ -384,7 +384,8 @@ broker user of the compute clusters ([reconcileNova](#reconcilenova)).
 
 The `issuers` and `clusterissuers` grants serve `reconcileCertificateAuthority`:
 it creates the Issuers of the internal CA, deletes them once
-`spec.certificateAuthority` names an issuer, and reads that issuer.
+`spec.certificateAuthority` names an issuer, and reads that issuer. `reconcileNova`
+creates the Issuers of the [console CA](#the-console-ca) with the first one.
 
 The `CredentialRotationReconciler` markers (in
 `reconcile_credentialrotation.go`) are scoped tighter — it never mints, so it
@@ -545,7 +546,7 @@ holds the pass, and row 26 in every other pass.
 | 19 | `reconcileOVN` | `OVNReady` | nothing | Reads the `OVNCentral` that `services.neutron.ovn.centralRef` names and mirrors its readiness. Writes nothing | 15s while the central is not usable |
 | 20 | `reconcileNeutron` | `NeutronReady` | `KeystoneReady`, `OVNReady`. Then the message bus delivered into its namespace, its registration's `AccountReady` (and the notifier's while Nova is set) and its DB credential | Delivers the bus, projects the registrations, the DB credential and the Neutron child | 5s gated, 15s bus or child, 10s registration or DB credential |
 | 21 | `reconcileCinder` | `CinderReady` | `KeystoneReady`. Then the bus, its registration's `AccountReady` and its DB credential | Delivers the bus, projects the registration, the DB credential, the `CinderBackend` and `CinderBackupBackend` satellites and the Cinder child | 5s gated, 15s bus or child, 10s registration or DB credential |
-| 22 | `reconcileNova` | `NovaReady` | `KeystoneReady`, `PlacementReady`. Then the bus, its registration's `AccountReady` and its two DB credentials | Delivers the bus and the endpoint CA bundle, projects the registration, the two DB credentials, the metadata shared secret and the Nova child, then the hypervisor operator's account when it is set | 5s gated, 15s bus or child, 10s registration or DB credential |
+| 22 | `reconcileNova` | `NovaReady` | `KeystoneReady`, `PlacementReady`. Then the bus, its registration's `AccountReady` and its two DB credentials | Delivers the bus and the endpoint CA bundle, projects the registration, the two DB credentials, the metadata shared secret, the console CA and the Nova child, then the hypervisor operator's account when it is set | 5s gated, 15s bus or child, 10s registration or DB credential |
 | 23 | `reconcileServiceAccounts` | `ServiceAccountsReady` | nothing | Folds the `Ready` of the registrations the legs projected, up to eight | 10s while one is not Ready |
 | 24 | `reconcileRegistrationTenantStores` | `RegistrationTenantStoresReady` | nothing | Provisions the tenant-store trio in each allowlisted namespace that holds a registration. `True/NoRegistrationNamespaces` when there is none | 10s while a store is not Ready |
 | 25 | `reconcileNamespaceAssignments` | `NamespaceAssignmentsReady` | nothing | Reports every `spec.namespaceAssignments` entry in `status.namespaceAssignments`. `True/NoNamespaceAssignments` when there is none | 1m while an entry is not `Assigned` |
@@ -3958,10 +3959,10 @@ unowned, and the finalizer sweeps it by those labels.
 
 | Aspect | Value |
 | --- | --- |
-| File | `reconcile_nova.go`, `reconcile_service_messaging.go`, `reconcile_nova_dbcredentials.go`, `reconcile_nova_metadata_secret.go`, `reconcile_nova_remote_compute.go`, `nova_remote_broker_user.go`, `reconcile_nova_hypervisor_operator.go`, `reconcile_nova_metadata_agent.go`, `reconcile_error_tracking.go` |
+| File | `reconcile_nova.go`, `reconcile_service_messaging.go`, `reconcile_nova_dbcredentials.go`, `reconcile_nova_metadata_secret.go`, `reconcile_console_ca.go`, `reconcile_nova_remote_compute.go`, `nova_remote_broker_user.go`, `reconcile_nova_hypervisor_operator.go`, `reconcile_nova_metadata_agent.go`, `reconcile_error_tracking.go` |
 | Condition | `NovaReady` |
 | Gate | `KeystoneReady == True` (Nova validates every token against the Keystone child), `PlacementReady == True` (the conductor claims every instance's resources in Placement before it boots) **and** the `AccountReady` of the `KeystoneService` registration it projects (see [Built-in service registrations](#built-in-service-registrations)). Neutron and Glance are required at admission but gate nothing here, and Cinder and Barbican are optional siblings |
-| Projects / Owns | one `Nova` child named `{controlplane.Name}-nova` (`novaNameSuffix`) in `cp.NovaNamespace()`; the bus delivery beside it, a `{controlplane.Name}-nova-messaging` Secret, or `{controlplane.Name}-nova-messaging-tls` for the TLS address of a managed bus (key `transport_url`), and, only while Nova connects with TLS, a `{controlplane.Name}-nova-messaging-ca` Secret (key `ca.crt`); only while `services.nova.remoteCompute` is set, a `{controlplane.Name}-nova-remote-messaging` Secret (key `transport_url`) carrying the bus URL of the compute clusters, beside a managed bus the password Secret, the `User` and the `Permission` of their broker user in the ControlPlane's namespace, all named `{controlplane.Name}-nova-remote-compute`, and, only while that block also sets `endpointCABundleSecretRef`, a `{controlplane.Name}-nova-remote-endpoint-ca` Secret (key `ca.crt`) carrying the handed bundle; the `{controlplane.Name}-nova` `KeystoneService` registration; the generated metadata shared secret, an ESO `Password` generator and an `ExternalSecret` both named `{controlplane.Name}-nova-metadata-secret`, unless `services.nova.metadataSharedSecretRef` names one instead; and, on a managed database only, **two** per-ControlPlane DB-credential chains in the same namespace. In **Dynamic** mode (the managed-shared default) each chain carries a ServiceAccount (`nova-api-db-creds` / `nova-cell-db-creds`), an mTLS client Certificate (`{controlplane.Name}-nova-api-db-openbao-client` / `{controlplane.Name}-nova-db-openbao-client`), a `VaultDynamicSecret` generator reading `database/mariadb/creds/nova-api-{nova-namespace}` (auth role `nova-api-db`) or `database/mariadb/creds/nova-cell-{nova-namespace}` (auth role `nova-cell-db`), and a generator-backed `ExternalSecret` (`{controlplane.Name}-nova-api-db-credentials` / `{controlplane.Name}-nova-db-credentials`); in the **Static** opt-out a KV-backed `ExternalSecret` of the same name reading `openstack/nova/{nova-namespace}/{controlplane.Name}/api-db` or `…/db` (properties `username`, `password`); while `services.nova.hypervisorOperator` is set, the account-only `{controlplane.Name}-nova-hypervisor-operator` `KeystoneService` registration and the `{controlplane.Name}-nova-hypervisor-operator-auth` Secret beside the child, plus a copy of that Secret on every compute-config mirror target; and a `{controlplane.Name}-nova-metadata-agent-secret` Secret (key `shared_secret`) in the OVN central's namespace on every cluster a `NeutronMetadataAgent` of the plane names it on, never deleted by the plane; beside the child, only while error tracking is on and Nova runs outside the ControlPlane's namespace, a `{controlplane.Name}-nova-error-tracking` Secret (key `dsn`) with a copy of the DSN. Only when `spec.services.nova` is set |
+| Projects / Owns | one `Nova` child named `{controlplane.Name}-nova` (`novaNameSuffix`) in `cp.NovaNamespace()`; the bus delivery beside it, a `{controlplane.Name}-nova-messaging` Secret, or `{controlplane.Name}-nova-messaging-tls` for the TLS address of a managed bus (key `transport_url`), and, only while Nova connects with TLS, a `{controlplane.Name}-nova-messaging-ca` Secret (key `ca.crt`); only while `services.nova.remoteCompute` is set, a `{controlplane.Name}-nova-remote-messaging` Secret (key `transport_url`) carrying the bus URL of the compute clusters, beside a managed bus the password Secret, the `User` and the `Permission` of their broker user in the ControlPlane's namespace, all named `{controlplane.Name}-nova-remote-compute`, and, only while that block also sets `endpointCABundleSecretRef`, a `{controlplane.Name}-nova-remote-endpoint-ca` Secret (key `ca.crt`) carrying the handed bundle; the `{controlplane.Name}-nova` `KeystoneService` registration; the generated metadata shared secret, an ESO `Password` generator and an `ExternalSecret` both named `{controlplane.Name}-nova-metadata-secret`, unless `services.nova.metadataSharedSecretRef` names one instead; the three objects of the [console CA](#the-console-ca), unless its TLS or the console proxy is off; and, on a managed database only, **two** per-ControlPlane DB-credential chains in the same namespace. In **Dynamic** mode (the managed-shared default) each chain carries a ServiceAccount (`nova-api-db-creds` / `nova-cell-db-creds`), an mTLS client Certificate (`{controlplane.Name}-nova-api-db-openbao-client` / `{controlplane.Name}-nova-db-openbao-client`), a `VaultDynamicSecret` generator reading `database/mariadb/creds/nova-api-{nova-namespace}` (auth role `nova-api-db`) or `database/mariadb/creds/nova-cell-{nova-namespace}` (auth role `nova-cell-db`), and a generator-backed `ExternalSecret` (`{controlplane.Name}-nova-api-db-credentials` / `{controlplane.Name}-nova-db-credentials`); in the **Static** opt-out a KV-backed `ExternalSecret` of the same name reading `openstack/nova/{nova-namespace}/{controlplane.Name}/api-db` or `…/db` (properties `username`, `password`); while `services.nova.hypervisorOperator` is set, the account-only `{controlplane.Name}-nova-hypervisor-operator` `KeystoneService` registration and the `{controlplane.Name}-nova-hypervisor-operator-auth` Secret beside the child, plus a copy of that Secret on every compute-config mirror target; and a `{controlplane.Name}-nova-metadata-agent-secret` Secret (key `shared_secret`) in the OVN central's namespace on every cluster a `NeutronMetadataAgent` of the plane names it on, never deleted by the plane; beside the child, only while error tracking is on and Nova runs outside the ControlPlane's namespace, a `{controlplane.Name}-nova-error-tracking` Secret (key `dsn`) with a copy of the DSN. Only when `spec.services.nova` is set |
 | Requeue | `keystoneInfraGateRequeueAfter` = **5s** while gated on `KeystoneReady` or `PlacementReady`; `infraRequeueAfter` = **15s** while the bus material, the bus URL of the compute clusters or the handed endpoint CA bundle is not there, while the backing services or the bus do not resolve, while a compute-config mirror cannot be served, while the child is not Ready, while the hypervisor operator's password has not landed or a target does not resolve, and while the compute contract carries no metadata shared secret for an agent's copy or an agent's cluster does not resolve; `korcRequeueAfter` = **10s** while the `nova` or the hypervisor operator's account is not yet Ready; `dbCredentialsRequeueAfter` = **10s** while either Dynamic DB credential has not landed |
 
 `reconcileNova` runs in a fixed order: the not-managed branch first, then a
@@ -3970,7 +3971,8 @@ webhook-bypassed CR requeues after 15s rather than dereferencing a nil), then th
 `KeystoneReady` gate, the `PlacementReady` gate, the bus delivery into the
 compute service's namespace, the delivery of the remote bus URL and then of the
 endpoint CA bundle, the `KeystoneService` registration whose account
-Nova authenticates as, the two DB credentials, the metadata shared secret, and
+Nova authenticates as, the two DB credentials, the metadata shared secret, the
+[console CA](#the-console-ca), and
 finally the child itself through `ProjectChild`. Past the apply, and only once
 the child reports Ready for the generation the apply produced, it reaps a
 released messaging CA mirror, a remote bus URL, an endpoint CA bundle and a
@@ -4097,7 +4099,9 @@ services:
   replica under `Standard`, the value that webhook would materialize). A disabled
   proxy projects the switch and nothing else, because the Nova CRD rejects a
   `spec.consoleProxy.deployment` written on a disabled proxy. An enabled one
-  carries the switch, the sized `deployment` and the listener it was given.
+  carries the switch, the sized `deployment` and the listener it was given. Both
+  enabled shapes name the Issuer of the [console CA](#the-console-ca) in
+  `hypervisorTLS.issuerRef`, unless `consoleProxy.hypervisorTLS.mode` is `disabled`.
 - **Endpoints:** `endpoints.cinder.enabled` follows `services.cinder` and
   `endpoints.barbican.enabled` follows `services.barbican`, so a plane that runs
   block storage lets Nova attach volumes and one that runs a key manager lets it
@@ -4333,6 +4337,7 @@ unowned, and the finalizer sweeps it by those labels.
 | cell-schema DB-credential ensure fails | False | `NovaCellDBCredentialError` | returns the error (managed database only) |
 | the cell-schema Dynamic credential has not materialised | False | `WaitingForNovaCellDBCredential` | requeue 10s; the twin of the row above over `database/mariadb/creds/nova-cell-<namespace>` |
 | ensuring the generated metadata shared secret, or reaping it once the converged child names another Secret, fails | False | `NovaMetadataSecretError` | returns the error |
+| creating an object of the console CA fails, or an object of its name outside the ControlPlane's own namespace belongs to somebody else | False | `ConsoleCAError` | returns the error, which names the object; the Nova stays as it is in this pass |
 | Nova child not yet Ready | False | `WaitingForNova` | requeue 15s |
 | projected Nova spec rejected (HTTP 422 Invalid) | False | `NovaProjectionRejected` | returns the error; the projection violates a Nova CRD/webhook rule, so reconcile the ControlPlane spec to a valid projection to recover |
 | Nova create/update fails | False | `NovaError` | returns the error |
@@ -4344,6 +4349,40 @@ unowned, and the finalizer sweeps it by those labels.
 | the Nova's cluster or an agent's cluster does not resolve for the copy | False | `TargetClusterUnavailable` | requeue 15s; the resolver's own message, for an agent's cluster prefixed with the namespace and the cluster, one per cluster that did not resolve |
 | listing the agents, reading the contract, or writing a copy fails, a foreign same-named Secret included | False | `NovaMetadataAgentSecretError` | returns the error; every failed copy names its namespace and cluster, and the message also lists the agent clusters that did not resolve |
 | Nova child Ready, every mirror target served, the hypervisor operator's Secret delivered while its block is set, every requested metadata shared-secret copy written, and its registration Ready | True | `NovaReady` | — |
+
+#### The console CA
+
+The console proxy connects to QEMU over TLS, and both sides check a certificate of
+one CA ([HypervisorTLSSpec](./controlplane-crd.md#hypervisortlsspec)).
+`reconcileConsoleCA` creates that CA with the code of the
+[internal CA](#reconcilecertificateauthority), in the namespace and on the cluster
+of the Nova:
+
+| Object | What it is |
+| --- | --- |
+| Issuer `{controlplane}-console-ca-bootstrap` | `selfSigned`; signs the CA certificate |
+| Certificate and Secret `{controlplane}-console-ca` | The CA: ECDSA P-256, three years, `renewBefore` 120 days, `rotationPolicy: Never` |
+| Issuer `{controlplane}-console-ca` | Signs with that Secret. The Nova names it in `spec.consoleProxy.hypervisorTLS.issuerRef` |
+
+No other namespace gets a copy. The nova-operator requests every certificate of this
+connection beside the Nova and copies the certificates of the hypervisors, without
+the CA key, to the clusters of their pools.
+
+**Why not the internal CA.** QEMU admits every client its CA signed a certificate
+for. The internal CA signs for every service, and so does an issuer that
+`spec.certificateAuthority.issuerRef` names, so the console CA stays beside both.
+
+**Why 120 days.** A hypervisor gets a renewed CA certificate only together with its
+own certificate. That one lives 90 days and is issued again 30 days before its end,
+so a host can hold the previous CA certificate for another 60 days. QEMU refuses
+every client once that one has expired. The key stays the same over a renewal, so
+each of the two CA certificates verifies what the other one signed.
+
+The step does not wait for cert-manager. The Nova reports
+`HypervisorTLSReady=False` with `CertificatePending` until its certificate exists, and
+`NovaReady` follows the Nova. In its own namespace the ControlPlane takes over an
+object of one of the three names, as it does for the internal CA. Anywhere else it
+refuses one it did not create.
 
 ### reconcileKORC
 
@@ -6727,6 +6766,7 @@ a suspended ControlPlane starts no pass, and an annotation change does.
 | `reconcile_nova_remote_compute_test.go` | The remote bus delivery: the URL of a managed bus with its waits, errors and reap, the projected `spec.remoteCompute`, the handed URL landing in `{controlplane.Name}-nova-remote-messaging` at home and on a target, its rotation, the waits and errors, the reap once the child has converged, and the removal of the broker user on a pass that ends before Nova, without the cluster of the Nova, and with all of `services.nova` gone. The endpoint CA bundle the same way: no write without the reference, the handed key and bytes, a changed bundle, a placed Nova, the read and write errors, and the reap after the reference or the block is gone |
 | `reconcile_nova_dbcredentials_test.go` | The two Nova DB-credential targets: names, OpenBao roles and paths, and the one effective mode both carry |
 | `reconcile_nova_metadata_secret_test.go` | The generated metadata shared secret: the `Password` generator, the non-refreshing ExternalSecret and its `shared_secret` rewrite, the resolved reference, the pair a reference to the generated Secret keeps, and the reap once `metadataSharedSecretRef` names another Secret, on the target cluster as well as at home |
+| `reconcile_console_ca_test.go` | The console CA: its three objects in the ControlPlane's namespace, in a namespace of the Nova's own and on a target cluster, each refused write, a foreign object under each name, a cluster that does not resolve |
 | `reconcile_nova_hypervisor_operator_test.go` | The hypervisor operator's account: the registration and its name budget, the relayed registration wait, the password wait and read failure, the seven-key auth Secret, the eighth key `ca.crt` in every copy with its wait and read failure, one copy per compute cluster, a failed or unresolvable target, a foreign auth Secret refused beside the Nova and on a compute cluster, a Nova in a dedicated namespace or on a target cluster, rotation, and the prune with its ownership and mirror-label gates, its uncached reads and the placed Nova's `ExternalSecret` |
 | `reconcile_nova_metadata_agent_test.go` | The metadata shared-secret copy for agents on target clusters: the targets one per cluster in the central's namespace and the agents left out, the neutron-less plane and the unserved kind, the single-key copy with its labels, one copy per cluster, a placed Nova's contract read on its own cluster, no target no write, the waits on the contract and its key, a contract read error, a failed agent list, an unresolvable Nova or agent cluster, a failed write and a foreign Secret, a failing cluster that holds back no other, rotation, and `NovaReady` waiting on the copy in `reconcileNova` |
 | `builtin_registrations_test.go` | The shared registration leg: the projected child, the gate, the credential mirror, the reclaim of foreign spec fields, and the per-service roles |
@@ -6860,6 +6900,8 @@ operators/c5c3/
     │   │                                        roles and paths, the one shared mode
     │   ├── reconcile_nova_metadata_secret.go   The generated metadata shared secret (Password
     │   │                                        generator + ExternalSecret, resolve and prune)
+    │   ├── reconcile_console_ca.go             The CA of the connection between the console
+    │   │                                        proxy and the hypervisors
     │   ├── reconcile_nova_remote_compute.go    The remote bus and endpoint CA delivery, the
     │   │                                        projected spec.remoteCompute, and their reaps
     │   ├── nova_remote_broker_user.go          The broker user of the compute clusters on a managed

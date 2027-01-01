@@ -566,12 +566,15 @@ var controlPlaneRemoteChildKinds = []schema.GroupVersionKind{
 // Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_delete.go:1748 (sweepExternalNamespaceResidue) to get passwords.
 // +kubebuilder:rbac:groups=generators.external-secrets.io,resources=passwords,verbs=get;create;patch;delete
 // Required so reconcileDBCredentials can project the per-ControlPlane mTLS client
-// Certificate the VaultDynamicSecret generator presents to the OpenBao listener.
+// Certificate the VaultDynamicSecret generator presents to the OpenBao listener, and
+// so that reconcileCertificateAuthority and reconcileConsoleCA can request the
+// certificates of their CAs.
 // Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_dbcredentials.go:800 (ensureDynamicDBCredentialObjects) to update certificates.
 // +kubebuilder:rbac:groups=cert-manager.io,resources=certificates,verbs=get;list;watch;create;update;delete
 // Required so reconcileCertificateAuthority can create the Issuers of the internal
 // CA, delete them when spec.certificateAuthority names an issuer instead, and read
-// the issuer it names, which may be a ClusterIssuer.
+// the issuer it names, which may be a ClusterIssuer. reconcileConsoleCA creates the
+// Issuers of the console CA.
 // Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_certificate_authority.go:207 (ensureCertManagerObject) to update issuers.
 // +kubebuilder:rbac:groups=cert-manager.io,resources=issuers,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups=cert-manager.io,resources=clusterissuers,verbs=get;list;watch

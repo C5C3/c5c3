@@ -3126,9 +3126,13 @@ func TestIntegration_FullReconcile_ManagedToReady(t *testing.T) {
 	// An absent services.nova.consoleProxy leaves the switch absent on the wire,
 	// so the nova defaulting webhook enables the proxy, and carries the sized
 	// Deployment: under the Standard profile the one replica that webhook
-	// would otherwise materialize.
+	// would otherwise materialize. It also names the console CA, so the proxy
+	// opens the VNC connections to the hypervisors over TLS.
 	g.Expect(projectedNova.Spec.ConsoleProxy).To(Equal(novav1alpha1.NovaConsoleProxySpec{
 		Deployment: &novav1alpha1.DeploymentSpec{Replicas: 1},
+		HypervisorTLS: &novav1alpha1.NovaHypervisorTLSSpec{
+			IssuerRef: commonv1.IssuerRefSpec{Name: consoleCAName(cp), Kind: "Issuer"},
+		},
 	}))
 
 	g.Expect(projectedNova.Spec.DBArchive).To(BeNil(),

@@ -5691,7 +5691,8 @@ clusters as `{controlplane.Name}-nova-remote-messaging`, with
 [their broker user](#the-broker-user-of-the-compute-clusters) on a managed bus, and,
 when one was handed over, the endpoint CA bundle as
 `{controlplane.Name}-nova-remote-endpoint-ca`), ensures the two DB credentials
-the `nova_api` and cell schemas take, and generates the metadata shared secret
+the `nova_api` and cell schemas take, generates the metadata shared secret, and
+creates the [console CA](./controlplane-reconciler.md#the-console-ca)
 before it projects the child, so everything the child references exists by the
 time the nova operator resolves it. Past the child's readiness it delivers the
 compute contract to every mirror target and, while `hypervisorOperator` is set,
@@ -5728,6 +5729,7 @@ Managed-mode Keystone.
 | `False` | `NovaCellDBCredentialError` | Error ensuring or reading the cell DB-credential objects (managed database only). |
 | `False` | `WaitingForNovaCellDBCredential` | The cell chain's twin of the wait above, over `database/mariadb/creds/nova-cell-<namespace>`. Requeue 10s. |
 | `False` | `NovaMetadataSecretError` | Error ensuring the `Password` generator and the ExternalSecret that materialise the metadata shared secret, or taking a generated pair down once the child has converged on the Secret `metadataSharedSecretRef` names. The pass does not wait for the value: the Nova child gates on it itself. |
+| `False` | `ConsoleCAError` | Creating an Issuer or the Certificate of the [console CA](./controlplane-reconciler.md#the-console-ca) failed. One that somebody else created in a namespace other than the ControlPlane's own is reported here too and stays as it is. The message names the object. The Nova child is not changed in this pass. |
 | `False` | `WaitingForNova` | The Nova CR is ensured but not yet Ready. Requeue 15s. |
 | `False` | `NovaProjectionRejected` | The Nova API server rejected the projected Nova spec (HTTP 422): the projection violates a CRD/webhook rule. Reconcile the ControlPlane spec to a valid projection to recover. |
 | `False` | `NovaError` | Error create-or-updating the Nova CR. |

@@ -1452,7 +1452,8 @@ func TestReconcileNova_ProjectedChildFields(t *testing.T) {
 	g.Expect(nv.Spec.Gateway).To(BeNil())
 	g.Expect(nv.Spec.Metadata.Gateway).To(BeNil())
 	g.Expect(nv.Spec.ConsoleProxy).To(Equal(novav1alpha1.NovaConsoleProxySpec{
-		Deployment: &novav1alpha1.DeploymentSpec{Replicas: 1},
+		Deployment:    &novav1alpha1.DeploymentSpec{Replicas: 1},
+		HypervisorTLS: consoleCATLS(),
 	}), "an undeclared console proxy is left for the nova defaulting webhook to enable")
 
 	// Both optional client sections on, and every override empty: the catalog's
@@ -1468,8 +1469,14 @@ func TestReconcileNova_ProjectedChildFields(t *testing.T) {
 		"the projected Nova must carry the ControlPlane controller owner reference")
 }
 
+// consoleCATLS is what a ControlPlane named cp projects while its console proxy uses TLS
+// to the hypervisors.
+func consoleCATLS() *novav1alpha1.NovaHypervisorTLSSpec {
+	return &novav1alpha1.NovaHypervisorTLSSpec{IssuerRef: commonv1.IssuerRefSpec{Name: "cp-console-ca", Kind: "Issuer"}}
+}
+
 // TestReconcileNova_ConsoleProxyCases walks the three shapes the console proxy
-// takes. The absent block is the one that needs saying: it leaves the switch
+// takes, each with and without TLS to the hypervisors. The absent block is the one that needs saying: it leaves the switch
 // absent on the wire, so the nova defaulting webhook enables the proxy, and it
 // still carries the sized Deployment, so a sizing profile reaches the proxy a
 // ControlPlane runs by default.
@@ -1480,7 +1487,9 @@ func TestReconcileNova_ConsoleProxyCases(t *testing.T) {
 		want   novav1alpha1.NovaConsoleProxySpec
 	}{
 		"an absent block leaves the switch to the nova defaulting webhook": {
-			want: novav1alpha1.NovaConsoleProxySpec{Deployment: &novav1alpha1.DeploymentSpec{Replicas: 1}},
+			want: novav1alpha1.NovaConsoleProxySpec{
+				Deployment: &novav1alpha1.DeploymentSpec{Replicas: 1}, HypervisorTLS: consoleCATLS(),
+			},
 		},
 		"an absent block carries the sizing too": {
 			sizing: sizingOf(c5c3v1alpha1.SizingSpec{Nova: &c5c3v1alpha1.NovaSizingSpec{
@@ -1491,19 +1500,44 @@ func TestReconcileNova_ConsoleProxyCases(t *testing.T) {
 					},
 				}},
 			}}),
-			want: novav1alpha1.NovaConsoleProxySpec{Deployment: &novav1alpha1.DeploymentSpec{
-				Replicas: 2, Resources: cpuRequestSizing("50m"),
-			}},
+			want: novav1alpha1.NovaConsoleProxySpec{
+				Deployment:    &novav1alpha1.DeploymentSpec{Replicas: 2, Resources: cpuRequestSizing("50m")},
+				HypervisorTLS: consoleCATLS(),
+			},
 		},
 		"a disabled proxy carries the switch and nothing else": {
 			proxy: &c5c3v1alpha1.ServiceNovaConsoleProxySpec{Enabled: ptr.To(false)},
 			want:  novav1alpha1.NovaConsoleProxySpec{Enabled: ptr.To(false)},
 		},
+		"a disabled proxy takes no issuer": {
+			proxy: &c5c3v1alpha1.ServiceNovaConsoleProxySpec{
+				Enabled:       ptr.To(false),
+				HypervisorTLS: &c5c3v1alpha1.HypervisorTLSSpec{Mode: c5c3v1alpha1.HypervisorTLSModeVerifyFull},
+			},
+			want: novav1alpha1.NovaConsoleProxySpec{Enabled: ptr.To(false)},
+		},
+		"mode disabled takes no issuer": {
+			proxy: &c5c3v1alpha1.ServiceNovaConsoleProxySpec{
+				HypervisorTLS: &c5c3v1alpha1.HypervisorTLSSpec{Mode: c5c3v1alpha1.HypervisorTLSModeDisabled},
+			},
+			want: novav1alpha1.NovaConsoleProxySpec{
+				Enabled: ptr.To(true), Deployment: &novav1alpha1.DeploymentSpec{Replicas: 1},
+			},
+		},
+		"mode verify-full names the issuer": {
+			proxy: &c5c3v1alpha1.ServiceNovaConsoleProxySpec{
+				HypervisorTLS: &c5c3v1alpha1.HypervisorTLSSpec{Mode: c5c3v1alpha1.HypervisorTLSModeVerifyFull},
+			},
+			want: novav1alpha1.NovaConsoleProxySpec{
+				Enabled: ptr.To(true), Deployment: &novav1alpha1.DeploymentSpec{Replicas: 1}, HypervisorTLS: consoleCATLS(),
+			},
+		},
 		"an enabled proxy carries its sizing at the operator default": {
 			proxy: &c5c3v1alpha1.ServiceNovaConsoleProxySpec{Enabled: ptr.To(true)},
 			want: novav1alpha1.NovaConsoleProxySpec{
-				Enabled:    ptr.To(true),
-				Deployment: &novav1alpha1.DeploymentSpec{Replicas: 1},
+				Enabled:       ptr.To(true),
+				Deployment:    &novav1alpha1.DeploymentSpec{Replicas: 1},
+				HypervisorTLS: consoleCATLS(),
 			},
 		},
 		"an enabled proxy carries its replicas and its own listener": {
@@ -1525,6 +1559,7 @@ func TestReconcileNova_ConsoleProxyCases(t *testing.T) {
 					ParentRef: commonv1.GatewayParentRefSpec{Name: "openstack-gw"},
 					Hostname:  "nova-console.example.com",
 				},
+				HypervisorTLS: consoleCATLS(),
 			},
 		},
 	} {
@@ -3136,7 +3171,7 @@ func TestReconcileNova_NoSizingProjectsTodaysChild(t *testing.T) {
 	projected := nv.DeepCopy()
 	g.Expect((&novav1alpha1.NovaWebhook{}).Default(ctx, projected)).To(Succeed())
 	legacy := nv.DeepCopy()
-	legacy.Spec.ConsoleProxy = novav1alpha1.NovaConsoleProxySpec{}
+	legacy.Spec.ConsoleProxy = novav1alpha1.NovaConsoleProxySpec{HypervisorTLS: consoleCATLS()}
 	g.Expect((&novav1alpha1.NovaWebhook{}).Default(ctx, legacy)).To(Succeed())
 	g.Expect(projected.Spec.ConsoleProxy).To(Equal(legacy.Spec.ConsoleProxy))
 }

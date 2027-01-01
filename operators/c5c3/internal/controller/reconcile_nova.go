@@ -365,8 +365,9 @@ func (r *ControlPlaneReconciler) mirrorNovaComputeConfig(
 // handed over; on a managed bus the URL carries a broker user the pass creates for
 // the compute clusters), ensures the two DB-credential chains the nova_api and cell
 // schemas take,
-// generates the metadata shared secret, projects the Nova CR (databases and
-// cache DeepCopied from the resolved backing services, the Keystone endpoint
+// generates the metadata shared secret, creates the CA of the connection between the
+// console proxy and the hypervisors (see reconcileConsoleCA), projects the Nova CR
+// (databases and cache DeepCopied from the resolved backing services, the Keystone endpoint
 // derived top-down through novaKeystoneEndpoint), delivers the compute contract
 // to every mirror target, provisions the hypervisor operator's account and
 // delivers its auth Secret to the same targets while
@@ -522,6 +523,12 @@ func (r *ControlPlaneReconciler) reconcileNova(ctx context.Context, cp *c5c3v1al
 	// materialise: the child gates on that itself.
 	if metaRes, halt, err := r.reconcileNovaMetadataSecret(ctx, cp); halt {
 		return metaRes, err
+	}
+
+	// Create the CA the Nova requests the certificates of its console proxy and its
+	// hypervisors from, unless the setting is off.
+	if caRes, halt, err := r.reconcileConsoleCA(ctx, cp); halt {
+		return caRes, err
 	}
 
 	// Resolve the Nova image. spec.services.nova.image overrides the
@@ -730,7 +737,8 @@ func (r *ControlPlaneReconciler) reconcileNova(ctx context.Context, cp *c5c3v1al
 	// switch and the listener absent on the wire, so the nova defaulting webhook
 	// enables the proxy, the standalone default. Both enabled shapes carry the
 	// sized Deployment, which under the Standard profile is the one replica that
-	// webhook would materialize, so the stored child is the same either way.
+	// webhook would materialize, so the stored child is the same either way. Both
+	// name the issuer of the console CA unless the mode is disabled.
 	nv.Spec.ConsoleProxy = novav1alpha1.NovaConsoleProxySpec{}
 	proxy := cp.Spec.Services.Nova.ConsoleProxy
 	if proxy != nil && proxy.Enabled != nil && !*proxy.Enabled {
@@ -743,6 +751,9 @@ func (r *ControlPlaneReconciler) reconcileNova(ctx context.Context, cp *c5c3v1al
 		if proxy != nil {
 			nv.Spec.ConsoleProxy.Enabled = ptr.To(true)
 			nv.Spec.ConsoleProxy.Gateway = proxy.Gateway.DeepCopy()
+		}
+		if cp.Spec.Services.Nova.HypervisorTLSEnabled() {
+			nv.Spec.ConsoleProxy.HypervisorTLS = &novav1alpha1.NovaHypervisorTLSSpec{IssuerRef: consoleCAIssuerRef(cp)}
 		}
 	}
 

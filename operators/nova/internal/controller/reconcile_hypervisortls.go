@@ -51,7 +51,9 @@ const (
 
 	// vncCertificateDuration and vncCertificateRenewBefore are the life of a
 	// certificate of the VNC connection and the part of it in which cert-manager
-	// issues it again.
+	// issues it again. A hypervisor gets a renewed CA certificate only with its own
+	// certificate, so it can hold the previous one for the difference of the two.
+	// consoleCARenewBefore of the c5c3-operator has to be longer than that.
 	vncCertificateDuration    = 2160 * time.Hour
 	vncCertificateRenewBefore = 720 * time.Hour
 

@@ -209,8 +209,8 @@ rules:
   # The database client certificate, the mTLS certificate the dynamic-credential
   # generator presents, the certificate of a service API with spec.tls, the
   # server and CA certificates of a dedicated OpenBao instance, and for a Nova
-  # the client certificate of the console proxy and the server certificate of each
-  # hypervisor.
+  # the client certificate of the console proxy, the server certificate of each
+  # hypervisor and the console CA that signs both.
   - apiGroups:
       - cert-manager.io
     resources:
@@ -225,8 +225,9 @@ rules:
       - delete
   # cert-manager.io - issuers
   # The Issuer that signs with the copy of the ControlPlane's internal CA in this
-  # namespace. The c5c3-operator also reads an Issuer that
-  # spec.certificateAuthority.issuerRef names.
+  # namespace, and the two Issuers of the console CA beside a Nova. The
+  # c5c3-operator also reads an Issuer that spec.certificateAuthority.issuerRef
+  # names.
   - apiGroups:
       - cert-manager.io
     resources:
