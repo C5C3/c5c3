@@ -3491,6 +3491,22 @@ The nova-compute image is built from the same lock and gets the patch too, but
 runs no console proxy. Upstream status: merged on master as 5cb77577a5
 (2025-07-25), not backported to `stable/2026.1`.
 
+**Source patch:**
+`patches/nova/2026.1/0009-check-the-address-of-the-hypervisor-in-its-certificate.patch`
+and its 2026.2 twin
+`patches/nova/2026.2/0007-check-the-address-of-the-hypervisor-in-its-certificate.patch`
+make `RFBAuthSchemeVeNCrypt.security_handshake` check that the certificate of a
+hypervisor is valid for the address the console proxy dialled. Upstream checks
+the CA alone and sets `check_hostname = False`, so the key of one hypervisor
+would do to stand in for every other one. The method gets nothing but the
+socket. The patch passes the peer address of that socket as `server_hostname`,
+which is `[vnc] server_proxyclient_address` of the compute node. A deployment
+that names a host there needs its address in the certificate. Four new unit
+tests run the handshake with a matching and with another address, for IPv4 and
+IPv6, and the three tests that compare the calls on the socket move. Test 33 of
+`verify_nova.sh` checks the behaviour in the images of both releases. Upstream
+status: not yet proposed.
+
 **Final image properties:**
 
 - Runs as `openstack` user (UID 42424, GID 42424)
@@ -3570,22 +3586,24 @@ server in `ERROR` without a host and without a task, and a second release of its
 ports that names the port of the user as requested.
 Test 33 runs `RFBAuthSchemeVeNCrypt` against a TLS server on the loopback device
 that requires a client certificate. The handshake has to succeed with the
-certificate of the proxy, and a server certificate of another CA has to be
-refused. It fails on a 2026.1 image without patch 0008.
+certificate of the proxy. A server certificate for another address and one of
+another CA have to be refused. It fails on a 2026.1 image without patch 0008,
+and on an image of either release without the patch that checks the address.
 The WSGI check inspects the two modules instead of importing them: an import
 runs `wsgi_app.init_application` at module level and dies with
 `ConfigFilesNotFoundError` in a bare image. So it pairs
 `importlib.util.find_spec` for each module path with an `ast.parse` of the
 module source, and rejects a module whose only module-level binding of
 `application` is the `None` sentinel.
-Both release images pass all 172 assertions.
-Pointed at a cinder image the script exits 1 with 67 of them failing. The 105
+The 2026.1 image passes all 195 assertions, and the 2026.2 image all 194.
+Pointed at a cinder image the script exits 1 with 69 of them failing. The 125
 that pass are the non-root, build-tool, uwsgi and sudo checks (the uwsgi
 checks include the `SIGTERM` and `--max-fd` assertions), the absence of
 libvirt, the non-empty output of `nova-manage` and `nova-status` (an error
 message there), six assertions of the probe test that hold without the
-probe, the pymemcache and castellan bounds, which the cinder image
-carries too, and 60 assertions of the error tracking check, which fails on the
+probe, the checks of the libraries the cinder image carries too (pymemcache,
+castellan, oslo.messaging and the two caches with TLS), and 60 assertions of
+the error tracking check, which fails on the
 two WSGI modules, on the event of `nova-manage` and on the release.
 
 **Build and verify:**

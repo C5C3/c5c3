@@ -1182,17 +1182,22 @@ test_console_proxy_verifies_the_hypervisor() {
   # first, because it replaces socket and ssl on a release that runs under
   # eventlet.
   #
-  # Patch under test, for 2026.1 only:
+  # Patches under test, the first for 2026.1 only and the second with its
+  # 2026.2 twin 0007:
   # patches/nova/2026.1/0008-vncproxy-handle-ssl-wrap-socket-removal-in-py312.patch
-  local output="" exit_code=0 dir name
+  # patches/nova/2026.1/0009-check-the-address-of-the-hypervisor-in-its-certificate.patch
+  local output="" exit_code=0 dir name address
   dir=$(mktemp -d)
-  for name in hypervisor other proxy; do
+  for name in hypervisor elsewhere other proxy; do
+    address=127.0.0.1
+    if [ "$name" = elsewhere ]; then address=127.0.0.2; fi
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
-      -subj "/CN=$name" -addext subjectAltName=IP:127.0.0.1 \
+      -subj "/CN=$name" -addext "subjectAltName=IP:$address" \
       -keyout "$dir/$name.key" -out "$dir/$name.crt" 2>/dev/null
   done
   # shellcheck disable=SC2016
   output=$(docker run --rm -e HYPERVISOR_PEM="$(cat "$dir/hypervisor.key" "$dir/hypervisor.crt")" \
+    -e ELSEWHERE_PEM="$(cat "$dir/elsewhere.key" "$dir/elsewhere.crt")" \
     -e OTHER_PEM="$(cat "$dir/other.key" "$dir/other.crt")" \
     -e PROXY_PEM="$(cat "$dir/proxy.key" "$dir/proxy.crt")" \
     "$IMAGE" sh -c 'exec "$@" 2>&1' sh /var/lib/openstack/bin/python -W ignore -c '
@@ -1214,10 +1219,10 @@ def still_blocked(signum, frame):
     sys.exit("the check was still blocked after 60 s")
 
 
-def write(name):
-    path = "/tmp/%s.pem" % name
+def write(*names):
+    path = "/tmp/%s.pem" % "-".join(names)
     with open(path, "w") as target:
-        target.write(os.environ[name + "_PEM"])
+        target.write("\n".join(os.environ[name + "_PEM"] for name in names))
     return path
 
 
@@ -1252,17 +1257,19 @@ def handshake(certificate):
 
 signal.signal(signal.SIGALRM, still_blocked)
 signal.alarm(60)
-HYPERVISOR, OTHER, PROXY = write("HYPERVISOR"), write("OTHER"), write("PROXY")
-vnc = {"vencrypt_ca_certs": HYPERVISOR, "vencrypt_client_cert": PROXY,
-       "vencrypt_client_key": PROXY}
+PROXY = write("PROXY")
+vnc = {"vencrypt_ca_certs": write("HYPERVISOR", "ELSEWHERE"),
+       "vencrypt_client_cert": PROXY, "vencrypt_client_key": PROXY}
 for option, value in vnc.items():
     nova.conf.CONF.set_override(option, value, group="vnc")
-print("result: %s; %s" % (handshake(HYPERVISOR), handshake(OTHER)))') || exit_code=$?
+print("result: " + "; ".join(
+    handshake(write(name)) for name in ("HYPERVISOR", "ELSEWHERE", "OTHER")))') || exit_code=$?
   rm -r "$dir"
 
   assert_eq "the driven handshakes exit 0" "0" "$exit_code"
-  assert_eq "the CA of the hypervisor opens a console and another CA does not" \
-    "result: opened for proxy; refused, self-signed certificate" "${output##*$'\n'}"
+  assert_eq "a certificate for another address and one of another CA open no console" \
+    "result: opened for proxy; refused, IP address mismatch, certificate is not valid for '127.0.0.1'.; refused, self-signed certificate" \
+    "${output##*$'\n'}"
 }
 
 # --- Run all tests ---
