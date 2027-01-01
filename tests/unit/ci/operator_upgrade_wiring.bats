@@ -7,6 +7,9 @@
 #   - every operator chart under operators/*/helm/*-operator has a suite under
 #     tests/e2e-operator-upgrade/<op>-helm-upgrade/ with a baseline.yaml whose
 #     pin is a stable component version;
+#   - a suite whose step 6 reads a <cr>-db-sync Job starts that step with the
+#     assert on the patched replica count of the API Deployment (read with
+#     mikefarah yq; without it that test is skipped);
 #   - every operator has a tests_operator_upgrade_<op> paths filter listing its
 #     suite, and the shared tests_operator_upgrade filter lists the inputs every
 #     suite shares;
@@ -86,6 +89,12 @@ run_block() {
   sed -n '/^        run: |$/,$p' | sed '1d'
 }
 
+# step_read <suite> <step> <expression> — what the yq expression prints for
+# the step of that name, nothing for a suite without it.
+step_read() {
+  STEP="$2" yq ".spec.steps[] | select(.name == strenv(STEP)) | $3" "$1"
+}
+
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
@@ -114,6 +123,26 @@ run_block() {
     "$(pin_problem "$TMP_DIR/pin.yaml")"
   assert_contains "a missing pin is reported" \
     "$(pin_problem "$TMP_DIR/absent.yaml")" "no pin at"
+}
+
+@test "a suite reads its db-sync Job only after the API Deployment has the patched replica count" {
+  require_mikefarah_yq
+  local suite name script cr patch replicas first checked=0
+  for suite in "$SUITES_DIR"/*/chainsaw-test.yaml; do
+    name="$(basename "$(dirname "$suite")")"
+    script="$(step_read "$suite" assert-after-upgrade \
+      '.try[] | select(has("script")) | .script.content')"
+    cr="$(sed -nE 's/.*[^a-z0-9-]([a-z0-9-]+)-db-sync.*/\1/p' <<<"$script" | sort -u)"
+    [ -n "$cr" ] || continue
+    checked=$((checked + 1))
+    patch="$(step_read "$suite" poke-reconcile '.try[].script.content')"
+    replicas="$(sed -nE 's/.*"replicas":([0-9]+).*/\1/p' <<<"$patch")"
+    first="$(step_read "$suite" assert-after-upgrade \
+      '.try[0].assert.resource | (.kind, .metadata.name, .spec.replicas)')"
+    soft assert_eq "$name: step 6 starts with the assert on Deployment/$cr at the patched count" \
+      "$(printf 'Deployment\n%s\n%s' "$cr" "$replicas")" "$first"
+  done
+  assert_eq "the six suites with a db-sync Job were checked" "6" "$checked"
 }
 
 @test "every operator has a tests_operator_upgrade_<op> filter, and the shared one lists the shared inputs" {
