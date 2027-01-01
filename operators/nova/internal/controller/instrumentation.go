@@ -48,6 +48,7 @@ var subReconcilerConditionTypes = map[string]string{
 	"DBConnectionSecrets": "SecretsReady",
 	"TransportURLSecret":  "SecretsReady",
 	"CacheTLS":            cache.ConditionTypeCacheTLSReady,
+	"HypervisorTLS":       conditionTypeHypervisorTLSReady,
 	"Config":              "SecretsReady",
 	"ComputeConfig":       conditionTypeComputeConfigReady,
 	"Database":            "DatabaseReady",

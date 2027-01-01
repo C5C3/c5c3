@@ -68,6 +68,7 @@ var subConditionTypes = []string{
 	"DatabaseReady",
 	conditionTypeDatabaseTLSReady,
 	cache.ConditionTypeCacheTLSReady,
+	conditionTypeHypervisorTLSReady,
 	"ConductorReady",
 	"SchedulerReady",
 	"MetadataReady",
@@ -194,8 +195,9 @@ type NovaReconciler struct {
 	// certManagerAvailable is set during SetupWithManager from the management
 	// cluster's RESTMapper and reports whether it serves the cert-manager
 	// Certificate kind. It gates the local Certificate watch, and it tells the
-	// steps DatabaseTLS and ListenerTLS whether a certificate can exist there. Only
-	// a MariaDB that names a client issuer and spec.tls need one.
+	// steps DatabaseTLS, ListenerTLS and HypervisorTLS whether a certificate can
+	// exist there. Only a MariaDB that names a client issuer, spec.tls and
+	// spec.consoleProxy.hypervisorTLS need one.
 	certManagerAvailable bool
 
 	// backendTLSPolicyAvailable is set during SetupWithManager from the management
@@ -282,7 +284,7 @@ var NovaRemoteChildKinds = []schema.GroupVersionKind{
 // the derived db-connection, transport-url and compute-contract Secrets.
 // Unexercised by the e2e suites; used by operators/nova/internal/controller/reconcile_consoleproxy.go:136 (deleteConsoleProxy) to delete services.
 // +kubebuilder:rbac:groups=core,resources=services,verbs=get;list;watch;create;patch;delete
-// Unexercised by the e2e suites; used by operators/nova/internal/controller/reconcile_config.go:327 (pruneConfigHistory) to delete configmaps.
+// Unexercised by the e2e suites; used by operators/nova/internal/controller/reconcile_config.go:348 (pruneConfigHistory) to delete configmaps.
 // +kubebuilder:rbac:groups=core,resources=configmaps,verbs=get;list;watch;create;delete
 // Unexercised by the e2e suites; used by internal/common/messaging/messaging.go:428 (ensureDerivedSecret) to update secrets.
 // +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch;create;update;patch;delete
@@ -309,8 +311,8 @@ var NovaRemoteChildKinds = []schema.GroupVersionKind{
 // names (an uncached Get) and to re-render nova.conf when the list changes.
 // +kubebuilder:rbac:groups=memcached.c5c3.io,resources=memcacheds,verbs=get;list;watch
 // Required so the operator can issue the client Certificates Nova presents to a
-// MariaDB that names a client issuer and the certificates of spec.tls, and delete
-// each when nothing needs it any more.
+// MariaDB that names a client issuer, the certificates of spec.tls and those of
+// spec.consoleProxy.hypervisorTLS, and delete each when nothing needs it any more.
 // Unexercised by the e2e suites; used by operators/nova/internal/controller/reconcile_databasetls.go:31 (reconcileDatabaseTLS) to update and delete certificates.
 // +kubebuilder:rbac:groups=cert-manager.io,resources=certificates,verbs=get;list;watch;create;update;delete
 // In managed messaging mode the transport URL is derived from the named
@@ -578,6 +580,12 @@ func (r *NovaReconciler) pipelineSteps(children client.Client, nova *novav1alpha
 		// cache that is not ready for the connection stops the pipeline here.
 		{Name: "CacheTLS", Fn: func(ctx context.Context) (ctrl.Result, error) {
 			return r.reconcileCacheTLS(ctx, children, nova)
+		}},
+		// reconcileHypervisorTLS requests the client certificate of the console proxy.
+		// Config names the files of that certificate, so a certificate that is not
+		// issued yet stops the pipeline here, and the pods that run stay as they are.
+		{Name: "HypervisorTLS", Fn: func(ctx context.Context) (ctrl.Result, error) {
+			return r.reconcileHypervisorTLS(ctx, children, nova)
 		}},
 		// reconcileConfig renders nova.conf and the four role overlays into an
 		// immutable ConfigMap. It self-marks SecretsReady=False on failure via
@@ -863,8 +871,9 @@ func (r *NovaReconciler) setupWithOptions(mgr mcmanager.Manager, opts crcontroll
 	}
 
 	// Detect cert-manager: the operator issues a certificate only for a MariaDB
-	// that names a client issuer and for spec.tls, so it must run on clusters
-	// without it, where an unconditional watch would fail the controller at Start.
+	// that names a client issuer, for spec.tls and for
+	// spec.consoleProxy.hypervisorTLS, so it must run on clusters without it, where
+	// an unconditional watch would fail the controller at Start.
 	r.certManagerAvailable, err = gateway.IsGVKAvailable(local.GetRESTMapper(), database.CertificateGVK)
 	if err != nil {
 		return err
@@ -872,7 +881,7 @@ func (r *NovaReconciler) setupWithOptions(mgr mcmanager.Manager, opts crcontroll
 	if r.certManagerAvailable {
 		setupLog.Info("cert-manager detected; enabling the Certificate watch")
 	} else {
-		setupLog.Info("cert-manager not installed; Certificate watch disabled, no database client certificate and no listener certificate can be issued")
+		setupLog.Info("cert-manager not installed; Certificate watch disabled, no certificate can be issued for the database clients, the listeners and the console proxy")
 	}
 
 	// Register the field indexer before Watches so the Secret mapper can rely on

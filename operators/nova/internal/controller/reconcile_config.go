@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 
+	cmmeta "github.com/cert-manager/cert-manager/pkg/apis/meta/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -168,16 +169,26 @@ const metadataOverlay = "[neutron]\nservice_metadata_proxy = true\n"
 // With TLS, cert and key name the mounted certificate. The proxy then tells the two
 // protocols apart by the first byte of a connection, and ssl_only closes the ones in
 // clear text.
-func novncproxyOverlay(console listenertls.Rendering) string {
+//
+// hypervisorTLS makes the proxy open the VNC connection with VeNCrypt alone, so it
+// refuses a hypervisor without TLS. Without it none of the keys is rendered: no
+// authentication is Nova's own default, and the ConfigMap keeps its content and name.
+func novncproxyOverlay(console listenertls.Rendering, hypervisorTLS bool) string {
 	tls := ""
 	if files := console.UWSGI(); files != nil {
 		tls = fmt.Sprintf("ssl_only = %t\ncert = %s\nkey = %s\n", !files.AcceptClearText, files.CertFile, files.KeyFile)
 	}
+	vencrypt := ""
+	if hypervisorTLS {
+		vencrypt = fmt.Sprintf("auth_schemes = vencrypt\n"+
+			"vencrypt_client_key = %[1]s/%[2]s\nvencrypt_client_cert = %[1]s/%[3]s\nvencrypt_ca_certs = %[1]s/%[4]s\n",
+			vncClientTLSMountPath, corev1.TLSPrivateKeyKey, corev1.TLSCertKey, cmmeta.TLSCAKey)
+	}
 	return fmt.Sprintf(
 		"[DEFAULT]\nweb = %s\n%s\n[api_database]\nconnection =\n\n"+
 			"[database]\nmax_retries = 10\n\n"+
-			"[vnc]\nnovncproxy_host = %s\nnovncproxy_port = %d\n",
-		novncWebPath, tls, novncproxyListenAddress, novaConsolePort)
+			"[vnc]\nnovncproxy_host = %s\nnovncproxy_port = %d\n%s",
+		novncWebPath, tls, novncproxyListenAddress, novaConsolePort, vencrypt)
 }
 
 // schedulerOverlay is the scheduler's role overlay. The worker count is a
@@ -266,8 +277,8 @@ func (r *NovaReconciler) reconcileConfig(ctx context.Context, children client.Cl
 	// name or value injects further INI lines into the rendered section, and the
 	// webhook never sees a CR written past admission. Sections are checked in
 	// name order so the reported one is the same on every pass. The four overlays
-	// are not checked: each is built from constants, an integer and the mode of a
-	// listener, so no CR value reaches them.
+	// are not checked: each is built from constants, an integer, the mode of a
+	// listener and the presence of a block, so no CR value reaches them.
 	for _, section := range slices.Sorted(maps.Keys(merged)) {
 		if err := config.CheckNoControlChars(section, merged[section]); err != nil {
 			markConfigFailed(nova, err)
@@ -285,7 +296,7 @@ func (r *NovaReconciler) reconcileConfig(ctx context.Context, children client.Cl
 		metadataConfDataKey:   metadataOverlay,
 		schedulerConfDataKey:  schedulerOverlay(effectiveWorkers(nova.Spec.Scheduler.Workers)),
 		conductorConfDataKey:  conductorOverlay(effectiveWorkers(nova.Spec.Conductor.Workers)),
-		novncproxyConfDataKey: novncproxyOverlay(console),
+		novncproxyConfDataKey: novncproxyOverlay(console, nova.Spec.HypervisorTLSIssuer() != nil),
 	}
 	if logging := commonv1.EffectiveLogging(nova.Spec.Logging); logging.Format == "json" {
 		data[loggingINIDataKey] = config.RenderLoggingConf(logging.Level)

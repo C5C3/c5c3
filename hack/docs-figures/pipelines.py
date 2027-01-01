@@ -122,6 +122,7 @@ FIGURES = {
             seq("DBConnectionSecrets", "reports through SecretsReady", "hands on apiDSNDigest and cellDSNDigest"),
             seq("TransportURLSecret", "reports through SecretsReady", "writes status.messagingTLS", "hands on transportURL, its digest and egressPort"),
             seq("CacheTLS", "sets CacheTLSReady", "writes status.cacheTLS"),
+            seq("HypervisorTLS", "sets HypervisorTLSReady"),
             seq("Config", "reports through SecretsReady", "hands on configMapName"),
             seq("ComputeConfig", "sets ComputeConfigReady", "reads transportURL and the values"),
             seq("Database", "sets DatabaseReady", "reads configMapName"),

@@ -76,30 +76,30 @@ func EnsureCertificate(ctx context.Context, c client.Client, scheme *runtime.Sch
 }
 
 // DeleteCertificate deletes the Certificate key if owner controls it. A Certificate of
-// that name that somebody else created stays. The Secret cert-manager wrote stays too,
-// unless cert-manager runs with --enable-certificate-owner-ref. description names the
-// Certificate in an error.
+// that name that somebody else created stays, and kept reports that. The Secret
+// cert-manager wrote stays too, unless cert-manager runs with
+// --enable-certificate-owner-ref. description names the Certificate in an error.
 func DeleteCertificate(ctx context.Context, c client.Client, scheme *runtime.Scheme, owner client.Object,
 	key client.ObjectKey, description string,
-) error {
+) (kept bool, err error) {
 	cert := &certmanagerv1.Certificate{}
 	if err := c.Get(ctx, key, cert); err != nil {
 		if apierrors.IsNotFound(err) {
-			return nil
+			return false, nil
 		}
-		return fmt.Errorf("getting %s %s: %w", description, key, err)
+		return false, fmt.Errorf("getting %s %s: %w", description, key, err)
 	}
 	owned, err := multicluster.Controls(scheme, owner, cert)
 	if err != nil {
-		return fmt.Errorf("checking the owner of %s %s: %w", description, key, err)
+		return false, fmt.Errorf("checking the owner of %s %s: %w", description, key, err)
 	}
 	if !owned {
-		return nil
+		return true, nil
 	}
 	if err := client.IgnoreNotFound(c.Delete(ctx, cert)); err != nil {
-		return fmt.Errorf("deleting %s %s: %w", description, key, err)
+		return false, fmt.Errorf("deleting %s %s: %w", description, key, err)
 	}
-	return nil
+	return false, nil
 }
 
 // isCertificateReady returns true if the Certificate has a Ready condition

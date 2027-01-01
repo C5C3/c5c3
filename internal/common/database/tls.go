@@ -501,7 +501,8 @@ func deleteIssuedCertificate(ctx context.Context, p TLSFlowParams, name string) 
 		return nil
 	}
 	key := client.ObjectKey{Namespace: p.Owner.GetNamespace(), Name: name}
-	return commontls.DeleteCertificate(ctx, p.Client, p.Scheme, p.Owner, key, "database client Certificate")
+	_, err = commontls.DeleteCertificate(ctx, p.Client, p.Scheme, p.Owner, key, "database client Certificate")
+	return err
 }
 
 func lookupFailed(err error) tlsOutcome {

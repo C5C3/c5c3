@@ -479,7 +479,7 @@ func (f *flow) deleteCertificates(ctx context.Context, also func(*listener) bool
 			return nil
 		}
 		key := client.ObjectKey{Namespace: f.owner.GetNamespace(), Name: CertificateSecretName(l.Name)}
-		if err := commontls.DeleteCertificate(ctx, f.c, f.scheme, f.owner, key, "listener Certificate"); err != nil {
+		if _, err := commontls.DeleteCertificate(ctx, f.c, f.scheme, f.owner, key, "listener Certificate"); err != nil {
 			return err
 		}
 	}

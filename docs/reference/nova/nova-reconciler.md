@@ -6,7 +6,7 @@ quadrant: operator
 # Nova Reconciler Architecture
 
 The Nova controller runs the shared table-driven pipeline
-(`internal/common/reconcile`) with sixteen sequential sub-reconcilers and a
+(`internal/common/reconcile`) with seventeen sequential sub-reconcilers and a
 parallel group of six. Every step is instrumented under the `nova_operator`
 metrics prefix, and the first step to return a non-zero result or an error
 short-circuits the chain. Conditions and the requeue are persisted on every exit
@@ -38,7 +38,7 @@ instrumenter and the metric vectors with it.
 
 ## Pipeline
 
-![The sub-reconciler pipeline of the Nova operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, ListenerTLS, DatabaseTLS, DBConnectionSecrets, TransportURLSecret, CacheTLS, Config, ComputeConfig, Database, NetworkPolicy, Conductor, Scheduler, Metadata, ConsoleProxy, Deployment, DBArchive, then a parallel group of HTTPRoute, MetadataHTTPRoute, ConsoleHTTPRoute, HealthCheck, HPA and VPA. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecrets, TransportURLSecret and Config report through SecretsReady. Secrets hands on the credential values and two digests, DBConnectionSecrets the two DSN digests, TransportURLSecret the transport URL, its digest and the broker egress port, which NetworkPolicy reads, and Config the name of the ConfigMap. ComputeConfig reads the transport URL and the values, Database and DBArchive the ConfigMap name, the five workload steps the digests, and Deployment sets status.endpoint. DatabaseTLS writes status.apiDatabaseTLS and status.databaseTLS, which DBConnectionSecrets and every step that builds a pod read, and TransportURLSecret status.messagingTLS, which Config, ComputeConfig and every step that builds a pod read. CacheTLS writes status.cacheTLS, which Config and every step that builds a pod read. ListenerTLS writes status.tls and hands on what the three listeners serve, which Config, Metadata, ConsoleProxy, Deployment and HealthCheck read. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions without ListenerTLSReady and writes the status only when it changed.](../../diagrams/compute-nova-pipeline.svg)
+![The sub-reconciler pipeline of the Nova operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, ListenerTLS, DatabaseTLS, DBConnectionSecrets, TransportURLSecret, CacheTLS, HypervisorTLS, Config, ComputeConfig, Database, NetworkPolicy, Conductor, Scheduler, Metadata, ConsoleProxy, Deployment, DBArchive, then a parallel group of HTTPRoute, MetadataHTTPRoute, ConsoleHTTPRoute, HealthCheck, HPA and VPA. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecrets, TransportURLSecret and Config report through SecretsReady. Secrets hands on the credential values and two digests, DBConnectionSecrets the two DSN digests, TransportURLSecret the transport URL, its digest and the broker egress port, which NetworkPolicy reads, and Config the name of the ConfigMap. ComputeConfig reads the transport URL and the values, Database and DBArchive the ConfigMap name, the five workload steps the digests, and Deployment sets status.endpoint. DatabaseTLS writes status.apiDatabaseTLS and status.databaseTLS, which DBConnectionSecrets and every step that builds a pod read, and TransportURLSecret status.messagingTLS, which Config, ComputeConfig and every step that builds a pod read. CacheTLS writes status.cacheTLS, which Config and every step that builds a pod read. ListenerTLS writes status.tls and hands on what the three listeners serve, which Config, Metadata, ConsoleProxy, Deployment and HealthCheck read. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions without ListenerTLSReady and writes the status only when it changed.](../../diagrams/compute-nova-pipeline.svg)
 
 The figure draws the pattern the Keystone operator set: a lane of steps that
 ends the pass at the first requeue or error, and a group whose members all run.
@@ -53,6 +53,7 @@ describes that pattern in full. The table lists what each step does.
 | DBConnectionSecrets | Materializes both pymysql DSNs into `{name}-api-db-connection` and `{name}-db-connection` and digests each. The `nova_api` half runs first and returns on its own requeue, so a cell Secret is never derived while the `nova_api` credentials are missing | `SecretsReady` |
 | TransportURLSecret | Resolves the [TLS of the message bus](../cinder/cinder-crd.md#message-bus-tls) into `status.messagingTLS`, writes the `rabbit://` URL into `{name}-transport-url` and the CA of a managed bus into `{name}-broker-ca`, digests the URL, and resolves the broker port the NetworkPolicy step opens and the two bus workloads probe. A brownfield URL without an explicit port or with an IPv6 literal host sets `SecretsReady` False with the reason `TransportURLRejected` before the derived Secret is written, so a restarting pod keeps the last accepted URL: nova expands the cell mapping's `{hostname}:{port}` template from it | `SecretsReady` |
 | CacheTLS | Resolves the TLS of the cache connection from the Memcached `spec.cache.clusterRef` names or from `spec.cache.tls` and writes the result to `status.cacheTLS`. [Resolution](../keystone/keystone-crd.md#cache-tls-resolution) lists the rules | `CacheTLSReady` |
+| HypervisorTLS | While `spec.consoleProxy.hypervisorTLS` is set, requests the client certificate `{name}-vncproxy-client` the console proxy presents to the hypervisors and waits until its Secret is complete, because Config names the files. A complete Secret lets the pass go on while the Certificate is not Ready. Without the block, or with a disabled proxy, it deletes the Certificate and then its Secret, once the Deployment of the proxy is gone or has rolled out without the volume. [Hypervisor TLS](./nova-crd.md#hypervisor-tls) describes the connection | `HypervisorTLSReady` |
 | Config | Renders `nova.conf` and the four role overlays (plus `logging.ini` under json logging) into an immutable content-addressed ConfigMap, and maintains the informational `ExtraConfigHealthy` condition. A section carrying a control character is not re-rendered: the step returns the artefacts the live API Deployment currently mounts, so the running pods keep their last-good config. Failures report through `SecretsReady` with the reason `ConfigError`. The step deletes no earlier revision; see [Config history](#config-history) | `SecretsReady` |
 | ComputeConfig | Applies `{name}-compute-config`, the contract a compute node joins on, and stamps `status.computeConfigSecretRef`. It runs here because four of its keys are values the three steps above read. A fragment carrying a control character is not written: the published Secret stays as it was and the condition goes False. While `spec.remoteCompute` is set it also reads the external transport URL and applies `{name}-remote-compute-config`, stamping `status.remoteComputeConfigSecretRef`; a missing Secret or key waits as `WaitingForRemoteTransportURL` without halting the pipeline, and on an encrypted bus a URL that sets a TLS option in its query waits as `TransportURLRejected`. With `spec.remoteCompute.endpointCABundleSecretRef` it then reads the CA bundle of the public endpoints, checks that it holds a PEM certificate, and publishes it as `endpoint-ca.crt`; a bundle that is missing or holds none waits as `WaitingForRemoteEndpointCA`, again without halting the pipeline. During each of these waits a remote Secret published earlier stays as it was. Without the block it deletes a remote Secret this Nova controls and clears the reference. The condition goes True once both contracts are in the state the spec asks for | `ComputeConfigReady` |
 | Database | Provisions both schemas and cell0, gates the requested release against the installed one, runs the migration Jobs, and promotes `installedRelease`; a release bump instead runs the expand-migrate-contract flow | `DatabaseReady` |
@@ -101,10 +102,10 @@ conditions back before the status write.
 
 ## Conditions
 
-The aggregate `Ready` is True (reason `AllReady`) when all eighteen
+The aggregate `Ready` is True (reason `AllReady`) when all nineteen
 sub-conditions are True for the current generation and the pass succeeds. A
 missing, stale or unready condition gives `NotAllReady`, and a failed pass with
-all eighteen conditions current and true gives `ReconcileError`; see
+all nineteen conditions current and true gives `ReconcileError`; see
 [Ready aggregation](../operator-contracts.md#ready-aggregation). `ExtraConfigHealthy`
 is kept outside the aggregate: it reports on an overlay the user owns and must
 not depool a Nova whose API serves fine.
@@ -114,6 +115,7 @@ not depool a Nova whose API serves fine.
 | `SecretsReady` | `SecretsAvailable` | `TargetClusterUnavailable`, `SecretStoreNotReady`, `ClusterSecretStoreUnsupported`, `WaitingForDBCredentials`, `WaitingForServiceUserCredentials`, `WaitingForMetadataSharedSecret`, `MetadataSharedSecretEmpty`, `WaitingForMessagingCA`, `WaitingForErrorTrackingDSN`, `WaitingForMessagingCredentials`, `MessagingServesNoTLS`, `MessagingCANotAvailable`, `TransportURLRejected`, `ConfigError`, `WaitingForTrustBundle` |
 | `DatabaseTLSReady` | `ServerVerified`, `CertificateIssued`, `ExternallyManaged`, `NotRequired` | `DatabaseNotFound`, `DatabaseServesNoTLS`, `WaitingForCABundle`, `CertificatePending`, `CertificateError`, `MissingCertificateRefs`, `DatabaseLookupFailed`, `CapabilityProbeFailed` |
 | `CacheTLSReady` | `ServerVerified`, `NotRequired` | `WaitingForCache`, `CacheServesNoTLS`, `CacheRequiresClientCertificate`, `CacheCANotAvailable`, `CacheBackendWithoutTLS`, `CacheTLSError` |
+| `HypervisorTLSReady` | `CertificateIssued`, `NotRequired` | `CertificatePending`, `CertificateError`, `CapabilityProbeFailed` |
 | `ComputeConfigReady` | `ComputeConfigPublished` | `ComputeConfigError`, `WaitingForRemoteTransportURL`, `TransportURLRejected`, `WaitingForRemoteEndpointCA` |
 | `DatabaseReady` | `DatabaseSynced` | `ClusterNotReady`, `WaitingForDatabase`, `WaitingForConfig`, `ImageReleaseMismatch`, `DBSyncFailed`, `DBSyncInProgress`, `VersionParseError`, `DowngradeNotSupported`, `UpgradePathInvalid`, `UpgradeTargetChanged`, `ExpandInProgress`, `MigrateInProgress`, `UpgradeRollingUpdate`, `ContractInProgress`, `ExpandFailed`, `MigrateFailed`, `ContractFailed` |
 | `ConductorReady` | `ConductorReady` | `WaitingForConductor`, `ProgressDeadlineExceeded` |
@@ -491,7 +493,7 @@ returns the error and no Deployment is applied; the next pass stops at the gate.
 | --- | --- | --- |
 | 1s | `RequeueNextPass` | After a finalizer add, and after the `RollingUpdate` to `Contracting` flip |
 | 10s | `RequeueDeploymentPolling` | API Deployment readiness polling, a rollout ListenerTLS waits for, the rollout wait of every workload step during an upgrade, and the wait for a Gateway to report Accepted |
-| 15s | `RequeueSecretPolling` | The secret-store and credential gates, every wait of the DatabaseTLS and CacheTLS steps, the wait of ListenerTLS for a certificate, both derived DB-connection steps, the transport-URL step, and an unresolvable target cluster |
+| 15s | `RequeueSecretPolling` | The secret-store and credential gates, every wait of the DatabaseTLS, CacheTLS and HypervisorTLS steps, the wait of ListenerTLS for a certificate, both derived DB-connection steps, the transport-URL step, and an unresolvable target cluster |
 | 30s | `policyPolling` in `listenertls` | The wait of ListenerTLS for a Gateway to apply its policy |
 | 30s | `RequeueDatabaseWait` | The MariaDB gate of both blocks, the db-sync wait, the config wait, and the finalizer hold on the pass that issued a MariaDB Delete |
 | 30s | `RequeueUpgradeWait` | The expand, migrate and contract phase Jobs |
@@ -510,9 +512,9 @@ surfaces `HTTPRouteReady=False / GatewayAPINotInstalled` instead of crashing the
 controller. A probe the API server does not answer (anything but a no-match)
 fails the operator's start after three attempts, so the operator never starts
 without the watch for a kind its cluster serves at that moment. The
-Certificates of the two database clients and the three listeners join the set
-under the same probe, for the cert-manager CRD, and so do the BackendTLSPolicies
-for their own CRD. The CR's own watch filters status-only updates, so a
+Certificates of the two database clients, the three listeners and the console
+proxy join the set under the same probe, for the cert-manager CRD, and so do the
+BackendTLSPolicies for their own CRD. The CR's own watch filters status-only updates, so a
 status write does not re-wake the controller. A CR that names a target cluster
 has the same children watched once more on the clusters it can project onto, by
 ownership label rather than by owner reference, because an owner reference does
