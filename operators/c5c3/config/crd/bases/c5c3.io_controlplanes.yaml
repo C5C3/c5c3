@@ -139,6 +139,11 @@ spec:
                       ClusterIssuer on every cluster its services run on. The issuer can be changed
                       on a running ControlPlane; the CA certificate of the old one stays in the
                       bundle for 24 hours.
+
+                      It does not sign for the connections from the console proxy to the
+                      hypervisors, because a hypervisor admits every client of its CA to every
+                      console. They have a CA of their own, see
+                      services.nova.consoleProxy.hypervisorTLS.
                     properties:
                       kind:
                         default: ClusterIssuer
@@ -7087,6 +7092,27 @@ spec:
                             required:
                             - hostname
                             - parentRef
+                            type: object
+                          hypervisorTLS:
+                            description: |-
+                              HypervisorTLS configures the connection from the proxy to the hypervisors. An
+                              omitted block means mode verify-full. It is allowed beside a disabled proxy and
+                              has no effect there, so a proxy that is switched on again keeps its mode.
+                            properties:
+                              mode:
+                                default: verify-full
+                                description: |-
+                                  Mode verify-full makes the proxy connect over TLS only. The ControlPlane
+                                  creates a CA for this connection alone, which signs a client certificate for
+                                  the proxy and a server certificate for each hypervisor of a NovaCompute. The
+                                  proxy checks that the certificate names the address it dialled. A console opens
+                                  only on a guest that was started on a host whose QEMU serves VNC over TLS with
+                                  such a certificate. disabled connects in clear text to a VNC server that
+                                  authenticates nobody, and deletes the CA.
+                                enum:
+                                - verify-full
+                                - disabled
+                                type: string
                             type: object
                         type: object
                         x-kubernetes-validations:

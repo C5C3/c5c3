@@ -4820,6 +4820,19 @@ FIXTURES: tuple[Fixture, ...] = (
             + '          use_keystone_limits: "true"\n'
         ),
     ),
+    # --- services.nova.consoleProxy.hypervisorTLS ---
+    Fixture(
+        filename="254-hypervisor-tls-mode-invalid.yaml",
+        comment=(
+            "services.nova.consoleProxy.hypervisorTLS.mode must be verify-full or disabled, so\n"
+            "the enum of the schema rejects verify-ca: a console proxy that does not check the\n"
+            "address of the hypervisor is not offered."
+        ),
+        name="cp-hypervisor-tls-mode-invalid",
+        keystone="      mode: Managed\n",
+        infrastructure=MANAGED_INFRA,
+        nova="    nova:\n      consoleProxy:\n        hypervisorTLS:\n          mode: verify-ca\n",
+    ),
 )
 
 

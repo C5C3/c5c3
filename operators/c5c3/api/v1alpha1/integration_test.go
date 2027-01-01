@@ -1434,6 +1434,48 @@ func TestIntegration_CRD_CELOnly_ControlPlaneAPITLS(t *testing.T) {
 	}
 }
 
+// TestIntegration_CRD_CELOnly_ControlPlaneHypervisorTLS pins the schema of
+// services.nova.consoleProxy.hypervisorTLS: an omitted block is stored as such, a block
+// without a mode as verify-full, and no mode without a check is offered.
+func TestIntegration_CRD_CELOnly_ControlPlaneHypervisorTLS(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	c, ctx, _ := setupEnvTestNoWebhook(t)
+
+	for name, tc := range map[string]struct {
+		proxy   ServiceNovaConsoleProxySpec
+		want    *HypervisorTLSSpec
+		wantSub string // empty: the object must be admitted
+	}{
+		"absent": {},
+		"empty": {
+			proxy: ServiceNovaConsoleProxySpec{HypervisorTLS: &HypervisorTLSSpec{}},
+			want:  &HypervisorTLSSpec{Mode: HypervisorTLSModeVerifyFull},
+		},
+		"disabled": {
+			proxy: ServiceNovaConsoleProxySpec{HypervisorTLS: &HypervisorTLSSpec{Mode: HypervisorTLSModeDisabled}},
+			want:  &HypervisorTLSSpec{Mode: HypervisorTLSModeDisabled},
+		},
+		"beside a disabled proxy": {
+			proxy: ServiceNovaConsoleProxySpec{Enabled: ptr.To(false), HypervisorTLS: &HypervisorTLSSpec{Mode: HypervisorTLSModeDisabled}},
+			want:  &HypervisorTLSSpec{Mode: HypervisorTLSModeDisabled},
+		},
+		"unknown mode": {
+			proxy:   ServiceNovaConsoleProxySpec{HypervisorTLS: &HypervisorTLSSpec{Mode: "verify-ca"}},
+			wantSub: "spec.services.nova.consoleProxy.hypervisorTLS.mode: Unsupported value",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := stamp(novaControlPlane(), "cp", newNamespace(t, ctx, c, "celonly-hypervisortls-"))
+			cp.Spec.Services.Nova.ConsoleProxy = &tc.proxy
+			expectAdmission(t, c.Create(ctx, cp), tc.wantSub)
+			if tc.wantSub == "" {
+				g.Expect(cp.Spec.Services.Nova.ConsoleProxy.HypervisorTLS).To(Equal(tc.want))
+			}
+		})
+	}
+}
+
 // TestIntegration_CRD_CELOnly_ControlPlaneNeutronBGPAndMTU pins the markers the
 // ControlPlane's schema copies from the Neutron bgp and mtu types: the VRF-id
 // defaults 42 and 10, and the id and MTU bounds of the child's schema. Without

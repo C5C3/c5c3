@@ -566,6 +566,10 @@ A named issuer has to be a CA issuer, one that writes its CA certificate into
 issuer writes the issued certificate itself there, so no other certificate it
 issues verifies against the bundle. Both report `IssuerHasNoCA`.
 
+The named issuer does not sign for the connections from the console proxy to the
+hypervisors. They have a CA of their own, which
+[HypervisorTLSSpec](#hypervisortlsspec) describes.
+
 **The trust bundle.** The Secret `{controlplane}-trust-bundle` holds one PEM
 document under the key `ca.crt`: the public root certificates of the
 c5c3-operator image, the CA certificates of the issuer, and the certificates of
@@ -2211,6 +2215,36 @@ disabled proxy for the same reason: the Nova CRD rejects a
 | --- | --- | --- | --- | --- |
 | `enabled` | `*bool` | No | `nil` (projected as `true`) | Projects the console proxy. An omitted `consoleProxy` block leaves the switch absent on the wire and the nova defaulting webhook enables the proxy; a block present with `enabled` unset is projected as `true` outright. Setting it to `false` deletes the proxy Deployment, its Service, and its HTTPRoute. |
 | `gateway` | [`*commonv1.GatewaySpec`](#gatewayspec) | No | `nil` | Exposes the console proxy externally. It takes a hostname of its own rather than a path under the API's: the noVNC client opens a WebSocket against the host the console URL names, and the API hands that URL to the browser. The `path` must be empty or `/`, since the console page and its WebSocket both open on the root of the hostname. Forbidden while the proxy is disabled. |
+| `hypervisorTLS` | [`*HypervisorTLSSpec`](#hypervisortlsspec) | No | `nil` (`mode: verify-full`) | TLS on the connection from the proxy to the hypervisors. Allowed beside `enabled: false`, where it has no effect, so a proxy that is switched on again keeps its mode. |
+
+### HypervisorTLSSpec
+
+TLS on the connection from the console proxy to the VNC server of each guest. This
+is another connection than the one a browser opens to the proxy, which
+[`spec.apiTLS`](#apitlsspec) configures.
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `mode` | `string` (`verify-full` \| `disabled`) | No | `verify-full` | `verify-full` lets the proxy connect over TLS only. It presents a client certificate and checks that the certificate of the hypervisor names the address it dialled. `disabled` connects in clear text to a VNC server that authenticates nobody. |
+
+An omitted block and `hypervisorTLS: {}` mean `verify-full`.
+
+With `verify-full` the ControlPlane creates a CA in the namespace and on the
+cluster of the Nova, and names its Issuer `{controlplane}-console-ca` in
+`spec.consoleProxy.hypervisorTLS` of the Nova. The nova-operator then requests the
+[client certificate](../nova/nova-crd.md#hypervisor-tls) of the proxy and the
+[server certificate](../nova/novacompute-crd.md#vnc-over-tls) of every node of a
+NovaCompute.
+
+QEMU admits every client whose certificate its CA signed. The internal CA would
+therefore let every service of the ControlPlane open every console, and so would an
+issuer that [`spec.certificateAuthority.issuerRef`](#certificateauthorityspec)
+names. That is why this connection has a CA that signs nothing else.
+
+A console opens only on a guest that was started on a host whose QEMU serves VNC
+over TLS. [Operator upgrade: VNC TLS](../../guides/day-2-operations.md#operator-upgrade-vnc-tls)
+says what to do on the hosts, and how to stay on `disabled` until they are ready.
+After a change to `disabled` the operator deletes the CA with its key.
 
 ### ServiceNovaRemoteComputeSpec
 
@@ -4412,6 +4446,7 @@ with reason `InfrastructureNotConfigured`, and an empty
 | `spec.services.nova.databaseCredentialsMode` | Enum: `Static`, `Dynamic` |
 | `spec.services.nova.gateway.hostname`, `.metadataGateway.hostname`, `.consoleProxy.gateway.hostname` | MinLength 1 (shared `GatewaySpec` marker) |
 | `spec.services.nova.consoleProxy` (CEL) | `!has(self.enabled) \|\| self.enabled \|\| !has(self.gateway)` → "gateway must not be set when consoleProxy.enabled is false" |
+| `spec.services.nova.consoleProxy.hypervisorTLS.mode` | Enum: `verify-full`, `disabled`; schema default `verify-full` |
 | `spec.services.nova.dbArchive.maxRows`, `.retentionDays` | Minimum: 1 |
 | `spec.services.barbican.dbClean.retentionDays` | Minimum: 1 |
 | `spec.services.barbican.dbClean.batchSize` | Minimum: 1 |
@@ -4828,7 +4863,9 @@ of a service's certificate: `insecure` in `[keystone_authtoken]`, `[service_user
 `[keystone]`, `[placement]`, `[neutron]`, `[cinder]` and `[glance]`,
 `[glance] api_insecure`, and `[barbican] verify_ssl`. `[DEFAULT] ssl_only`, `cert` and
 `key` belong to the listener of the console proxy, which
-[`spec.apiTLS`](#apitlsspec) configures. The remaining three
+[`spec.apiTLS`](#apitlsspec) configures. `auth_schemes`, `vencrypt_client_key`,
+`vencrypt_client_cert` and `vencrypt_ca_certs` in `[vnc]` belong to its connection to
+the hypervisors, which [`hypervisorTLS`](#hypervisortlsspec) configures. The remaining three
 address the console proxy: `[DEFAULT] web` names the directory the noVNC client is
 served from, and
 `[vnc] novncproxy_host` / `novncproxy_port` are the address the proxy Service
@@ -5127,6 +5164,7 @@ markers' documented values where a marker also exists.
 | `spec.region` | `== ""` | `"RegionOne"` | Marker + webhook |
 | `spec.apiTLS.mode` | absent (block present) | `"verify-full"` | Marker-only |
 | `spec.apiTLS.clearText` | absent (block present) | `"WaitForOrders"` | Marker-only |
+| `spec.services.nova.consoleProxy.hypervisorTLS.mode` | absent (block present) | `"verify-full"` | Marker-only |
 | `spec.certificateAuthority.issuerRef.kind` | `== ""` (ref present) | `"ClusterIssuer"` | Marker + webhook |
 | `spec.certificateAuthority.additionalTrustBundleSecretRefs[].key` | `== ""` | `"ca.crt"` | Webhook-only |
 | `spec.korc.adminCredential.cloudCredentialsRef.secretName` | `== ""` | `"k-orc-clouds-yaml"` | Marker + webhook |

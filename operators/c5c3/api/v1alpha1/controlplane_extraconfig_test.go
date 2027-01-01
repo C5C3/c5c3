@@ -1673,6 +1673,10 @@ func TestControlPlaneValidate_RefusesOptionsThatSkipVerification(t *testing.T) {
 				{Section: "DEFAULT", Key: "ssl_only", Value: "false", Owner: "spec.tls"},
 				{Section: "DEFAULT", Key: "cert", Value: "/tmp/tls.crt", Owner: "spec.tls"},
 				{Section: "DEFAULT", Key: "key", Value: "/tmp/tls.key", Owner: "spec.tls"},
+				{Section: "vnc", Key: "auth_schemes", Value: "none", Owner: "spec.consoleProxy.hypervisorTLS"},
+				{Section: "vnc", Key: "vencrypt_client_key", Value: "/tmp/tls.key", Owner: "spec.consoleProxy.hypervisorTLS"},
+				{Section: "vnc", Key: "vencrypt_client_cert", Value: "/tmp/tls.crt", Owner: "spec.consoleProxy.hypervisorTLS"},
+				{Section: "vnc", Key: "vencrypt_ca_certs", Value: "/tmp/ca.crt", Owner: "spec.consoleProxy.hypervisorTLS"},
 			},
 		},
 	} {

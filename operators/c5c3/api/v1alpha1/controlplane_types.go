@@ -256,6 +256,11 @@ type CertificateAuthoritySpec struct {
 	// ClusterIssuer on every cluster its services run on. The issuer can be changed
 	// on a running ControlPlane; the CA certificate of the old one stays in the
 	// bundle for 24 hours.
+	//
+	// It does not sign for the connections from the console proxy to the
+	// hypervisors, because a hypervisor admits every client of its CA to every
+	// console. They have a CA of their own, see
+	// services.nova.consoleProxy.hypervisorTLS.
 	// +optional
 	IssuerRef *commonv1.IssuerRefSpec `json:"issuerRef,omitempty"`
 
@@ -3375,6 +3380,33 @@ type ServiceNovaRemoteComputeSpec struct {
 	EndpointCABundleSecretRef *commonv1.SecretRefSpec `json:"endpointCABundleSecretRef,omitempty"`
 }
 
+// HypervisorTLSMode says whether the console proxy uses TLS to the hypervisors.
+// +kubebuilder:validation:Enum=verify-full;disabled
+type HypervisorTLSMode string
+
+const (
+	// HypervisorTLSModeVerifyFull encrypts the connection. The proxy and the
+	// hypervisor check each other's certificate.
+	HypervisorTLSModeVerifyFull HypervisorTLSMode = "verify-full"
+	// HypervisorTLSModeDisabled connects in clear text and without authentication.
+	HypervisorTLSModeDisabled HypervisorTLSMode = "disabled"
+)
+
+// HypervisorTLSSpec configures the connection from the console proxy to the VNC
+// server of each guest.
+type HypervisorTLSSpec struct {
+	// Mode verify-full makes the proxy connect over TLS only. The ControlPlane
+	// creates a CA for this connection alone, which signs a client certificate for
+	// the proxy and a server certificate for each hypervisor of a NovaCompute. The
+	// proxy checks that the certificate names the address it dialled. A console opens
+	// only on a guest that was started on a host whose QEMU serves VNC over TLS with
+	// such a certificate. disabled connects in clear text to a VNC server that
+	// authenticates nobody, and deletes the CA.
+	// +optional
+	// +kubebuilder:default=verify-full
+	Mode HypervisorTLSMode `json:"mode,omitempty"`
+}
+
 // ServiceNovaConsoleProxySpec is the ControlPlane's view of the console proxy,
 // the nova-novncproxy Deployment that bridges a browser's noVNC session to the
 // VNC server of the hypervisor an instance runs on.
@@ -3402,6 +3434,28 @@ type ServiceNovaConsoleProxySpec struct {
 	// only. Forbidden while the proxy is disabled (the rule above).
 	// +optional
 	Gateway *commonv1.GatewaySpec `json:"gateway,omitempty"`
+
+	// HypervisorTLS configures the connection from the proxy to the hypervisors. An
+	// omitted block means mode verify-full. It is allowed beside a disabled proxy and
+	// has no effect there, so a proxy that is switched on again keeps its mode.
+	// +optional
+	HypervisorTLS *HypervisorTLSSpec `json:"hypervisorTLS,omitempty"`
+}
+
+// HypervisorTLSEnabled reports whether the console proxy connects to the
+// hypervisors over TLS. It is false without a Nova and for a disabled proxy.
+func (s *ServiceNovaSpec) HypervisorTLSEnabled() bool {
+	if s == nil {
+		return false
+	}
+	proxy := s.ConsoleProxy
+	if proxy == nil {
+		return true
+	}
+	if proxy.Enabled != nil && !*proxy.Enabled {
+		return false
+	}
+	return proxy.HypervisorTLS == nil || proxy.HypervisorTLS.Mode != HypervisorTLSModeDisabled
 }
 
 // ServiceNovaDBArchiveSpec tunes the recurring archive of the compute service's
