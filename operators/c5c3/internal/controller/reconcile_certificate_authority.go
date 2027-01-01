@@ -415,7 +415,7 @@ func (r *ControlPlaneReconciler) deleteInternalCA(
 			return err
 		}
 	}
-	return r.deleteCertificateWithSecret(ctx, cp, name)
+	return r.deleteCertificateWithSecret(ctx, cp, places[0], name)
 }
 
 // deleteCACopy deletes what distributeTrustBundle adds to a place beside the bundle:
@@ -432,16 +432,24 @@ func (r *ControlPlaneReconciler) deleteCACopy(
 	)
 }
 
-// deleteCertificateWithSecret deletes the Certificate name in cp's own namespace
-// and then the Secret it was issued into. cert-manager writes no owner reference
-// on that Secret, so nothing else collects it. A Secret of that name without the
-// annotation cert-manager marks its Certificate with is somebody else's and stays.
-func (r *ControlPlaneReconciler) deleteCertificateWithSecret(ctx context.Context, cp *c5c3v1alpha1.ControlPlane, name string) error {
-	if err := r.deleteOwnedIn(ctx, r.Client, cp, certManagerObject(certificateGVK, cp.Namespace, name)); err != nil {
+// deleteCertificateWithSecret deletes the Certificate name in place and then the
+// Secret it was issued into. cert-manager writes no owner reference on that Secret, so
+// nothing else collects it. A Secret of that name without the annotation cert-manager
+// marks its Certificate with is somebody else's and stays, and so does the Secret of a
+// Certificate that cp does not own.
+func (r *ControlPlaneReconciler) deleteCertificateWithSecret(
+	ctx context.Context, cp *c5c3v1alpha1.ControlPlane, place certificateAuthorityPlace, name string,
+) error {
+	foreign := false
+	if err := r.deleteIn(ctx, place.client, certManagerObject(certificateGVK, place.namespace, name),
+		func(live client.Object) bool {
+			foreign = !isControlPlaneChild(live, cp)
+			return !foreign
+		}); err != nil || foreign {
 		return err
 	}
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cp.Namespace}}
-	return r.deleteIn(ctx, r.Client, secret, func(live client.Object) bool {
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: place.namespace}}
+	return r.deleteIn(ctx, place.client, secret, func(live client.Object) bool {
 		return live.GetAnnotations()[certificateNameAnnotation] == name
 	})
 }
@@ -689,7 +697,7 @@ func (r *ControlPlaneReconciler) provideCertificateAuthority(
 		if issuer != nil {
 			err = r.deleteInternalCA(ctx, cp, places)
 		} else {
-			err = r.deleteCertificateWithSecret(ctx, cp, caProbeCertificateName(cp))
+			err = r.deleteCertificateWithSecret(ctx, cp, places[0], caProbeCertificateName(cp))
 		}
 		if err != nil {
 			return nil, err

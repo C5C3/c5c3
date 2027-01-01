@@ -1476,10 +1476,10 @@ func consoleCATLS() *novav1alpha1.NovaHypervisorTLSSpec {
 }
 
 // TestReconcileNova_ConsoleProxyCases walks the three shapes the console proxy
-// takes, each with and without TLS to the hypervisors. The absent block is the one that needs saying: it leaves the switch
-// absent on the wire, so the nova defaulting webhook enables the proxy, and it
-// still carries the sized Deployment, so a sizing profile reaches the proxy a
-// ControlPlane runs by default.
+// takes, each with and without TLS to the hypervisors. The absent block is the one that
+// needs saying: it leaves the switch absent on the wire, so the nova defaulting webhook
+// enables the proxy, and it still carries the sized Deployment, so a sizing profile
+// reaches the proxy a ControlPlane runs by default.
 func TestReconcileNova_ConsoleProxyCases(t *testing.T) {
 	for name, tc := range map[string]struct {
 		proxy  *c5c3v1alpha1.ServiceNovaConsoleProxySpec

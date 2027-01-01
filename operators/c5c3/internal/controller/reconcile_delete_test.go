@@ -6651,7 +6651,7 @@ func TestOrcChildObjects_AdoptedKeystoneKeepsTheImports(t *testing.T) {
 // certificateAuthorityResidue returns what the CertificateAuthority step leaves in
 // cp's own namespace: the Certificates of the internal CA and of the probe, owned
 // by cp, and the Secrets cert-manager issued for them, which carry its annotation
-// and no owner reference.
+// and no owner reference. The console CA of a Nova in that namespace comes last.
 func certificateAuthorityResidue(t *testing.T, cp *c5c3v1alpha1.ControlPlane) []client.Object {
 	t.Helper()
 	var residue []client.Object
@@ -6660,7 +6660,7 @@ func certificateAuthorityResidue(t *testing.T, cp *c5c3v1alpha1.ControlPlane) []
 		certificate.SetOwnerReferences(ownedByCP(cp))
 		residue = append(residue, certificate, newTestCA(t, name).secret(name, cp.Namespace))
 	}
-	return residue
+	return append(residue, issuedConsoleCA(t, cp, cp.Namespace, nil)...)
 }
 
 // TestReconcileDelete_DeletesTheCAKeyPairOnEveryReleasePath covers the three ways a
@@ -6721,28 +6721,241 @@ func TestSweepNamespacesBeforeRelease_KeepsSecretsItDidNotIssue(t *testing.T) {
 }
 
 // TestReconcileDelete_AFailedCAKeyDeletionHoldsTheFinalizer keeps the ControlPlane
-// until the key pair is gone: once it is released, nothing names that Secret.
+// until the key pair of the internal CA is gone: once it is released, nothing names
+// that Secret. No deadline ends the wait.
 func TestReconcileDelete_AFailedCAKeyDeletionHoldsTheFinalizer(t *testing.T) {
-	g := NewGomegaWithT(t)
-	ctx := context.Background()
-	s := namespaceTeardownScheme(t)
-	cp := deletingControlPlane(time.Minute)
-	residue := certificateAuthorityResidue(t, cp)
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).WithObjects(residue...).
-		WithInterceptorFuncs(interceptor.Funcs{
-			Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
-				if _, isSecret := obj.(*corev1.Secret); isSecret {
-					return apierrors.NewInternalError(errors.New("etcd is unavailable"))
-				}
-				return cl.Delete(ctx, obj, opts...)
-			},
-		}).Build()
-	r := &ControlPlaneReconciler{Client: c, Scheme: s, Recorder: record.NewFakeRecorder(10)}
-	g.Expect(c.Get(ctx, client.ObjectKeyFromObject(cp), cp)).To(Succeed())
+	for name, age := range map[string]time.Duration{
+		"before the deadline": time.Minute, "after the deadline": orcTeardownDeadline + time.Minute,
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			ctx := context.Background()
+			s := namespaceTeardownScheme(t)
+			cp := deletingControlPlane(age)
+			residue := certificateAuthorityResidue(t, cp)
+			c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).WithObjects(residue...).
+				WithInterceptorFuncs(refuseSecretDeletion(internalCAName(cp),
+					apierrors.NewInternalError(errors.New("etcd is unavailable")))).Build()
+			r := &ControlPlaneReconciler{Client: c, Scheme: s, Recorder: record.NewFakeRecorder(10)}
+			g.Expect(c.Get(ctx, client.ObjectKeyFromObject(cp), cp)).To(Succeed())
 
-	_, err := r.reconcileDelete(ctx, cp)
-	g.Expect(err).To(MatchError(ContainSubstring("deleting the certificate authority of the ControlPlane")))
-	expectPresent(t, c, cp)
+			_, err := r.reconcileDelete(ctx, cp)
+			g.Expect(err).To(MatchError(ContainSubstring("deleting the certificate authority of the ControlPlane")))
+			expectPresent(t, c, cp)
+		})
+	}
+}
+
+// refuseSecretDeletion answers the deletion of the Secret name with refusal.
+func refuseSecretDeletion(name string, refusal error) interceptor.Funcs {
+	return interceptor.Funcs{
+		Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			if _, isSecret := obj.(*corev1.Secret); isSecret && obj.GetName() == name {
+				return refusal
+			}
+			return cl.Delete(ctx, obj, opts...)
+		},
+	}
+}
+
+// consoleCAPlace is one of the places the Nova of a ControlPlane can run in, with a
+// ControlPlane that is being deleted there.
+type consoleCAPlace struct {
+	r         *ControlPlaneReconciler
+	cp        *c5c3v1alpha1.ControlPlane
+	namespace string
+	// children is the client of the cluster the Nova runs on.
+	children client.Client
+	recorder *record.FakeRecorder
+}
+
+// labels returns the labels the objects of cp carry in the place.
+func (p consoleCAPlace) labels() map[string]string {
+	if p.cp.Spec.Services.Nova.TargetClusterRef != nil {
+		return remoteChildLabels(p.cp)
+	}
+	return controlPlaneChildLabels(p.cp)
+}
+
+// forEachConsoleCAPlace runs test for a ControlPlane whose deletion began age ago with
+// the Nova in its own namespace, in a dedicated namespace on the management cluster, and
+// in one on a target cluster. The dedicated namespace is External, so the deletion of a
+// namespace never takes the CA along. seed returns the objects on the cluster of the
+// Nova, and funcs intercepts the calls to both clusters.
+func forEachConsoleCAPlace(
+	t *testing.T, age time.Duration, funcs interceptor.Funcs,
+	seed func(t *testing.T, p consoleCAPlace) []client.Object, test func(t *testing.T, p consoleCAPlace, seeded []client.Object),
+) {
+	t.Helper()
+	dedicated := &c5c3v1alpha1.ServiceNamespaceSpec{
+		Name: placedTeardownNamespace, Lifecycle: c5c3v1alpha1.ServiceNamespaceLifecycleExternal,
+	}
+	target := &commonv1.TargetClusterRefSpec{Name: placedTeardownCluster}
+	for name, nova := range map[string]c5c3v1alpha1.ServiceNovaSpec{
+		"own namespace":       {},
+		"dedicated namespace": {Namespace: dedicated},
+		"target cluster":      {Namespace: dedicated, TargetClusterRef: target},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := namespaceTeardownScheme(t)
+			cp := deletingControlPlane(age)
+			cp.Spec.Services.Nova = &nova
+			if nova.TargetClusterRef != nil {
+				cp.Finalizers = append(cp.Finalizers, commonmulticluster.RemoteChildrenFinalizer)
+			}
+			p := consoleCAPlace{cp: cp, namespace: cp.NovaNamespace(), recorder: record.NewFakeRecorder(10)}
+			seeded := seed(t, p)
+			local := fake.NewClientBuilder().WithScheme(s).WithInterceptorFuncs(funcs).WithObjects(cp)
+			p.r = &ControlPlaneReconciler{Scheme: s, Recorder: p.recorder}
+			if nova.TargetClusterRef != nil {
+				p.children = fake.NewClientBuilder().WithScheme(s).WithInterceptorFuncs(funcs).WithObjects(seeded...).Build()
+				p.r.Client = local.Build()
+				p.r.Resolver = &childrenResolver{children: p.children}
+			} else {
+				p.r.Client = local.WithObjects(seeded...).Build()
+				p.children = p.r.Client
+			}
+			if err := p.r.Get(t.Context(), client.ObjectKeyFromObject(cp), cp); err != nil {
+				t.Fatalf("reading the ControlPlane: %v", err)
+			}
+			test(t, p, seeded)
+		})
+	}
+}
+
+// seedConsoleCA is a seed of forEachConsoleCAPlace: the CA of a ControlPlane with TLS.
+func seedConsoleCA(t *testing.T, p consoleCAPlace) []client.Object {
+	t.Helper()
+	return issuedConsoleCA(t, p.cp, p.namespace, p.labels())
+}
+
+// TestReconcileDelete_DeletesTheConsoleCA deletes the ControlPlane in every place of the
+// Nova. A CA that an earlier mode left behind goes as well.
+func TestReconcileDelete_DeletesTheConsoleCA(t *testing.T) {
+	for name, prepare := range map[string]func(*c5c3v1alpha1.ControlPlane){
+		"mode verify-full": func(*c5c3v1alpha1.ControlPlane) {},
+		"mode disabled":    clearTextConsole["mode disabled"],
+	} {
+		t.Run(name, func(t *testing.T) {
+			forEachConsoleCAPlace(t, time.Minute, interceptor.Funcs{}, seedConsoleCA,
+				func(t *testing.T, p consoleCAPlace, ca []client.Object) {
+					g := NewWithT(t)
+					prepare(p.cp)
+
+					res, err := p.r.reconcileDelete(t.Context(), p.cp)
+
+					g.Expect(err).NotTo(HaveOccurred())
+					g.Expect(res).To(Equal(ctrl.Result{}))
+					expectSwept(t, p.children, ca...)
+					expectSwept(t, p.r.Client, p.cp)
+					g.Expect(drainEvents(p.recorder)).NotTo(ContainElement(HavePrefix("Warning")))
+				})
+		})
+	}
+}
+
+// TestReconcileDelete_ConsoleCADeleteFailure fails the deletion of the Secret with the
+// key. The ControlPlane is held until the deadline, and a Warning that says where the key
+// stayed takes the place of the wait after it.
+func TestReconcileDelete_ConsoleCADeleteFailure(t *testing.T) {
+	refusal := apierrors.NewInternalError(errors.New("etcd is unavailable"))
+	refuse := refuseSecretDeletion("cp-console-ca", refusal)
+
+	t.Run("before the deadline", func(t *testing.T) {
+		forEachConsoleCAPlace(t, time.Minute, refuse, seedConsoleCA,
+			func(t *testing.T, p consoleCAPlace, ca []client.Object) {
+				g := NewWithT(t)
+				finalizers := slices.Clone(p.cp.Finalizers)
+
+				_, err := p.r.reconcileDelete(t.Context(), p.cp)
+
+				g.Expect(err).To(MatchError(refusal))
+				g.Expect(err).To(MatchError(ContainSubstring("deleting the console CA in namespace %q", p.namespace)))
+				live := &c5c3v1alpha1.ControlPlane{}
+				g.Expect(p.r.Get(t.Context(), client.ObjectKeyFromObject(p.cp), live)).To(Succeed())
+				g.Expect(live.Finalizers).To(Equal(finalizers))
+				expectPresent(t, p.children, ca[len(ca)-1])
+				g.Expect(drainEvents(p.recorder)).To(BeEmpty())
+			})
+	})
+
+	t.Run("after the deadline", func(t *testing.T) {
+		forEachConsoleCAPlace(t, orcTeardownDeadline+time.Minute, refuse, seedConsoleCA,
+			func(t *testing.T, p consoleCAPlace, ca []client.Object) {
+				g := NewWithT(t)
+				cluster := "the management cluster"
+				if p.cp.Spec.Services.Nova.TargetClusterRef != nil {
+					cluster = placedTeardownCluster
+				}
+
+				_, err := p.r.reconcileDelete(t.Context(), p.cp)
+
+				g.Expect(err).NotTo(HaveOccurred())
+				expectSwept(t, p.r.Client, p.cp)
+				expectPresent(t, p.children, ca[len(ca)-1])
+				g.Expect(drainEvents(p.recorder)).To(ContainElement(And(
+					ContainSubstring("Warning CAKeyCopyRetained"), ContainSubstring(`"cp-console-ca"`),
+					ContainSubstring("namespace %q", p.namespace), ContainSubstring(cluster))))
+			})
+	})
+}
+
+// TestReconcileDelete_AbandonedClusterNamesTheConsoleCA gives up on the cluster the Nova
+// ran on. The key on it cannot be deleted, so a Warning says where it is.
+func TestReconcileDelete_AbandonedClusterNamesTheConsoleCA(t *testing.T) {
+	g := NewWithT(t)
+	abandonImmediately(t)
+	s := namespaceTeardownScheme(t)
+	cp := deletingPlacedControlPlane(time.Minute, c5c3v1alpha1.ServiceNamespaceLifecycleManaged)
+	cp.Spec.Services.Nova = &c5c3v1alpha1.ServiceNovaSpec{
+		Namespace:        &c5c3v1alpha1.ServiceNamespaceSpec{Name: "compute", Lifecycle: c5c3v1alpha1.ServiceNamespaceLifecycleManaged},
+		TargetClusterRef: &commonv1.TargetClusterRefSpec{Name: "remote-b"},
+	}
+	rec := record.NewFakeRecorder(10)
+	r := &ControlPlaneReconciler{
+		Client: fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build(), Scheme: s, Recorder: rec,
+		Resolver: &childrenResolver{err: mcruntime.ErrClusterNotFound},
+	}
+	g.Expect(r.Get(t.Context(), client.ObjectKeyFromObject(cp), cp)).To(Succeed())
+
+	_, err := r.reconcileDelete(t.Context(), cp)
+
+	g.Expect(err).NotTo(HaveOccurred())
+	expectSwept(t, r.Client, cp)
+	events := drainEvents(rec)
+	g.Expect(events).To(ContainElement(And(
+		ContainSubstring("RemoteChildrenAbandoned"), ContainSubstring("remote-b"))))
+	var retained []string
+	for _, event := range events {
+		if strings.Contains(event, "CAKeyCopyRetained") {
+			retained = append(retained, event)
+		}
+	}
+	g.Expect(retained).To(ConsistOf(And(
+		ContainSubstring(`"cp-console-ca"`), ContainSubstring(`namespace "compute"`), ContainSubstring("remote-b"))),
+		"one Warning, for the cluster of the Nova alone")
+}
+
+// TestReconcileDelete_KeepsAForeignConsoleCASecret: a Secret of that name without the
+// annotation of cert-manager is somebody else's, and keeping it is no failure.
+func TestReconcileDelete_KeepsAForeignConsoleCASecret(t *testing.T) {
+	seed := func(t *testing.T, p consoleCAPlace) []client.Object {
+		t.Helper()
+		foreign := newTestCA(t, "cp-console-ca").secret("cp-console-ca", p.namespace)
+		foreign.Annotations = nil
+		return []client.Object{foreign}
+	}
+	forEachConsoleCAPlace(t, time.Minute, interceptor.Funcs{}, seed,
+		func(t *testing.T, p consoleCAPlace, foreign []client.Object) {
+			g := NewWithT(t)
+
+			_, err := p.r.reconcileDelete(t.Context(), p.cp)
+
+			g.Expect(err).NotTo(HaveOccurred())
+			expectSwept(t, p.r.Client, p.cp)
+			expectPresent(t, p.children, foreign...)
+			g.Expect(drainEvents(p.recorder)).NotTo(ContainElement(HavePrefix("Warning")))
+		})
 }
 
 // TestReconcileDelete_AFailedTopologyTrustRemovalHoldsTheFinalizer keeps the ControlPlane
@@ -6924,7 +7137,7 @@ func TestTeardownDedicatedNamespaces_AStuckIssuerDoesNotKeepTheCAKey(t *testing.
 
 // TestTeardownDedicatedNamespaces_StallEscapeTakesTheCACopy covers a service child
 // that stays past the deadline: the ControlPlane is released with the child in
-// place, and without the copy of the CA key.
+// place, and without the copy of the CA key and the console CA of the Nova beside it.
 func TestTeardownDedicatedNamespaces_StallEscapeTakesTheCACopy(t *testing.T) {
 	stuckKeystone := func(cp *c5c3v1alpha1.ControlPlane) *keystonev1alpha1.Keystone {
 		wedged := &keystonev1alpha1.Keystone{ObjectMeta: metav1.ObjectMeta{
@@ -6934,12 +7147,21 @@ func TestTeardownDedicatedNamespaces_StallEscapeTakesTheCACopy(t *testing.T) {
 		stampControlPlaneChildLabels(wedged, cp)
 		return wedged
 	}
+	stalledControlPlane := func() *c5c3v1alpha1.ControlPlane {
+		cp := deletingPlacedControlPlane(orcTeardownDeadline+time.Minute, c5c3v1alpha1.ServiceNamespaceLifecycleManaged)
+		cp.Spec.Services.Nova = &c5c3v1alpha1.ServiceNovaSpec{
+			Namespace:        cp.Spec.Services.Keystone.Namespace.DeepCopy(),
+			TargetClusterRef: cp.Spec.Services.Keystone.TargetClusterRef.DeepCopy(),
+		}
+		return cp
+	}
 
 	t.Run("on the target cluster", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 		s := namespaceTeardownScheme(t)
-		cp := deletingPlacedControlPlane(orcTeardownDeadline+time.Minute, c5c3v1alpha1.ServiceNamespaceLifecycleManaged)
-		copied := caCopyIn(cp, placedTeardownNamespace, remoteChildLabels(cp))
+		cp := stalledControlPlane()
+		copied := append(caCopyIn(cp, placedTeardownNamespace, remoteChildLabels(cp)),
+			issuedConsoleCA(t, cp, placedTeardownNamespace, remoteChildLabels(cp))...)
 		target := fake.NewClientBuilder().WithScheme(s).WithObjects(copied...).Build()
 		rec := record.NewFakeRecorder(10)
 		r := &ControlPlaneReconciler{
@@ -6958,7 +7180,7 @@ func TestTeardownDedicatedNamespaces_StallEscapeTakesTheCACopy(t *testing.T) {
 	t.Run("on a target cluster that does not resolve", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 		s := namespaceTeardownScheme(t)
-		cp := deletingPlacedControlPlane(orcTeardownDeadline+time.Minute, c5c3v1alpha1.ServiceNamespaceLifecycleManaged)
+		cp := stalledControlPlane()
 		rec := record.NewFakeRecorder(10)
 		r := &ControlPlaneReconciler{
 			Client: fake.NewClientBuilder().WithScheme(s).WithObjects(cp, stuckKeystone(cp)).Build(),
@@ -6968,8 +7190,9 @@ func TestTeardownDedicatedNamespaces_StallEscapeTakesTheCACopy(t *testing.T) {
 		done, err := r.teardownDedicatedNamespaces(t.Context(), cp)
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(done).To(BeTrue())
-		g.Expect(strings.Join(drainEvents(rec), "\n")).To(And(
-			ContainSubstring("Warning CAKeyCopyRetained"), ContainSubstring(placedTeardownCluster)))
+		g.Expect(drainEvents(rec)).To(ContainElements(
+			And(HavePrefix("Warning CAKeyCopyRetained"), ContainSubstring("cp-internal-ca"), ContainSubstring(placedTeardownCluster)),
+			And(HavePrefix("Warning CAKeyCopyRetained"), ContainSubstring("cp-console-ca"), ContainSubstring(placedTeardownCluster))))
 	})
 }
 

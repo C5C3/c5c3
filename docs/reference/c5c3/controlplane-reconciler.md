@@ -3975,8 +3975,8 @@ Nova authenticates as, the two DB credentials, the metadata shared secret, the
 [console CA](#the-console-ca), and
 finally the child itself through `ProjectChild`. Past the apply, and only once
 the child reports Ready for the generation the apply produced, it reaps a
-released messaging CA mirror, a remote bus URL, an endpoint CA bundle and a
-generated metadata shared secret the child no
+released messaging CA mirror, a remote bus URL, an endpoint CA bundle, the
+[console CA](#the-console-ca) and a generated metadata shared secret the child no
 longer names, delivers the compute contract to every mirror target, runs the
 hypervisor-operator leg against the same targets, copies the metadata shared
 secret to the metadata agents on target clusters, and folds the registration's
@@ -4287,8 +4287,8 @@ Unsetting `spec.services.nova` deletes nothing on its own. With
 child, both DB-credential chains (each `ExternalSecret`, its `VaultDynamicSecret`,
 its client Certificate and its ServiceAccount), the metadata `ExternalSecret` and
 the `Password` generator behind it, the four messaging Secrets (the shared bus
-in clear text and with TLS, its CA mirror, and the remote bus URL), beside a managed
-bus the broker user of the compute clusters, the endpoint CA Secret, the hypervisor
+in clear text and with TLS, its CA mirror, and the remote bus URL), the four objects
+of the [console CA](#the-console-ca), beside a managed bus the broker user of the compute clusters, the endpoint CA Secret, the hypervisor
 operator's registration and auth Secret, and finally the `KeystoneService`
 registration, whose finalizer is what tears the compute catalog rows, the service
 user and its project down.
@@ -4338,6 +4338,7 @@ unowned, and the finalizer sweeps it by those labels.
 | the cell-schema Dynamic credential has not materialised | False | `WaitingForNovaCellDBCredential` | requeue 10s; the twin of the row above over `database/mariadb/creds/nova-cell-<namespace>` |
 | ensuring the generated metadata shared secret, or reaping it once the converged child names another Secret, fails | False | `NovaMetadataSecretError` | returns the error |
 | creating an object of the console CA fails, or an object of its name outside the ControlPlane's own namespace belongs to somebody else | False | `ConsoleCAError` | returns the error, which names the object; the Nova stays as it is in this pass |
+| deleting an object of the console CA fails after TLS or the console proxy was turned off | False | `ConsoleCAError` | returns the error, which names the object; the next pass tries again |
 | Nova child not yet Ready | False | `WaitingForNova` | requeue 15s |
 | projected Nova spec rejected (HTTP 422 Invalid) | False | `NovaProjectionRejected` | returns the error; the projection violates a Nova CRD/webhook rule, so reconcile the ControlPlane spec to a valid projection to recover |
 | Nova create/update fails | False | `NovaError` | returns the error |
@@ -4383,6 +4384,18 @@ The step does not wait for cert-manager. The Nova reports
 `NovaReady` follows the Nova. In its own namespace the ControlPlane takes over an
 object of one of the three names, as it does for the internal CA. Anywhere else it
 refuses one it did not create.
+
+**Deletion.** `mode: disabled` and `consoleProxy.enabled: false` take the issuer out of
+the Nova. `reapConsoleCA` deletes both Issuers, the Certificate and the Secret after the
+Nova has reconciled that spec. A pass that starts with `NovaReady=True` at the current
+generation skips this, and sends no read for the four objects. The ControlPlane also
+deletes them [with the Nova](#nova-teardown-residue) and
+[at its own deletion](#deletion-ordering-—-the-c5c3-io-orc-teardown-finalizer).
+
+An object of these names that the ControlPlane did not create stays. cert-manager writes
+no owner on a Secret it issues, so its annotation `cert-manager.io/certificate-name`
+decides: a Secret without it stays, and so does the Secret of a Certificate that belongs
+to somebody else.
 
 ### reconcileKORC
 
@@ -6027,15 +6040,24 @@ projected. On deletion it:
    of that namespace in place, and the pass returns the error after it has torn
    down the other namespaces. The next pass tries again. Past the
    `orcTeardownDeadline` the ControlPlane is released anyway, and a **Warning**
-   `CAKeyCopyRetained` names the namespace, the cluster and the Secret. The
-   [label-selected sweep](#placed-namespaces-remote-children) runs after the
+   `CAKeyCopyRetained` names the namespace, the cluster and the Secret.
+
+   In the namespace of the Nova, `deleteConsoleCAOnTeardown` deletes the
+   [console CA](#the-console-ca) in the same place, whatever the mode says, because an
+   earlier mode can have left it there. Its failures are treated the same way, and the
+   **Warning** then names the Secret `{controlplane}-console-ca`. A target cluster that
+   is given up with `RemoteChildrenAbandoned` gets that **Warning** as well when the Nova
+   ran on it. Delete the named Secret by hand: whoever reads it can open every console
+   that still trusts this CA.
+
+   The [label-selected sweep](#placed-namespaces-remote-children) runs after the
    `External` residue sweep and before a `Managed` namespace is deleted. While
    children remain the condition
    reports `NamespacesReady=False/FinalizingNamespaces`; past the
    `orcTeardownDeadline` the sweep stops waiting, emits a **Warning**
    `NamespaceTeardownStalled` naming what is stuck, and releases anyway — a wedged
    child must not make a namespace undeletable forever. The copy of the CA key
-   pair beside a stuck child is deleted in that pass too.
+   pair and the console CA beside a stuck child are deleted in that pass too.
 5. **Removes the auth-delegator `ClusterRoleBinding` and the `OpenBaoTenant`
    in the openbao-operator namespace by hand.** A dedicated
    Barbican secret store places one cluster-scoped object,
@@ -6086,7 +6108,10 @@ projected. On deletion it:
    on a Secret it issues, so the cascade would leave the CA key pair behind. A
    Secret without the `cert-manager.io/certificate-name` annotation of its
    Certificate stays. A failed read or delete holds the finalizer for the next
-   pass. This runs on every path that releases the ControlPlane, the escape in
+   pass, without a deadline. The [console CA](#the-console-ca) of a Nova in this
+   namespace goes after the two. A failure there holds the finalizer until
+   `orcTeardownDeadline`, and the **Warning** `CAKeyCopyRetained` then names its Secret.
+   This runs on every path that releases the ControlPlane, the escape in
    step 8 included. The copies in an `External` or a placed namespace go with
    step 4, the Issuer before the key pair.
 6. **Deletes the co-located Keystone and the managed message bus by hand, then
@@ -6432,6 +6457,10 @@ namespace, and through `projectedRegistrationKeys` for its registration keys.
   reads its transport URL from.
 - The `{controlplane.Name}-nova-remote-endpoint-ca` Secret the remote compute
   contract reads the CA bundle of the public endpoints from.
+- The [console CA](#the-console-ca): the two Issuers, the Certificate and the Secret
+  `{controlplane.Name}-console-ca`. The teardown of the ControlPlane deletes it in a step
+  of its own (`deleteConsoleCAOnTeardown`) instead of `sweepExternalNamespaceResidue`,
+  because a failure to delete the key has to be reported.
 - The `Nova` child and the `{controlplane.Name}-nova` `KeystoneService`
   registration, whose finalizer removes the compute catalog rows, the service
   user, and its project.
@@ -6766,7 +6795,7 @@ a suspended ControlPlane starts no pass, and an annotation change does.
 | `reconcile_nova_remote_compute_test.go` | The remote bus delivery: the URL of a managed bus with its waits, errors and reap, the projected `spec.remoteCompute`, the handed URL landing in `{controlplane.Name}-nova-remote-messaging` at home and on a target, its rotation, the waits and errors, the reap once the child has converged, and the removal of the broker user on a pass that ends before Nova, without the cluster of the Nova, and with all of `services.nova` gone. The endpoint CA bundle the same way: no write without the reference, the handed key and bytes, a changed bundle, a placed Nova, the read and write errors, and the reap after the reference or the block is gone |
 | `reconcile_nova_dbcredentials_test.go` | The two Nova DB-credential targets: names, OpenBao roles and paths, and the one effective mode both carry |
 | `reconcile_nova_metadata_secret_test.go` | The generated metadata shared secret: the `Password` generator, the non-refreshing ExternalSecret and its `shared_secret` rewrite, the resolved reference, the pair a reference to the generated Secret keeps, and the reap once `metadataSharedSecretRef` names another Secret, on the target cluster as well as at home |
-| `reconcile_console_ca_test.go` | The console CA: its three objects in the ControlPlane's namespace, in a namespace of the Nova's own and on a target cluster, each refused write, a foreign object under each name, a cluster that does not resolve |
+| `reconcile_console_ca_test.go` | The console CA: its three objects in the ControlPlane's namespace, in a namespace of the Nova's own and on a target cluster, each refused write, a foreign object under each name, a cluster that does not resolve, the deletion after TLS or the proxy was turned off and with the Nova, a refused deletion, a converged pass without a read |
 | `reconcile_nova_hypervisor_operator_test.go` | The hypervisor operator's account: the registration and its name budget, the relayed registration wait, the password wait and read failure, the seven-key auth Secret, the eighth key `ca.crt` in every copy with its wait and read failure, one copy per compute cluster, a failed or unresolvable target, a foreign auth Secret refused beside the Nova and on a compute cluster, a Nova in a dedicated namespace or on a target cluster, rotation, and the prune with its ownership and mirror-label gates, its uncached reads and the placed Nova's `ExternalSecret` |
 | `reconcile_nova_metadata_agent_test.go` | The metadata shared-secret copy for agents on target clusters: the targets one per cluster in the central's namespace and the agents left out, the neutron-less plane and the unserved kind, the single-key copy with its labels, one copy per cluster, a placed Nova's contract read on its own cluster, no target no write, the waits on the contract and its key, a contract read error, a failed agent list, an unresolvable Nova or agent cluster, a failed write and a foreign Secret, a failing cluster that holds back no other, rotation, and `NovaReady` waiting on the copy in `reconcileNova` |
 | `builtin_registrations_test.go` | The shared registration leg: the projected child, the gate, the credential mirror, the reclaim of foreign spec fields, and the per-service roles |

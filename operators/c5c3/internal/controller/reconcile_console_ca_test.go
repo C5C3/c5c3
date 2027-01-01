@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Tests for the CA of the connection between the console proxy and the hypervisors:
-// where its objects go, what they say, and what stops the projection of the Nova.
+// where its objects go, what they say, what stops the projection of the Nova, and when
+// they are deleted. reconcile_delete_test.go has the deletion of the ControlPlane.
 package controller
 
 import (
@@ -21,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
@@ -243,5 +245,262 @@ func TestReconcileNova_ConsoleCAForeignObject(t *testing.T) {
 
 		g.Expect(err).NotTo(HaveOccurred())
 		expectConsoleCA(t, r.Client, cp, "default")
+	})
+}
+
+// issuedConsoleCA returns the four objects of a console CA that cert-manager has issued,
+// the Secret last. cp owns the first three, and the Secret carries the annotation of
+// cert-manager and no owner.
+func issuedConsoleCA(
+	t *testing.T, cp *c5c3v1alpha1.ControlPlane, namespace string, labels map[string]string,
+) []client.Object {
+	t.Helper()
+	var objs []client.Object
+	for _, obj := range consoleCAObjects(namespace) {
+		if namespace == cp.Namespace {
+			obj.SetOwnerReferences(ownedByCP(cp))
+		} else {
+			obj.SetLabels(labels)
+		}
+		objs = append(objs, obj)
+	}
+	return append(objs, newTestCA(t, "cp-console-ca").secret("cp-console-ca", namespace))
+}
+
+// clearTextConsole are the two ways to turn TLS to the hypervisors off.
+var clearTextConsole = map[string]func(*c5c3v1alpha1.ControlPlane){
+	"mode disabled": func(cp *c5c3v1alpha1.ControlPlane) {
+		cp.Spec.Services.Nova.ConsoleProxy = &c5c3v1alpha1.ServiceNovaConsoleProxySpec{
+			HypervisorTLS: &c5c3v1alpha1.HypervisorTLSSpec{Mode: c5c3v1alpha1.HypervisorTLSModeDisabled},
+		}
+	},
+	"no console proxy": func(cp *c5c3v1alpha1.ControlPlane) {
+		cp.Spec.Services.Nova.ConsoleProxy = &c5c3v1alpha1.ServiceNovaConsoleProxySpec{Enabled: new(bool)}
+	},
+}
+
+// projectNova runs the pass that creates the Nova of cp and gives the Nova generation.
+func projectNova(t *testing.T, r *ControlPlaneReconciler, cp *c5c3v1alpha1.ControlPlane, generation int64) {
+	t.Helper()
+	if _, err := r.reconcileNova(t.Context(), cp); err != nil {
+		t.Fatalf("projecting the Nova: %v", err)
+	}
+	nv := getProjectedNova(t, r.Client, cp)
+	nv.Generation = generation
+	if err := r.Update(t.Context(), nv); err != nil {
+		t.Fatalf("setting the generation of the Nova: %v", err)
+	}
+}
+
+// observeGeneration gives cp a changed spec that every step before the Nova has
+// reconciled.
+func observeGeneration(cp *c5c3v1alpha1.ControlPlane, generation int64) {
+	cp.Generation = generation
+	for i := range cp.Status.Conditions {
+		if cond := &cp.Status.Conditions[i]; cond.Type != conditionTypeNovaReady {
+			cond.ObservedGeneration = generation
+		}
+	}
+}
+
+// failFor returns a client that answers every read and every delete of an object of the
+// console CA with err.
+func failFor(c client.Client, err error) client.WithWatch {
+	return interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if strings.Contains(key.Name, "console-ca") {
+				return err
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			if strings.Contains(obj.GetName(), "console-ca") {
+				return err
+			}
+			return c.Delete(ctx, obj, opts...)
+		},
+	})
+}
+
+// TestReconcileNova_ConsoleCAReapedOnceTheChildConverges turns TLS off on a running
+// Nova. The CA goes once the Nova has reconciled the spec without the issuer, and a
+// converged pass after that neither reads nor deletes one of its objects.
+func TestReconcileNova_ConsoleCAReapedOnceTheChildConverges(t *testing.T) {
+	for name, turnOff := range clearTextConsole {
+		t.Run(name, func(t *testing.T) {
+			g := NewWithT(t)
+			cp := withNovaIn(novaControlPlane(), "compute")
+			r := newNovaTestReconciler(t, cp, newTestCA(t, "cp-console-ca").secret("cp-console-ca", "compute"))
+			projectNova(t, r, cp, 2)
+			convergeNovaChild(t, r, cp, 1)
+
+			turnOff(cp)
+			observeGeneration(cp, 2)
+			_, err := r.reconcileNova(t.Context(), cp)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(getProjectedNova(t, r.Client, cp).Spec.ConsoleProxy.HypervisorTLS).To(BeNil())
+			g.Expect(consoleCANames(t, r.Client)).To(HaveLen(4), "the Nova still requests certificates from the CA")
+
+			convergeNovaChild(t, r, cp, 2)
+			_, err = r.reconcileNova(t.Context(), cp)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(consoleCANames(t, r.Client)).To(BeEmpty())
+			g.Expect(conditions.IsTrueAt(cp.Status.Conditions, conditionTypeNovaReady, cp.Generation)).To(BeTrue())
+
+			boom := errors.New("an object of the console CA")
+			r.APIReader = failFor(r.Client, boom)
+			r.Client = failFor(r.Client, boom)
+			_, err = r.reconcileNova(t.Context(), cp)
+			g.Expect(err).NotTo(HaveOccurred(), "a converged pass")
+			observeGeneration(cp, 3)
+			_, err = r.reconcileNova(t.Context(), cp)
+			g.Expect(err).To(MatchError(boom), "a changed spec deletes them again")
+		})
+	}
+}
+
+// TestReconcileNova_ConsoleCAReapFailure fails the opt-out: a delete that the API server
+// refuses, and a target cluster that no longer resolves.
+func TestReconcileNova_ConsoleCAReapFailure(t *testing.T) {
+	t.Run("a refused delete", func(t *testing.T) {
+		for _, refused := range []string{"cp-console-ca-bootstrap", "cp-console-ca"} {
+			t.Run(refused, func(t *testing.T) {
+				g := NewWithT(t)
+				cp := novaControlPlane()
+				r := newNovaTestReconciler(t, append([]client.Object{cp}, issuedConsoleCA(t, cp, "default", nil)...)...)
+				clearTextConsole["mode disabled"](cp)
+				projectNova(t, r, cp, 1)
+				convergeNovaChild(t, r, cp, 1)
+				boom := errors.New("denied by a policy")
+				r.Client = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{
+					Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+						if obj.GetObjectKind().GroupVersionKind() == issuerGVK && obj.GetName() == refused {
+							return boom
+						}
+						return c.Delete(ctx, obj, opts...)
+					},
+				})
+
+				_, err := r.reconcileNova(t.Context(), cp)
+
+				g.Expect(err).To(MatchError(boom))
+				cond := novaCondition(t, cp)
+				g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+				g.Expect(cond.Reason).To(Equal("ConsoleCAError"))
+				g.Expect(cond.Message).To(ContainSubstring(refused))
+				g.Expect(consoleCANames(t, r.Client)).To(ConsistOf("default/"+refused), "the key goes all the same")
+			})
+		}
+	})
+
+	t.Run("a cluster that does not resolve", func(t *testing.T) {
+		g := NewWithT(t)
+		cp := placedNovaControlPlane("compute-target")
+		clearTextConsole["mode disabled"](cp)
+		r := newNovaTestReconciler(t, cp)
+		r.Resolver = &childrenResolver{err: errors.New("cluster not found")}
+
+		res, halt, err := r.reapConsoleCA(t.Context(), cp, &novav1alpha1.Nova{}, false)
+
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(halt).To(BeTrue())
+		g.Expect(res.RequeueAfter).To(Equal(infraRequeueAfter))
+		g.Expect(novaCondition(t, cp).Reason).To(Equal(commonmulticluster.TargetClusterUnavailable))
+	})
+}
+
+// TestReapConsoleCA_PlacedNova: the CA of a Nova on a target cluster is deleted there.
+func TestReapConsoleCA_PlacedNova(t *testing.T) {
+	g := NewWithT(t)
+	cp := placedNovaControlPlane("compute-target")
+	clearTextConsole["mode disabled"](cp)
+	r := newNovaTestReconciler(t, cp)
+	target := fake.NewClientBuilder().WithScheme(r.Scheme).
+		WithObjects(issuedConsoleCA(t, cp, "compute", remoteChildLabels(cp))...).Build()
+	r.Resolver = &childrenResolver{children: target}
+
+	_, halt, err := r.reapConsoleCA(t.Context(), cp, &novav1alpha1.Nova{}, false)
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(halt).To(BeFalse())
+	g.Expect(consoleCANames(t, target)).To(BeEmpty())
+}
+
+// TestReconcileNova_ConsoleCAReapKeepsForeignObjects turns TLS off beside objects that
+// somebody else put under the names of the console CA.
+func TestReconcileNova_ConsoleCAReapKeepsForeignObjects(t *testing.T) {
+	bare := newTestCA(t, "cp-console-ca").secret("cp-console-ca", "compute")
+	bare.Annotations = nil
+	foreign := []client.Object{newTestCA(t, "cp-console-ca").secret("cp-console-ca", "compute")}
+	for _, obj := range consoleCAObjects("compute") {
+		foreign = append(foreign, obj)
+	}
+	for name, objs := range map[string][]client.Object{
+		"a Secret that cert-manager did not issue": {bare},
+		"a whole CA of that name":                  foreign,
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewWithT(t)
+			cp := withNovaIn(novaControlPlane(), "compute")
+			clearTextConsole["mode disabled"](cp)
+			r := newNovaTestReconciler(t, append([]client.Object{cp}, objs...)...)
+			projectNova(t, r, cp, 1)
+			convergeNovaChild(t, r, cp, 1)
+
+			_, err := r.reconcileNova(t.Context(), cp)
+
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(novaCondition(t, cp).Status).To(Equal(metav1.ConditionTrue))
+			expectPresent(t, r.Client, objs...)
+		})
+	}
+}
+
+// TestDeleteOrphanedNova_ConsoleCA drops services.nova. The CA goes with the Nova when
+// the deletion annotation is set and stays with it otherwise.
+func TestDeleteOrphanedNova_ConsoleCA(t *testing.T) {
+	for name, tc := range map[string]struct {
+		annotations map[string]string
+		left        int
+	}{
+		"with the annotation": {
+			annotations: map[string]string{novaDeletionAllowedAnnotation: "true"}, left: 0,
+		},
+		"without the annotation": {left: 4},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewWithT(t)
+			cp := novaControlPlane()
+			r := newNovaTestReconciler(t, cp, newTestCA(t, "cp-console-ca").secret("cp-console-ca", "default"))
+			_, err := r.reconcileNova(t.Context(), cp)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(consoleCANames(t, r.Client)).To(HaveLen(4))
+
+			cp.Spec.Services.Nova = nil
+			cp.Annotations = tc.annotations
+			_, err = r.reconcileNova(t.Context(), cp)
+
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(consoleCANames(t, r.Client)).To(HaveLen(tc.left))
+			nova := &novav1alpha1.Nova{}
+			err = r.Get(t.Context(), client.ObjectKey{Namespace: "default", Name: "cp-nova"}, nova)
+			g.Expect(client.IgnoreNotFound(err)).To(Succeed())
+			g.Expect(err == nil).To(Equal(tc.left > 0), "the Nova shares the fate of the CA")
+		})
+	}
+
+	t.Run("a failed delete", func(t *testing.T) {
+		g := NewWithT(t)
+		cp := novaControlPlane()
+		cp.Spec.Services.Nova = nil
+		cp.Annotations = map[string]string{novaDeletionAllowedAnnotation: "true"}
+		r := newNovaTestReconciler(t, append([]client.Object{cp}, issuedConsoleCA(t, cp, "default", nil)...)...)
+		boom := errors.New("denied by a policy")
+		r.Client = failFor(r.Client, boom)
+
+		_, err := r.reconcileNova(t.Context(), cp)
+
+		g.Expect(err).To(MatchError(boom))
+		g.Expect(err).To(MatchError(ContainSubstring("deleting the console CA")))
 	})
 }

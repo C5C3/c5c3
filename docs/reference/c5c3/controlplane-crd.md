@@ -2244,7 +2244,8 @@ names. That is why this connection has a CA that signs nothing else.
 A console opens only on a guest that was started on a host whose QEMU serves VNC
 over TLS. [Operator upgrade: VNC TLS](../../guides/day-2-operations.md#operator-upgrade-vnc-tls)
 says what to do on the hosts, and how to stay on `disabled` until they are ready.
-After a change to `disabled` the operator deletes the CA with its key.
+After a change to `disabled`, and after the proxy was switched off, the operator deletes
+the CA with its key.
 
 ### ServiceNovaRemoteComputeSpec
 
@@ -5729,7 +5730,7 @@ Managed-mode Keystone.
 | `False` | `NovaCellDBCredentialError` | Error ensuring or reading the cell DB-credential objects (managed database only). |
 | `False` | `WaitingForNovaCellDBCredential` | The cell chain's twin of the wait above, over `database/mariadb/creds/nova-cell-<namespace>`. Requeue 10s. |
 | `False` | `NovaMetadataSecretError` | Error ensuring the `Password` generator and the ExternalSecret that materialise the metadata shared secret, or taking a generated pair down once the child has converged on the Secret `metadataSharedSecretRef` names. The pass does not wait for the value: the Nova child gates on it itself. |
-| `False` | `ConsoleCAError` | Creating an Issuer or the Certificate of the [console CA](./controlplane-reconciler.md#the-console-ca) failed. One that somebody else created in a namespace other than the ControlPlane's own is reported here too and stays as it is. The message names the object. The Nova child is not changed in this pass. |
+| `False` | `ConsoleCAError` | Creating an Issuer or the Certificate of the [console CA](./controlplane-reconciler.md#the-console-ca) failed. One that somebody else created in a namespace other than the ControlPlane's own is reported here too and stays as it is. The message names the object. The Nova child is not changed in this pass. Deleting the console CA, after TLS or the console proxy was turned off, can fail with this reason too. |
 | `False` | `WaitingForNova` | The Nova CR is ensured but not yet Ready. Requeue 15s. |
 | `False` | `NovaProjectionRejected` | The Nova API server rejected the projected Nova spec (HTTP 422): the projection violates a CRD/webhook rule. Reconcile the ControlPlane spec to a valid projection to recover. |
 | `False` | `NovaError` | Error create-or-updating the Nova CR. |

@@ -379,6 +379,10 @@ func (r *ControlPlaneReconciler) mirrorNovaComputeConfig(
 func (r *ControlPlaneReconciler) reconcileNova(ctx context.Context, cp *c5c3v1alpha1.ControlPlane) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 
+	// The steps below set NovaReady, so what the last pass left is kept for
+	// reapConsoleCA.
+	converged := conditions.IsTrueAt(cp.Status.Conditions, conditionTypeNovaReady, cp.Generation)
+
 	// spec.services.nova is optional. When unset, this ControlPlane manages no
 	// compute service and reports NovaReady as not-managed so the aggregate Ready
 	// condition is not blocked (staged adoption). A previously-projected child is
@@ -827,6 +831,11 @@ func (r *ControlPlaneReconciler) reconcileNova(ctx context.Context, cp *c5c3v1al
 		return reapRes, rerr
 	}
 
+	// And the console CA, once the connection to the hypervisors uses no TLS.
+	if reapRes, halt, rerr := r.reapConsoleCA(ctx, cp, nv, converged); halt {
+		return reapRes, rerr
+	}
+
 	// The generated metadata shared secret waits for the same verdict once the
 	// ControlPlane names a Secret of its own. The apply above re-pointed the CR,
 	// but the live metadata Deployment sources its env from the generated Secret
@@ -895,8 +904,8 @@ func (r *ControlPlaneReconciler) reconcileNova(ctx context.Context, cp *c5c3v1al
 }
 
 // deleteOrphanedNova removes a previously-projected Nova child, the two
-// DB-credential chains, the generated metadata shared secret, the three messaging
-// Secrets, the external bus URL, the endpoint CA Secret, the KeystoneService
+// DB-credential chains, the generated metadata shared secret, the console CA, the three
+// messaging Secrets, the external bus URL, the endpoint CA Secret, the KeystoneService
 // registration, the hypervisor operator's registration and auth Secret that follow
 // it, and the broker user of the compute clusters on a managed bus, when
 // spec.services.nova is unset AND the ControlPlane has opted in to deletion via
@@ -988,6 +997,11 @@ func (r *ControlPlaneReconciler) deleteOrphanedNova(ctx context.Context, cp *c5c
 		}); err != nil {
 			return err
 		}
+	}
+
+	// The console CA goes after the Nova that requested certificates from it.
+	if err := r.deleteConsoleCA(ctx, cp, certificateAuthorityPlace{client: r.Client, namespace: novaNS}); err != nil {
+		return fmt.Errorf("deleting the console CA: %w", err)
 	}
 
 	// The broker user of the compute clusters. A brownfield bus never had one.

@@ -659,9 +659,10 @@ func (r *ControlPlaneReconciler) reconcileDeleteRemoteChildren(
 // The key of the ControlPlane in the trust of the Messaging Topology Operator lives
 // outside its namespaces too. That operator verifies the broker with it while it
 // deletes the broker user of the compute clusters, so the key goes after that user
-// (releaseNovaRemoteBrokerUser). The key pair of the internal CA goes last
-// (deleteCertificateAuthorityResidue). A failure to delete any of the three holds the
-// ControlPlane like the two before them.
+// (releaseNovaRemoteBrokerUser). The key pairs of the internal CA and of a console CA
+// in the ControlPlane's own namespace go last (deleteCertificateAuthorityResidue). A
+// failure to delete any of these holds the ControlPlane like the two before them, for
+// the console CA until orcTeardownDeadline.
 func (r *ControlPlaneReconciler) sweepNamespacesBeforeRelease(
 	ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
 ) (bool, error) {
@@ -756,13 +757,18 @@ func (r *ControlPlaneReconciler) releaseRecordedPlacementForDeletion(
 // Certificate, because cert-manager issues a deleted Secret again while the
 // Certificate exists. The Issuers, the bundle and the recorded anchors carry an
 // owner reference and are collected.
+//
+// The console CA of a Nova in this namespace goes with them (deleteConsoleCAOnTeardown).
+// Its delete comes last, so the Warning it ends in past orcTeardownDeadline is emitted
+// by the pass that releases cp. A failed delete of the other two has no deadline.
 func (r *ControlPlaneReconciler) deleteCertificateAuthorityResidue(ctx context.Context, cp *c5c3v1alpha1.ControlPlane) error {
+	own := certificateAuthorityPlace{client: r.Client, namespace: cp.Namespace}
 	for _, name := range []string{internalCAName(cp), caProbeCertificateName(cp)} {
-		if err := r.deleteCertificateWithSecret(ctx, cp, name); err != nil {
+		if err := r.deleteCertificateWithSecret(ctx, cp, own, name); err != nil {
 			return fmt.Errorf("deleting the certificate authority of the ControlPlane: %w", err)
 		}
 	}
-	return nil
+	return r.deleteConsoleCAOnTeardown(ctx, cp, own, time.Since(cp.DeletionTimestamp.Time) > orcTeardownDeadline)
 }
 
 // sweepRegistrationTenantStores deletes, best-effort, the tenant-store trios this
@@ -824,8 +830,10 @@ func (r *ControlPlaneReconciler) sweepRegistrationTenantStores(ctx context.Conte
 //     cluster whatever cluster their service was placed on, so waiting for them
 //     here is also what waits out their own operators' remote sweeps.
 //  2. Then the copy of the internal CA's key pair, whatever the lifecycle
-//     (deleteCACopyOnTeardown). It is the one object here whose failed deletion is
-//     returned and retried, because whoever reads it can sign certificates.
+//     (deleteCACopyOnTeardown), and in the namespace of the Nova the console CA
+//     (deleteConsoleCAOnTeardown). These two are the objects here whose failed
+//     deletion is returned and retried, because whoever reads one of the keys can sign
+//     certificates.
 //  3. Then what the ControlPlane put in that namespace, in the order its
 //     lifecycle decides. One half of it is the LABEL-SELECTED sweep of the cluster
 //     the namespace was placed on (commonmulticluster.DeleteRemoteChildren over
@@ -847,14 +855,16 @@ func (r *ControlPlaneReconciler) sweepRegistrationTenantStores(ctx context.Conte
 // A placed namespace whose cluster does not resolve is not swept: the pass
 // reports NOT done, so the ControlPlane keeps its finalizers and tries again.
 // Past commonmulticluster.AbandonAfter the cluster is given up on instead — a
-// Warning records that its children were left running, and the sweep continues
-// without it, because holding the CR in Terminating forever helps nobody.
+// Warning records that its children were left running, a second one names the Secret of
+// the console CA when the Nova ran there, and the sweep continues without the cluster,
+// because holding the CR in Terminating forever helps nobody.
 //
 // Past orcTeardownDeadline the sweep stops waiting: it emits a Warning naming
 // what is stuck and reports done, so a wedged child can never make a namespace
 // undeletable. That mirrors the ORC stall escape, and it is the same trade — a
-// repairable leak beats a permanently wedged namespace. The copy of the CA key is
-// deleted beside a stuck child as well, and one that stays has a Warning of its own.
+// repairable leak beats a permanently wedged namespace. The copy of the CA key and the
+// console CA are deleted beside a stuck child as well, and one that stays has a Warning
+// of its own.
 func (r *ControlPlaneReconciler) teardownDedicatedNamespaces(
 	ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
 ) (bool, error) {
@@ -889,7 +899,7 @@ func (r *ControlPlaneReconciler) teardownDedicatedNamespaces(
 		place := certificateAuthorityPlace{client: children, namespace: assignment.Name, cluster: clusterNameOf(ref)}
 		if len(remaining) > 0 {
 			// The release below leaves everything else in this namespace behind.
-			if err := r.deleteCACopyOnTeardown(ctx, cp, place, stalled); err != nil {
+			if err := r.deleteCAKeysOnTeardown(ctx, cp, place, stalled); err != nil {
 				return false, err
 			}
 			continue
@@ -905,6 +915,11 @@ func (r *ControlPlaneReconciler) teardownDedicatedNamespaces(
 				"Target cluster %q is no longer registered; releasing the remote-children finalizer without "+
 					"deleting the objects it holds in namespace %q labelled as owned by this ControlPlane",
 				ref.Name, assignment.Name))
+			// The Secret of the console CA carries no such label. This arm is past its
+			// deadline, so the call emits the Warning that names it and returns nil.
+			if err := r.deleteConsoleCAOnTeardown(ctx, cp, place, true); err != nil {
+				return false, err
+			}
 			// Abandoning the target's copy of the namespace does not license leaking
 			// the management cluster's, which is reachable and ours: nothing comes
 			// back for it once both finalizers are released (see clustersFor).
@@ -916,7 +931,7 @@ func (r *ControlPlaneReconciler) teardownDedicatedNamespaces(
 			continue
 		}
 
-		if err := r.deleteCACopyOnTeardown(ctx, cp, place, stalled); err != nil {
+		if err := r.deleteCAKeysOnTeardown(ctx, cp, place, stalled); err != nil {
 			// The namespaces after this one are torn down in the same pass. Past the
 			// deadline their children would be asked to go and given up on at once.
 			failed = append(failed, err)
@@ -1008,6 +1023,17 @@ func (r *ControlPlaneReconciler) teardownDedicatedNamespaces(
 	logger.Info("cross-namespace teardown stalled; releasing the ControlPlane anyway",
 		"stuck", stuck, "deadline", orcTeardownDeadline)
 	return true, nil
+}
+
+// deleteCAKeysOnTeardown deletes the copy of the internal CA and the console CA in
+// place. A failure of one does not keep the other from being tried.
+func (r *ControlPlaneReconciler) deleteCAKeysOnTeardown(
+	ctx context.Context, cp *c5c3v1alpha1.ControlPlane, place certificateAuthorityPlace, stalled bool,
+) error {
+	return errors.Join(
+		r.deleteCACopyOnTeardown(ctx, cp, place, stalled),
+		r.deleteConsoleCAOnTeardown(ctx, cp, place, stalled),
+	)
 }
 
 // deleteCACopyOnTeardown deletes the copy of the internal CA in place while the
@@ -1607,9 +1633,10 @@ func (r *ControlPlaneReconciler) deleteManagedNamespace(
 // services read, the external bus URL and the endpoint CA bundle the Nova child
 // reads, the error tracking DSN copy of every service in the namespace, the schedule of
 // the database dumps with its Jobs and the copied credentials of its bucket, the trust
-// bundle, and the tenant-store trio. The copy of the internal CA is not in the set, because a
-// failure to delete it has to be seen (deleteCACopyOnTeardown). The volume of the dumps is
-// not in it either, because it outlives the ControlPlane.
+// bundle, and the tenant-store trio. The copy of the internal CA and the console CA are
+// not in the set, because a failure to delete one has to be seen
+// (deleteCAKeysOnTeardown). The volume of the dumps is not in it either, because it
+// outlives the ControlPlane.
 //
 // The tenant-store trio goes LAST: the service children deleted before this ran
 // their own ESO cleanup through that store, and an ESO PushSecret cannot purge its

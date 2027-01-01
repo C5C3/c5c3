@@ -574,7 +574,7 @@ var controlPlaneRemoteChildKinds = []schema.GroupVersionKind{
 // Required so reconcileCertificateAuthority can create the Issuers of the internal
 // CA, delete them when spec.certificateAuthority names an issuer instead, and read
 // the issuer it names, which may be a ClusterIssuer. reconcileConsoleCA creates the
-// Issuers of the console CA.
+// Issuers of the console CA, and deleteConsoleCA deletes them.
 // Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_certificate_authority.go:207 (ensureCertManagerObject) to update issuers.
 // +kubebuilder:rbac:groups=cert-manager.io,resources=issuers,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups=cert-manager.io,resources=clusterissuers,verbs=get;list;watch
@@ -1840,7 +1840,8 @@ func (r *ControlPlaneReconciler) buildControlPlaneController(mgr mcmanager.Manag
 	// Owns) so the c5c3 operator takes no cert-manager Go dependency.
 	certificate := &unstructured.Unstructured{}
 	certificate.SetGroupVersionKind(certificateGVK)
-	// The Issuers of the internal CA, so a deleted or edited one is restored.
+	// The Issuers of the internal CA and of the console CA, so a deleted or edited one is
+	// restored.
 	issuer := &unstructured.Unstructured{}
 	issuer.SetGroupVersionKind(issuerGVK)
 
