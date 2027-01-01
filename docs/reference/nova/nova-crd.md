@@ -123,7 +123,7 @@ mutating webhook runs.
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `enabled` | `*bool` | no | `true` | Projects the proxy. Setting it to `false` deletes the Deployment, the Service, the HTTPRoute and the proxy's NetworkPolicy, renders `[vnc] enabled = false` in `nova.conf` and in the compute contract, and the defaulting webhook removes `consoleProxy.deployment` in the same request |
+| `enabled` | `*bool` | no | `true` | Projects the proxy. Setting it to `false` deletes the Deployment, the Service, the HTTPRoute and the proxy's NetworkPolicy, renders `[vnc] enabled = false` in `nova.conf` and in the compute contract, and the defaulting webhook removes `consoleProxy.deployment` in the same request. With `hypervisorTLS` it also deletes the certificates of the hypervisors, so set every host [back to `vnc_tls = 0`](../../guides/day-2-operations.md#return-the-consoles-to-clear-text) first |
 | `deployment` | `*DeploymentSpec` | no | `replicas: 1` while enabled | The pod-level knobs, node placement included. The field is a pointer so an absent block stays absent: a value block would serialize as `deployment: {}` on every CR, the API server would fill it with three replicas, and the console rule below would fire on a block nobody wrote. For the same reason the defaulting webhook removes the block it materialized once the proxy is switched off, so a patch that sets only `enabled: false` is admitted. The proxy runs one single-threaded process, so a block that names neither CPU nor memory, or no block at all, renders a 70m CPU request, no CPU limit, and 368Mi as memory request and limit |
 | `deployment.verticalAutoscaling` | [`*VerticalAutoscalingSpec`](../keystone/keystone-crd.md#verticalautoscalingspec) | no | `nil` | Opts the console proxy Deployment while the proxy is enabled into a VerticalPodAutoscaler that controls the requests of its containers; see [VerticalAutoscalingSpec](../keystone/keystone-crd.md#verticalautoscalingspec). On a cluster without the VPA, `VPAReady` turns False with reason `VPANotInstalled`. |
 | `gateway` | `GatewaySpec` | no | | External exposure of the proxy on a hostname of its own. The browser loads `https://<hostname>/vnc_lite.html?path=%3Ftoken%3D<token>` and opens a WebSocket on `/websockify`. The HTTPRoute uses `PathPrefix /` to match both paths; because the API route also matches `/`, give the console its own hostname. The webhook requires `path` to be empty or `/`; another prefix matches neither endpoint |
@@ -583,7 +583,17 @@ novncproxy_host = 0.0.0.0
 novncproxy_port = 6080
 ```
 
-All four ship on every render, including the console proxy's while the proxy is
+`spec.consoleProxy.hypervisorTLS` adds four keys to `[vnc]` of this file and to
+no other file of the ConfigMap ([Hypervisor TLS](#hypervisor-tls)):
+
+```ini
+auth_schemes = vencrypt
+vencrypt_client_key = /etc/c5c3/vnc-client-tls/tls.key
+vencrypt_client_cert = /etc/c5c3/vnc-client-tls/tls.crt
+vencrypt_ca_certs = /etc/c5c3/vnc-client-tls/ca.crt
+```
+
+All four role files ship on every render, including the console proxy's while the proxy is
 disabled. The ConfigMap is one object for the whole CR, and a key no pod mounts
 costs nothing, while a key that came and went with a switch would rotate the
 ConfigMap and roll the four workloads that do not read it.
@@ -604,6 +614,7 @@ shared directory and, where it owns one, an overlay directory of its own.
 | `/etc/nova-db-tls/api/`, `/etc/nova-db-tls/cell/` | `ca.crt` of one schema each, and `tls.crt` and `tls.key` when its status names a client certificate | Every pod that reads the schema, unless the mode in `status.apiDatabaseTLS` or `status.databaseTLS` is `disabled` |
 | `/etc/rabbitmq-ca` | `ca.crt`, the file `ssl_ca_file` names | Only while `status.messagingTLS.enabled` is `true`, every pod that mounts `/etc/nova/nova.conf.d`: the five processes, the migration Jobs, the `discover-hosts` Job and the archive CronJob |
 | `/etc/c5c3/cache-ca` | `ca.crt`, the file `[cache] tls_cafile` names | Only while `status.cacheTLS.enabled` is `true`, every pod that mounts `/etc/nova/nova.conf.d` |
+| `/etc/c5c3/vnc-client-tls` | `tls.crt`, `tls.key` and `ca.crt` of the Secret `{name}-vncproxy-client`, mode 0400 | The console proxy pods, only with `spec.consoleProxy.hypervisorTLS` |
 
 The two db-tls directories sit outside `/etc/nova` rather than under it: the
 config mount occupies `/etc/nova/nova.conf.d` read-only, and a mount nested
@@ -756,12 +767,88 @@ proxy. A change of the protocol does roll the proxy, and that closes the open co
 `[vnc] novncproxy_base_url` names HTTPS as soon as `status.tls` is set, unless the console
 has a gateway. nova-compute hands this URL to users, so every compute pool rolls once and
 offers the HTTPS address before the proxy refuses HTTP. A new Nova that serves HTTPS alone
-names HTTPS in its own `nova.conf` from the start, so its Deployments roll out once. The
-connection from the proxy to the VNC server of a hypervisor stays as it is.
+names HTTPS in its own `nova.conf` from the start, so its Deployments roll out once.
+
+`spec.tls` covers the connections to the proxy. [Hypervisor TLS](#hypervisor-tls) covers
+the one from the proxy to the VNC server of a guest.
 
 A Neutron metadata agent calls the metadata API with the protocol in its own
 [`spec.novaMetadata.protocol`](../neutron/neutron-metadata-agent-crd.md). An agent that names
 `http` gets no answer once the API refuses HTTP.
+
+## Hypervisor TLS
+
+`spec.consoleProxy.hypervisorTLS` moves the VNC connection from the console proxy to the
+hypervisors to TLS. Each end presents a certificate of the issuer the block names, and
+refuses a peer that has none:
+
+- The proxy accepts the VeNCrypt scheme alone. It checks that the issuer signed the
+  certificate of the hypervisor and that the certificate names the address the proxy
+  dialled. The check of the address comes with a
+  [patch](../ci-cd/container-images.md#nova) of the Nova images this repository builds.
+- QEMU on the hypervisor offers VeNCrypt alone and demands a client certificate of the
+  same CA. The lines of `qemu.conf` in
+  [VNC over TLS](./novacompute-crd.md#vnc-over-tls) turn this on.
+
+There is no mode in which the proxy takes both protocols. With the block, a guest whose
+QEMU serves clear text has no console. Without the block, a guest whose QEMU demands TLS
+has none.
+
+The issuer has to meet four requirements:
+
+- It signs certificates for this connection and for nothing else. QEMU checks only the CA
+  of a client, so every certificate of the issuer opens every console, and the operator
+  cannot see what else the issuer signs.
+- It signs a certificate with IP addresses among its alternative names, and one without a
+  common name.
+- It writes its self-signed root certificate into `ca.crt`. QEMU refuses a CA file without
+  the root, and `VNCCertificatesReady` of the compute pool reports `CertificateError`.
+- Its CA certificate is renewed more than 60 days before it expires, and keeps its key. A
+  hypervisor gets a renewed CA certificate only with its own certificate, which is issued
+  again 60 days into its life. QEMU refuses every client once the CA certificate the host
+  holds has expired. The CA of a ControlPlane has a `renewBefore` of 120 days.
+
+A ControlPlane [creates such a CA](../c5c3/controlplane-crd.md#hypervisortlsspec) for its
+Nova and sets the block.
+
+The operator requests the client certificate `{name}-vncproxy-client`. It is valid for 90
+days (`2160h`), and cert-manager renews it 30 days before the end. Until its Secret holds
+`tls.crt`, `tls.key` and `ca.crt`, `HypervisorTLSReady` is `False` with
+`CertificatePending`, and the running pods keep their configuration. Once the Secret is
+complete, a Certificate that is not Ready still sets the condition to `False`, but it holds
+up no other change of the Nova. Nova reads the files for each connection, so a renewed
+certificate restarts no pod and closes no console. The
+[condition table](./nova-reconciler.md#conditions) lists every reason of the condition. The
+certificates of the hypervisors are requested by the compute pools.
+
+Without the block, or with a disabled proxy, the operator deletes the Certificate and its
+Secret once no pod of the proxy mounts it any more. A Nova that is deleted leaves the Secret
+behind, with the key in it.
+[Secrets a deleted Nova leaves behind](./novacompute-crd.md#secrets-a-deleted-nova-leaves-behind)
+has the commands that delete it.
+
+### Who can open a console without the proxy
+
+A VNC client that reaches the port of a display on a hypervisor needs a certificate of the
+CA and its key. Three groups have one:
+
+- **Readers of the Secrets in the namespace of the Nova**, on its own cluster or on the
+  cluster of a pool. The client certificate, the certificate of every hypervisor and, for a
+  Nova of a ControlPlane, the key of the CA are in that namespace. Whoever has the key of
+  the CA signs further certificates with it.
+- **Root on a hypervisor**, through the certificate of that host. QEMU does not check the
+  usage of a client certificate. It closes the connection of a client whose certificate has
+  no subject, and the certificate of a hypervisor has none (seen with QEMU 10.2.4). That is
+  a side effect of how QEMU reads the name, so do not count on it. Root there also reads
+  the password of the Nova service user, which has the role `admin`, and opens every
+  console through the API with it. The certificate therefore gives root nothing new. If
+  that password leaves the compute nodes one day, this gap stays.
+- **The holder of a kvm-node-agent token.** The agent reads Secrets in every namespace of
+  its cluster. A compromised node therefore reaches the certificates of the other nodes,
+  and on a cluster that also runs the Nova the key of the CA.
+
+There is no list of revoked certificates. After a key leaked,
+[replace the key of the CA](../../guides/day-2-operations.md#replace-the-key-of-the-console-ca).
 
 ## Error tracking
 
@@ -1081,6 +1168,8 @@ The other children carry a suffix:
 | Transport-URL Secret | `{name}-transport-url` | Derived `rabbit://` URL, stable name |
 | Broker CA Secret | `{name}-broker-ca` | The CA of the RabbitmqCluster under `ca.crt`. Only for a bus with `clusterRef` that serves TLS, while `tls.caBundleSecretRef` is unset |
 | Listener Certificates and Secrets | `{name}-listener-tls`, `{name}-metadata-listener-tls`, `{name}-novncproxy-listener-tls` | Only with `spec.tls`, until the listeners serve HTTP alone again. cert-manager writes each key pair into the Secret |
+| Client Certificate and Secret of the console proxy | `{name}-vncproxy-client` | Only with `spec.consoleProxy.hypervisorTLS` and an enabled proxy. The Nova owns the Certificate. cert-manager writes the Secret without an owner, so it stays when the Nova is deleted |
+| VNC server Certificates and Secrets | `{pool}-vnc-{node}` | One per node of a NovaCompute, requested by the [compute pool](./novacompute-crd.md#sub-resource-naming-convention) |
 | BackendTLSPolicies | `{name}`, `{name}-metadata`, `{name}-console` | One beside each HTTPRoute, only with `spec.tls.clearText: Refuse` |
 | Gateway CA ConfigMap | `<policy>-gateway-ca-<hash>` | The CA certificates a BackendTLSPolicy names. Immutable; the current one and the one before it are kept |
 | Compute-contract Secret | `{name}-compute-config` | Stable name, updated in place |

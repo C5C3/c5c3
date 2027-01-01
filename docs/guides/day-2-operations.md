@@ -916,6 +916,174 @@ kubectl patch memcached <memcached> -n <namespace> --type json \
 
 ---
 
+## Operator upgrade: VNC TLS
+
+The console proxy connects to the VNC servers on the hypervisors over TLS, and each end
+checks the certificate of the other. The c5c3-operator creates a CA for this connection
+alone. An existing ControlPlane switches with the upgrade, and the proxy takes no clear
+text from then on.
+
+The upgrade changes a running control plane as follows:
+
+- A console opens only once its guest serves VNC over TLS. This needs work on every
+  hypervisor, and then a restart or a migration of every guest. Nothing else of a server
+  depends on it.
+- Until then the VNC ports of the running guests answer without authentication, as they
+  did before the upgrade.
+- The pods of Nova roll once and its schema Jobs run again, because the configuration
+  changes.
+- `NovaReady` is `False` until cert-manager on the cluster of the Nova has issued the
+  client certificate of the proxy.
+- `auth_schemes`, `vencrypt_client_key`, `vencrypt_client_cert` and `vencrypt_ca_certs` of
+  `[vnc]` in `spec.services.nova.extraConfig` are refused in a new ControlPlane and give a
+  warning in a stored one. Remove them.
+
+Upgrade the Nova CRD and the nova-operator before the c5c3-operator or together with it. An
+older Nova CRD refuses the field the c5c3-operator writes, and `NovaReady` reports `field
+not declared in schema` until the CRD is there.
+
+### Choose the time of the switch
+
+The switch comes with the new c5c3-operator. To postpone it, install the new CRDs first,
+turn TLS off for this connection, and then upgrade the operators:
+
+```bash
+kubectl apply --server-side --force-conflicts \
+  -f operators/nova/helm/nova-operator/crds/ -f operators/c5c3/helm/c5c3-operator/crds/
+kubectl patch controlplane controlplane -n openstack --type merge -p \
+  '{"spec":{"services":{"nova":{"consoleProxy":{"hypervisorTLS":{"mode":"disabled"}}}}}}'
+```
+
+Remove the field when you have time for the hosts:
+
+```bash
+kubectl patch controlplane controlplane -n openstack --type json -p \
+  '[{"op":"remove","path":"/spec/services/nova/consoleProxy/hypervisorTLS"}]'
+```
+
+While the mode is `disabled` the operators issue no certificate, so no host can be prepared
+in advance. All consoles stop at the switch, and come back host by host.
+
+### Move the hosts
+
+1. Upgrade kvm-node-agent to the
+   [image of this repository](../reference/ci-cd/container-images.md#kvm-node-agent) and
+   set its variable `VNC_TLS_NAMESPACE` to the namespace of the compute pool. You can do
+   this before the switch. Without the agent, install the files yourself, as
+   [VNC over TLS](../reference/nova/novacompute-crd.md#vnc-over-tls) describes.
+2. Wait until each pool has its certificates and each host has the files. The second
+   command runs against the cluster with the hypervisors:
+
+   ```bash
+   kubectl wait novacompute --all -n openstack --timeout=15m \
+     --for=jsonpath='{.status.conditions[?(@.type=="VNCCertificatesReady")].reason}'=CertificatesDelivered
+   kubectl wait hypervisor --all --for=condition=VNCCertificateInstalled --timeout=15m
+   ```
+
+   On a host that used TLS before, the second condition is still `True` from that time. Go
+   on there only when these two commands print the same serial number. The first one runs
+   against the cluster with the hypervisors, too:
+
+   ```bash
+   kubectl get secret tls-vnc-<node> -n openstack -o 'jsonpath={.data.tls\.crt}' \
+     | base64 -d | openssl x509 -noout -serial
+   # on the host
+   openssl x509 -in /etc/pki/libvirt-vnc/server-cert.pem -noout -serial
+   ```
+
+3. Add the three lines to `qemu.conf` on the host and restart libvirtd. Do not do this
+   before step 2: without the files QEMU starts no guest, and no migration arrives.
+
+   ```ini
+   vnc_tls = 1
+   vnc_tls_x509_cert_dir = "/etc/pki/libvirt-vnc"
+   vnc_tls_x509_verify = 1
+   ```
+
+4. Restart each guest with `openstack server reboot --hard`, or migrate it to a host that
+   has the lines. A soft reboot keeps the QEMU process, and with it the old display.
+
+Run this on a host to find the guests that still serve clear text. It needs libvirt 10.2.0
+or later:
+
+```bash
+for domain in $(virsh list --name); do
+  virsh domdisplay-reload "$domain" >/dev/null 2>&1 || echo "$domain: console without TLS"
+done
+```
+
+### Rebuild your own Nova image
+
+Two patches of the Nova image belong to this connection
+([Container Images](../reference/ci-cd/container-images.md#nova)). Without them the consoles
+still open, and nothing reports the gap. A 2026.1 image then accepts any certificate of a
+hypervisor, also one of a foreign CA. A 2026.2 image checks the CA, but not whether the
+certificate belongs to the host it dialled. Ask the running proxy:
+
+```bash
+kubectl exec -n openstack deploy/controlplane-nova-novncproxy -- python3 -c \
+  "import inspect, nova.console.rfb.authvencrypt as a; print('check_hostname = True' in inspect.getsource(a))"
+```
+
+`True` means that the image has the patches. After `False`, build the image again from the
+current sources.
+
+### Return the consoles to clear text
+
+1. Set the mode. The proxy connects in clear text at once, and the operators delete the CA
+   and every certificate:
+
+   ```bash
+   kubectl patch controlplane controlplane -n openstack --type merge -p \
+     '{"spec":{"services":{"nova":{"consoleProxy":{"hypervisorTLS":{"mode":"disabled"}}}}}}'
+   ```
+
+2. Set `vnc_tls = 0` in `qemu.conf` on every host and restart libvirtd. The files stay on
+   the hosts, and nobody renews them. A host that keeps `vnc_tls = 1` starts no guest any
+   more once its certificate has expired.
+3. Restart each guest or migrate it to a host with `vnc_tls = 0`. A guest that was started
+   with TLS has no console until then.
+
+When you remove the field again, the operators create a new CA and new certificates, and
+the agents install them. Then [move the hosts](#move-the-hosts) again.
+
+`consoleProxy.enabled: false` deletes the CA and every certificate too, so a host needs
+`vnc_tls = 0` for it as well. Follow the three steps above before you switch the proxy off.
+Otherwise a guest that still has its VNC display can neither resume nor migrate once the
+certificates of the hosts have expired, 30 to 90 days later, and no condition reports that.
+
+### Replace the key of the console CA
+
+Do this after a key leaked that
+[opens consoles](../reference/nova/nova-crd.md#who-can-open-a-console-without-the-proxy).
+Delete the Secret of the CA on the cluster of the Nova. cert-manager issues it again with a
+new key. Then delete the certificates the old key signed:
+
+```bash
+kubectl delete secret controlplane-console-ca -n openstack
+kubectl wait --for=create secret/controlplane-console-ca -n openstack --timeout=5m
+kubectl delete secret controlplane-nova-vncproxy-client -n openstack
+kubectl delete secret -n openstack -l nova.openstack.c5c3.io/vnc-certificate-pool
+```
+
+The label is on the copies `tls-vnc-<node>` too, which the pools write again. While the
+certificate of a host and the one of the proxy come from two keys, `VNCCertificatesReady` is
+`False` with `CertificateError` and names both Secrets. Consoles fail until the proxy and the
+host both have their new files. No guest has to restart: the agent makes each display load the
+new files, and from then on it refuses the old certificates. On a host without the agent, do
+both yourself.
+
+### Downgrade: VNC TLS
+
+An older nova-operator configures the proxy without TLS, and then no guest that demands TLS
+has a console. No test suite covers this order, so try it on a control plane you can lose.
+
+1. Follow [Return the consoles to clear text](#return-the-consoles-to-clear-text) to its
+   end, guests included.
+2. Downgrade the c5c3-operator and the nova-operator together.
+
+---
+
 ## Operator upgrade: uWSGI thread default
 
 The service operators render four uWSGI threads per process for every API front
@@ -1542,8 +1710,9 @@ projects this CR, so nothing else writes the field.
 Scale, release upgrade (Keystone and Horizon, and all eight children through the
 ControlPlane), the way back to the former release, image upgrade, zero-downtime rollout, manual Fernet rotation,
 suspension, the release floor, the thread counts and `max_connections` after
-an operator upgrade, and the ways of a message bus, of the service APIs and of the
-caches to TLS are each asserted on the CI e2e kind cluster by these chainsaw suites:
+an operator upgrade, the ways of a message bus, of the service APIs and of the
+caches to TLS, and the TLS of the VNC displays are each asserted on the CI e2e kind
+cluster by these chainsaw suites:
 
 ```bash
 chainsaw test --test-dir tests/e2e/c5c3/full-controlplane-keystone
@@ -1562,6 +1731,7 @@ chainsaw test --test-dir tests/e2e-operator-upgrade/keystone-helm-upgrade
 chainsaw test --test-dir tests/e2e-operator-upgrade/nova-helm-upgrade
 chainsaw test --test-dir tests/e2e-operator-upgrade/c5c3-helm-upgrade
 chainsaw test --test-dir tests/e2e-autoscaling
+chainsaw test --test-dir tests/e2e-nova-libvirt/server-boot
 ```
 
 The first five suites need the stack the `e2e-controlplane` job brings up; see
@@ -1569,7 +1739,9 @@ The first five suites need the stack the `e2e-controlplane` job brings up; see
 The upgrade suites run in the `e2e-operator-upgrade` job against a released
 baseline operator (see
 [Operator Upgrade E2E Tests](../reference/testing/operator-upgrade-e2e-tests.md)),
-and `tests/e2e-autoscaling` in its own `e2e-autoscaling` job.
+`tests/e2e-autoscaling` in its own `e2e-autoscaling` job, and
+`tests/e2e-nova-libvirt` in the `e2e-nova-libvirt` job. In that job a script of the
+suite installs the certificate, because the kind cluster runs no kvm-node-agent.
 
 That a suspend set on a projected child holds across the ControlPlane's
 projection, and that a suspended ControlPlane projects nothing until it is

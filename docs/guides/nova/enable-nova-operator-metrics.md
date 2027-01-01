@@ -29,13 +29,15 @@ collectors covering the two Job-driven paths:
 | `nova_operator_db_archive_total` | counter | `nova`, `namespace`, `result` |
 | `nova_operator_db_archive_duration_seconds` | histogram | `nova`, `namespace` |
 
-`sub_reconciler` carries twenty-seven values across both pipelines. `Nova`
-contributes nineteen: `Secrets`, `DBConnectionSecrets`, `TransportURLSecret`,
+`sub_reconciler` carries thirty-two values across both pipelines. `Nova`
+contributes twenty-three: `Secrets`, `ListenerTLS`, `DatabaseTLS`,
+`DBConnectionSecrets`, `TransportURLSecret`, `CacheTLS`, `HypervisorTLS`,
 `Config`, `ComputeConfig`, `Database`, `Conductor`, `Scheduler`, `Metadata`,
 `ConsoleProxy`, `Deployment`, `DBArchive`, `HTTPRoute`, `MetadataHTTPRoute`,
 `ConsoleHTTPRoute`, `HealthCheck`, `HPA`, `VPA` and `NetworkPolicy`.
-`NovaCompute` contributes eight: `NovaRef`, `Nodes`, `PoolConfig`, `DaemonSet`,
-`ComputeVPA`, `Aggregates`, `Services` and `Traits`. Both pipelines share one
+`NovaCompute` contributes nine: `NovaRef`, `Nodes`, `PoolConfig`, `DaemonSet`,
+`ComputeVPA`, `VNCCertificates`, `Aggregates`, `Services` and `Traits`. Both
+pipelines share one
 instrumenter and the same metric vectors. For the controller-side contract
 (which step drives which condition), see
 [Nova Reconciler Architecture](../../reference/nova/nova-reconciler.md).

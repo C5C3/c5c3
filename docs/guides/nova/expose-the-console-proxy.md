@@ -170,16 +170,18 @@ more to reach:
   `spec.networkPolicy` set on a `Nova`, the operator opens it in the
   `{name}-novncproxy` NetworkPolicy. Confirm which source address the
   hypervisors see and allow only that address through any other firewall.
-- **A secured hop from the proxy to the hypervisors.** The console token admits
-  a browser to the proxy and no further. libvirt's VNC servers take no password
-  or TLS by default, and `[vnc] auth_schemes` defaults to `none`, so any host
-  that reaches a hypervisor's VNC ports gets an instance's screen and keyboard
-  without a token. Let those ports accept connections from the proxy pods'
-  addresses alone. VeNCrypt is the upstream way to authenticate and encrypt the
-  hop: `vnc_tls` in the hypervisor's `qemu.conf`, and on the proxy
-  `[vnc] auth_schemes = vencrypt` with a client certificate
-  (`vencrypt_client_key`, `vencrypt_client_cert`, `vencrypt_ca_certs`). The nova
-  operator does not mount a client certificate into the proxy pod yet.
+- **TLS on the VNC servers of the hypervisors.** The console token admits a
+  browser to the proxy and no further. A VNC server of libvirt takes no password
+  and no TLS by default, so any host that reaches its port gets an instance's
+  screen and keyboard without a token. On a ControlPlane the proxy connects over
+  TLS alone and presents a client certificate, and the operators issue a server
+  certificate for every node of a compute pool. No console opens until the
+  hypervisor uses it: install the certificate and set `vnc_tls` in `qemu.conf`
+  as [VNC over TLS](../../reference/nova/novacompute-crd.md#vnc-over-tls)
+  describes. A standalone `Nova` connects in clear text until you name an issuer
+  in [`spec.consoleProxy.hypervisorTLS`](../../reference/nova/nova-crd.md#hypervisor-tls).
+  Let the VNC ports accept connections from the proxy pods' addresses alone in
+  both cases.
 - **A routable `[vnc] server_proxyclient_address` on the compute side.** It is
   the address the compute registers for an instance's console and the address
   the proxy dials, so the proxy pods have to reach it. The compute contract
@@ -226,7 +228,8 @@ On a ControlPlane the proxy serves HTTPS with a certificate from the CA of the
 ControlPlane, and the nova operator creates the `BackendTLSPolicy`
 `controlplane-nova-console`, with which the Gateway verifies it
 ([`spec.apiTLS`](../../reference/c5c3/controlplane-crd.md#apitlsspec)). The console
-URL does not change, and neither does the connection from the proxy to the hypervisor.
+URL does not change. The connection from the proxy to the hypervisor has
+[a setting and a CA of its own](../../reference/c5c3/controlplane-crd.md#hypervisortlsspec).
 
 A console that is open ends when the pod of the proxy restarts. That happens on every
 change of the Nova configuration and up to three times while an existing ControlPlane

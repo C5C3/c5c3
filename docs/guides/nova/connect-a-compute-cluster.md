@@ -72,6 +72,9 @@ step 1 uses the variant for a managed bus there.
 - On every hypervisor node: the `topology.kubernetes.io/zone` label, the
   `openvswitch` and `geneve` kernel modules, and libvirtd with the TLS listener
   and the PKI of [Live migration](../../reference/nova/novacompute-crd.md#live-migration).
+  For the consoles, the directory `/etc/pki/libvirt-vnc` and three lines in
+  `qemu.conf`, which [step 8](#_8-turn-on-tls-for-the-consoles) adds once the
+  certificates are there.
 - [openstack-hypervisor-operator](https://github.com/cobaltcore-dev/openstack-hypervisor-operator)
   and [kvm-node-agent](https://github.com/cobaltcore-dev/kvm-node-agent),
   installed by the cluster's own tooling. Everything this guide says about hvo
@@ -693,6 +696,39 @@ kvm-node-agent. `deploy/overlays/metal-stack/hypervisor/hvo-release.yaml` is the
 release of that lab. hvo there runs beside Keystone, so the release sets the
 in-cluster `osAuthUrl` by value and takes `OS_CACERT` from the Secret
 `controlplane-trust-bundle`.
+
+### 8. Turn on TLS for the consoles
+
+The console proxy connects to the VNC servers on the hypervisors over TLS alone. The
+nova-operator writes a server certificate for each node of the pool into the Secret
+`tls-vnc-<node>` in `openstack` on the compute cluster. kvm-node-agent installs it on the
+host when the agent runs the
+[image of this repository](../../reference/ci-cd/container-images.md#kvm-node-agent), has
+the variable `VNC_TLS_NAMESPACE=openstack`, and can write to the directory
+`/etc/pki/libvirt-vnc` of the host. The chart has a value for the image alone. Add the
+variable, the volume and its mount with a post-renderer, as
+`deploy/overlays/metal-stack/hypervisor/kna-release.yaml` does.
+
+Both conditions have to be `True`:
+
+```bash
+kubectl wait novacompute controlplane-compute-a -n openstack \
+  --for=condition=VNCCertificatesReady --timeout=5m
+kubectl --context "$COMPUTE_CONTEXT" wait hypervisor --all \
+  --for=condition=VNCCertificateInstalled --timeout=5m
+```
+
+Then add the three lines to `qemu.conf` on each host, and restart libvirtd before the
+first server boots there:
+
+```ini
+vnc_tls = 1
+vnc_tls_x509_cert_dir = "/etc/pki/libvirt-vnc"
+vnc_tls_x509_verify = 1
+```
+
+[VNC over TLS](../../reference/nova/novacompute-crd.md#vnc-over-tls) explains the lines and
+says what to do on a host without kvm-node-agent.
 
 ## Onboarding latency
 

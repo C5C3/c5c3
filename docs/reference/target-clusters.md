@@ -822,7 +822,7 @@ each namespace on the compute cluster needs.
 
 | Namespace | What runs there | What the operators write there | What it needs |
 | --- | --- | --- | --- |
-| The Nova namespace: `services.nova.namespace.name`, else the ControlPlane's. `novaRef` is namespace-local, so every pool of the Nova runs there | The `NovaCompute` pods | The c5c3 operator writes the compute contract `<nova>-compute-config` and hvo's credentials `<cp>-nova-hypervisor-operator-auth`, both labelled `nova.openstack.c5c3.io/compute-config-mirror: "true"`. While the ControlPlane is handed the CA bundle of the public endpoints, the first carries it as `endpoint-ca.crt` and the second as `ca.crt` | An entry in `values.namespaces` and in the registration's `namespaces`; an entry in `privilegedNamespaces`; an entry in hvo's `--agent-namespaces` (chart value `controllerManager.manager.env.agentNamespaces`, comma-separated, default `monsoon3`); no pod of the pool that tolerates `kvm.cloud.sap/offboarding:NoExecute` indefinitely |
+| The Nova namespace: `services.nova.namespace.name`, else the ControlPlane's. `novaRef` is namespace-local, so every pool of the Nova runs there | The `NovaCompute` pods | The c5c3 operator writes the compute contract `<nova>-compute-config` and hvo's credentials `<cp>-nova-hypervisor-operator-auth`, both labelled `nova.openstack.c5c3.io/compute-config-mirror: "true"`. While the ControlPlane is handed the CA bundle of the public endpoints, the first carries it as `endpoint-ca.crt` and the second as `ca.crt`. The nova-operator writes the VNC server certificate of each node of a pool, `tls-vnc-<node>` ([VNC over TLS](./nova/novacompute-crd.md#vnc-over-tls)) | An entry in `values.namespaces` and in the registration's `namespaces`; an entry in `privilegedNamespaces`; an entry in hvo's `--agent-namespaces` (chart value `controllerManager.manager.env.agentNamespaces`, comma-separated, default `monsoon3`); no pod of the pool that tolerates `kvm.cloud.sap/offboarding:NoExecute` indefinitely |
 | The OVN central namespace: `services.neutron.ovn.centralRef.namespace`, else the ControlPlane's | The `OVNChassis` and `NeutronMetadataAgent` pods | The c5c3 operator writes `<cp>-nova-metadata-agent-secret` for the agents that name it, with the keys `shared_secret` and, while the compute contract carries one, `trust-bundle.crt`, and the label `neutron.openstack.c5c3.io/metadata-shared-secret-mirror: "true"` (see [On a compute cluster](./neutron/neutron-metadata-agent-crd.md#on-a-compute-cluster)). While the central runs on another cluster, the ovn-operator writes the chassis's copy of the central's client identity, `<chassis>-ovn-client` | Entries in `values.namespaces` and `privilegedNamespaces`, and the CA bundle the agent verifies the metadata Gateway with, which is not delivered and which the owner places. An entry in `--agent-namespaces` too, so hvo waits for the metadata agent |
 | hvo's `--certificate-namespace` | The `libvirt-<node>` Certificates and their `tls-libvirt-<node>` Secrets | Nothing | No entry in `values.namespaces`: the access chart grants Secret reads in every entry, and reading one of these Secrets opens every libvirtd of the migration domain (see [Live migration](./nova/novacompute-crd.md#live-migration)) |
 
@@ -838,8 +838,9 @@ the namespaces reports the refused write on the ControlPlane's `NovaReady`:
 `NovaComputeConfigError` for the contract mirror, `HypervisorOperatorError` for
 the auth copy, and `NovaMetadataAgentSecretError` for the metadata copy.
 
-The last pool of the Nova on the cluster deletes the two Secrets of the Nova
-namespace, the teardown of the last agent that names the metadata copy deletes
+A pool deletes the certificates of its own nodes. The last pool of the Nova on the
+cluster deletes the two Secrets the c5c3 operator writes into the Nova namespace, the
+teardown of the last agent that names the metadata copy deletes
 that one, and the namespaces themselves stay, annotated
 `helm.sh/resource-policy: keep`.
 
@@ -1137,6 +1138,8 @@ What a placed service takes with it, and what stays behind:
 | The trust bundle, `<cp>-trust-bundle` | The service's cluster, in the namespace of the service |
 | The copy of the internal CA's key pair and its Issuer, both `<cp>-internal-ca` (while no `issuerRef` is set) | The service's cluster, in the namespace of the service |
 | The CA `Certificate`, the probe `Certificate` and the recorded anchors, `<cp>-trust-anchors` | The management cluster |
+| The CA of the console connection: the Issuers `<cp>-console-ca-bootstrap` and `<cp>-console-ca`, and the `Certificate` and Secret `<cp>-console-ca` (while `services.nova.consoleProxy.hypervisorTLS.mode` is not `disabled`) | The Nova's cluster, in the namespace of the Nova |
+| The client `Certificate` of the console proxy, `<nova>-vncproxy-client`, and the server `Certificate` of each hypervisor, `<pool>-vnc-<node>` | The Nova's cluster, in the namespace of the Nova |
 | Barbican's dedicated OpenBao ensemble, including the auth-delegator `ClusterRoleBinding` | The service's cluster |
 | A registration's service-account delivery objects: source Secret, `PushSecret`, `ExternalSecret`, and the Secret ESO materializes from it | The management cluster |
 | The mirrored `ExternalSecret` a placed built-in service reads, and the Secret ESO materializes from it | The service's cluster |
