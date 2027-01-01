@@ -102,7 +102,7 @@ state, operator logs, Helm history and events:
 | 3 | `helm-upgrade-operator` | From the repository root, runs `HELM_UPGRADE=true hack/ci-deploy-operator.sh` for the in-repo chart and the `:dev` image, then waits for the rollout. The script applies the new CRDs first and re-passes the values the baseline install passed, the barbican TokenRequest grant included |
 | 4 | `assert-operator-rolled` | Checks that the `manager` container runs the `:dev` image and that `updatedReplicas == replicas` |
 | 5 | `poke-reconcile` | Patches the spec field the table names, retrying while the webhook comes back, and fails unless `metadata.generation` advanced |
-| 6 | `assert-after-upgrade` | Waits up to 150 seconds for `status.observedGeneration == metadata.generation`, compares every stashed UID with the live one, checks that exactly one `<cr>-db-sync` Job exists and completes where the suite creates one, asserts the patched workload's replica count where applicable, then repeats the suite-specific readiness and `installedRelease` checks when the CR reports it. A `finally` block deletes the ConfigMap |
+| 6 | `assert-after-upgrade` | A suite with a db-sync Job first waits until the API Deployment has the patched replica count, up to 300 seconds or 600 for nova. Every suite then waits up to 150 seconds for `status.observedGeneration == metadata.generation` and compares every stashed UID with the live one. Where the suite creates a `<cr>-db-sync` Job, the step checks that exactly one exists and has completed. The horizon and ovn suites assert the replica count after the UIDs. Last come the suite-specific readiness check and, when the CR reports it, the `installedRelease` check. A `finally` block deletes the ConfigMap |
 
 The invariants are:
 
@@ -119,8 +119,12 @@ A re-created workload fails step 6 with a line such as
 `FAIL: Deployment/placement-basic was re-created across the operator upgrade (uid <old> -> <new>)`.
 Where a suite creates a db-sync Job, its UID is not an invariant. `RunJob`
 re-creates a completed Job whenever its pod template changes, an operator upgrade included
-(`internal/common/job/job.go`), so step 6 counts the Jobs and waits for completion
-instead.
+(`internal/common/job/job.go`), so step 6 counts the Jobs and checks completion
+instead. The step reads the Job once the API Deployment has the patched replica
+count. The new operator can report the new generation before it replaces the Job,
+so an earlier read finds the old Job, or none between the delete and the create. A
+reconcile pass stops at the first step that is not done, and the Database step
+comes before the Deployment step, so by then the new Job has completed.
 
 For suites with a `Ready` condition, the step-6 script runs before that
 assertion. `Ready` may already be True at the generation before the patch, so
@@ -198,10 +202,10 @@ Notes on single suites:
 - nova uses the light tier: a Nova reaches Ready on Secrets and the broker alone,
   about eight minutes after the apply, so no sibling operator runs.
 - nova's step 2 also stashes the `spec.api.uwsgi.threads` the released operator
-  stored, or `unset`. Step 6 waits up to 120 seconds for Deployment
-  `nova-cleanup` to run `--threads` with that value, or with 4 when it was
-  `unset`: a stored count keeps its meaning across the upgrade, and only an
-  unset one resolves to the new default.
+  stored, or `unset`. Step 6 checks that Deployment `nova-cleanup` runs
+  `--threads` with that value, or with 4 when it was `unset`: a stored count
+  keeps its meaning across the upgrade, and only an unset one resolves to the
+  new default.
 - barbican's released baseline creates no `barbican-basic-db-index` Job, so the
   index check proves that an operator upgrade indexes an existing database.
 - Patching to fewer replicas keeps the four three-replica fixtures inside one kind
