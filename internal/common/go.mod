@@ -8,7 +8,7 @@ require (
 	github.com/getsentry/sentry-go v0.50.1
 	github.com/go-logr/logr v1.4.4
 	github.com/mariadb-operator/mariadb-operator/v26 v26.10.2
-	github.com/onsi/gomega v1.46.0
+	github.com/onsi/gomega v1.47.8
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
 	github.com/robfig/cron/v3 v3.0.1
