@@ -16,8 +16,12 @@
 #     hypervisor operator adds the host to nova-pool-az1 on kind, so
 #     AggregatesReady reads True under NodesOutsideZoneAggregate and names the
 #     node
-#   - a second pool selecting the same node reports the conflict and schedules
-#     no pod
+#   - the pool delivers the server certificate of the node's VNC displays in
+#     the Secret tls-vnc-<node>: it chains to the console CA, names the
+#     address of the node, serves as a server certificate alone and has an
+#     empty subject
+#   - a second pool selecting the same node reports the conflict, schedules
+#     no pod and requests no certificate
 #   - pool-a gets an endpoint CA bundle of its own: the pod rolls, mounts it and
 #     names it in its pool file
 #   - pool-a declares a custom trait for the pool and one for the node: it
@@ -28,8 +32,8 @@
 #     pool then declares its trait once more and keeps it to the end
 #   - a server boots onto the node; removing the pool label drains the node: the
 #     service is disabled, the pod stays while the server exists, and deleting
-#     the server releases the pod, deletes the compute service and removes the
-#     zone aggregate
+#     the server releases the pod, deletes the compute service, removes the
+#     zone aggregate and deletes the certificate of the node
 #   - deleting the last pool removes tenant_filter_tests and the trait it
 #     created, and leaves the Nova's compute contract, which carries no mirror
 #     label, in place
@@ -141,6 +145,9 @@ spec:
           echo "OK: the seed image is registered"
 
           kubectl apply -f 09-metadata-secret.yaml
+          kubectl apply -f 21-console-ca.yaml
+          kubectl wait --for=condition=Ready --timeout=2m \
+            issuer.cert-manager.io/nova-pool-console-ca -n "$NAMESPACE"
           kubectl apply -f 10-nova-cr.yaml
           kubectl wait --for=condition=Ready --timeout=10m nova/nova-pool -n "$NAMESPACE"
           echo "OK: Nova/nova-pool is Ready"
@@ -177,6 +184,9 @@ spec:
           done
           echo "=== Nova workloads ==="
           kubectl get deploy,pods -n "$NAMESPACE" -l app.kubernetes.io/instance=nova-pool -o wide 2>&1 || true
+          echo "=== VNC certificates ==="
+          kubectl get certificates.cert-manager.io,issuers.cert-manager.io -n "$NAMESPACE" -o wide 2>&1 |
+            grep -E 'NAME|nova-pool|pool-[ab]' || true
           echo "=== Hypervisors ==="
           kubectl get hypervisors.kvm.cloud.sap -o yaml 2>&1 || true
           echo "=== Job logs ==="
@@ -207,6 +217,14 @@ spec:
         content: |
           kubectl delete nova nova-pool -n "$NAMESPACE" \
             --ignore-not-found --wait --timeout=300s || true
+          # cert-manager writes no owner reference on the Secrets it issues. The
+          # Certificates go first, because it issues a deleted Secret again. The
+          # label finds the Secret of a node that a failed run left behind.
+          kubectl delete -f 21-console-ca.yaml --ignore-not-found || true
+          kubectl delete secret nova-pool-vncproxy-client nova-pool-console-ca \
+            -n "$NAMESPACE" --ignore-not-found || true
+          kubectl delete secret -n "$NAMESPACE" \
+            -l 'nova.openstack.c5c3.io/vnc-certificate-pool in (pool-a, pool-b)' || true
           kubectl delete ovnchassis nova-pool-chassis -n "$NAMESPACE" \
             --ignore-not-found --wait --timeout=180s || true
           kubectl delete job nova-pool-catalog-setup nova-pool-image-seed nova-pool-verify \
@@ -263,6 +281,9 @@ spec:
             (conditions[?type == 'AggregatesReady']):
             - status: "True"
               reason: NodesOutsideZoneAggregate
+            (conditions[?type == 'VNCCertificatesReady']):
+            - status: "True"
+              reason: CertificatesDelivered
             # The `|| `[]`` guard keeps the filter from aborting on the first
             # poll, while status.nodes is still absent.
             ((nodes || `[]`)[0]):
@@ -281,6 +302,41 @@ spec:
           MESSAGE="$(kubectl get novacompute pool-a -n "$NAMESPACE" -o jsonpath='{.status.conditions[?(@.type=="AggregatesReady")].message}')"
           echo "$MESSAGE"
           [[ "$MESSAGE" == *"$NODE (nova-pool-az1)"* ]]
+    # The certificate the kvm-node-agent of a host would install for the VNC
+    # displays. openssl checks what QEMU and the console proxy check: the chain
+    # to the CA, the purpose of the certificate and the address the proxy dials.
+    # The subject is empty, because cert-manager refuses a common name of more
+    # than 64 characters and the name of a node can be longer.
+    - script:
+        shell: bash
+        content: |
+          set -euo pipefail
+          NODE="$(kubectl get configmap nova-pool-verify -n "$NAMESPACE" -o jsonpath='{.data.node}')"
+          ADDRESS="$(kubectl get node "$NODE" \
+            -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}' | cut -d' ' -f1)"
+          DIR="$(mktemp -d)"
+          trap 'rm -rf "$DIR"' EXIT
+          for key in ca.crt tls.crt tls.key; do
+            kubectl get secret "tls-vnc-$NODE" -n "$NAMESPACE" \
+              -o "jsonpath={.data.${key/./\\.}}" | base64 -d >"$DIR/$key"
+          done
+          kubectl get secret nova-pool-console-ca -n "$NAMESPACE" \
+            -o 'jsonpath={.data.tls\.crt}' | base64 -d >"$DIR/console-ca.crt"
+
+          cmp "$DIR/ca.crt" "$DIR/console-ca.crt"
+          openssl verify -CAfile "$DIR/ca.crt" -purpose sslserver -verify_ip "$ADDRESS" "$DIR/tls.crt"
+          echo "OK: the certificate of $NODE chains to the console CA and is valid for $ADDRESS"
+
+          USAGE="$(openssl x509 -in "$DIR/tls.crt" -noout -ext extendedKeyUsage | sed 1d | tr -d ' ')"
+          echo "extended key usage: $USAGE"
+          test "$USAGE" = TLSWebServerAuthentication
+          SUBJECT="$(openssl x509 -in "$DIR/tls.crt" -noout -subject -nameopt RFC2253)"
+          echo "$SUBJECT"
+          test "$SUBJECT" = "subject="
+
+          cmp <(openssl x509 -in "$DIR/tls.crt" -noout -pubkey) \
+            <(openssl pkey -in "$DIR/tls.key" -pubout)
+          echo "OK: the key in tls-vnc-$NODE belongs to the certificate"
     # 10-nova-cr.yaml turns the scheduler's discovery periodic off, so only the
     # pool's discovery Job can have mapped the host. The Job that did is still
     # there: the pool leaves it alone once the host is mapped, and its TTL is
@@ -409,6 +465,9 @@ spec:
             (conditions[?type == 'NodesReady']):
             - status: "False"
               reason: NodeConflict
+            (conditions[?type == 'VNCCertificatesReady']):
+            - status: "True"
+              reason: CertificatesDelivered
             ((nodes || `[]`)[0]):
               phase: Conflict
               conflictsWith: pool-a
@@ -464,6 +523,20 @@ spec:
           # integer against the float literal `0`, so this compares the value.
           status:
             desiredNumberScheduled: 0
+    # A certificate for a node pool-b does not hold would replace the one of
+    # pool-a in the Secret tls-vnc-<node>.
+    - script:
+        shell: bash
+        content: |
+          set -euo pipefail
+          NODE="$(kubectl get configmap nova-pool-verify -n "$NAMESPACE" -o jsonpath='{.data.node}')"
+          LABEL=nova.openstack.c5c3.io/vnc-certificate-pool
+          GOT="$(kubectl get certificates.cert-manager.io,secrets -n "$NAMESPACE" \
+            -l "$LABEL=pool-b" -o name)"
+          test -z "$GOT" || { echo "ERROR: pool-b has $GOT"; exit 1; }
+          test "$(kubectl get secret "tls-vnc-$NODE" -n "$NAMESPACE" \
+            -o 'jsonpath={.metadata.labels.nova\.openstack\.c5c3\.io/vnc-certificate-pool}')" = pool-a
+          echo "OK: pool-b requested no certificate, and tls-vnc-$NODE is pool-a's"
     # pool-a still holds the node.
     - assert:
         resource:
@@ -814,6 +887,24 @@ spec:
             namespace: openstack
           status:
             ((length(nodes || `[]`)) == `0`): true
+    # The three objects of the node's certificate go once the node has left
+    # status.nodes, at the latest on the pool's next poll of Nova (60s).
+    - script:
+        shell: bash
+        timeout: 3m
+        content: |
+          set -euo pipefail
+          NODE="$(kubectl get configmap nova-pool-verify -n "$NAMESPACE" -o jsonpath='{.data.node}')"
+          LEFT=""
+          for _ in $(seq 1 24); do
+            LEFT="$(kubectl get -n "$NAMESPACE" --ignore-not-found -o name \
+              "certificate.cert-manager.io/pool-a-vnc-$NODE" \
+              "secret/pool-a-vnc-$NODE" "secret/tls-vnc-$NODE")"
+            [ -n "$LEFT" ] || break
+            sleep 5
+          done
+          test -z "$LEFT" || { echo "ERROR: still there 2m after the release: $LEFT"; exit 1; }
+          echo "OK: the Certificate, its Secret and the copy of $NODE are gone"
     - script:
         shell: bash
         timeout: 5m

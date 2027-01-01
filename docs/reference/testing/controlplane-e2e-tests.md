@@ -310,7 +310,11 @@ paths any other chassis or metadata agent would share.
    that buys its lease. On top of those the suite asserts what no peer carries:
    the metadata shared secret the ControlPlane generated (an ExternalSecret whose
    `dataFrom` names a `Password` generator, a `refreshInterval` of `0s`, and a
-   value materialised under `shared_secret`), the compute contract Secret
+   value materialised under `shared_secret`), TLS from the console proxy to the
+   hypervisors (the two Issuers and the Certificate of
+   `controlplane-keystone-console-ca`, that Issuer in the Nova's `issuerRef`,
+   `HypervisorTLSReady=True/CertificateIssued` and the four `[vnc]` keys in the
+   ConfigMap the proxy mounts), the compute contract Secret
    `controlplane-keystone-nova-compute-config` the child publishes on
    `status.computeConfigSecretRef`, and the four replica counts the ControlPlane
    sizes. With `NovaReady=True` the hypervisor operator's account
@@ -590,8 +594,18 @@ paths any other chassis or metadata agent would share.
    `SESSION_CACHE_ALIAS = "sessions"` and `"KEY_PREFIX":
    "horizon-sessions-e7c8fa627bdb"`. The login of Link 2c then runs once
    more: it answers 302, `/project/api_access/` answers 200, and the
-   `sessionid` value has 32 characters. The link runs last, so Link 2c and 8e
-   bound the signed-cookie session of the full catalog first.
+   `sessionid` value has 32 characters. The link runs after Link 2c and 8e, so
+   they bound the signed-cookie session of the full catalog first.
+
+8g. **VNC over TLS, off and on**: a merge patch sets
+   `services.nova.consoleProxy.hypervisorTLS.mode: disabled`. Within 300 seconds
+   `NovaReady` is `True` at the patched generation, and the two Issuers, the
+   Certificate and the Secret of `controlplane-keystone-console-ca` and the
+   Certificate and the Secret `controlplane-keystone-nova-vncproxy-client` are
+   gone. 30 seconds later neither Secret has come back. The ConfigMap the proxy
+   mounts holds the `[vnc]` section and no VeNCrypt key. A JSON patch then removes
+   the field. Within a second 300 seconds `NovaReady` is `True` at the new
+   generation, and the TLS checks of Link 5m pass again.
 
 The data plane stays at the start release: the fake compute and the metadata
 agent are not ControlPlane children, and nova renders `[upgrade_levels]
@@ -616,7 +630,7 @@ nova-operator, and the chassis its server's port binds on needs the
 `openvswitch` and `geneve` kernel modules on the runner host, which the
 `e2e-controlplane` job asks for with `WITH_OVN_KERNEL_MODULES: "true"`.
 
-The suite budgets 170 minutes for the consolidated script, 5 for its diagnostic
+The suite budgets 180 minutes for the consolidated script, 5 for its diagnostic
 `catch`, and one timeout per `finally` script: 5 minutes to delete the verify
 Job, 2 to release the broker vhost, and 5 for the compute leg's own footprint.
 That last one first deletes the hypervisor-operator Job and the K-ORC fixtures,
@@ -628,10 +642,10 @@ apply and takes the `openstack.c5c3.io/chassis` label off every node, because
 none of the three is owned by the ControlPlane and a label left standing
 advertises a chassis role nothing serves. With the shared
 3-minute cleanup budget the suite's ceiling is
-`170 + 5 + 5 + 2 + 5 + 3 = 190` minutes. A green pass spends about 13 minutes
-before Link 7e, about 4 in it and about 20 in Link 8; no CI run has measured
-Link 7f yet. The waits of Link 7e are bounded at 10 + 10 minutes, those of Link 7f
-at 5 + 15 + 5 + 6 + 15 = 46 and those of Link 8 at 87. Every one
+`180 + 5 + 5 + 2 + 5 + 3 = 200` minutes. A green pass spends about 13 minutes
+before Link 7e, about 4 in it and about 20 in Link 8a to 8f; no CI run has measured
+Link 7f or 8g yet. The waits of Link 7e are bounded at 10 + 10 minutes, those of Link 7f
+at 5 + 15 + 5 + 6 + 15 = 46 and those of Link 8 at 87 + 11 = 98. Every one
 of those timeouts is pinned
 rather than inherited: chainsaw applies the suite's `exec` budget to each script
 operation, so an unpinned `catch` or `finally` would each carry 30 minutes of
@@ -2401,6 +2415,8 @@ tests/e2e/c5c3/
 │   ├── 08-patch-upgrade.yaml           Link 8's merge patch (the target release)
 │   ├── pre-upgrade-backup.sh           Link 8a's wait for the dump before the upgrade, sourced for the same cap and by database-backup-restore
 │   ├── extraconfig-edit.sh             Link 7e, sourced by the step 1 script (inline, it passes the 128 KiB argument cap)
+│   ├── console-tls.sh                  Link 5m's checks on the console CA and novncproxy.conf, sourced for the same cap
+│   ├── console-tls-switch.sh           Link 8g, VNC over TLS off and on again, sourced for the same cap
 │   ├── error-tracking.sh               Link 7f, sourced for the same cap
 │   ├── secret-store-checks.sh          The verify Job's vault_index and OpenBao sizing checks, sourced for the same cap
 │   ├── glance-quota-checks.sh          Link 5c's and the verify Job's services.glance.quotas checks, sourced for the same cap

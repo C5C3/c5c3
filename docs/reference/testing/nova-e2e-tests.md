@@ -842,23 +842,24 @@ for the gate the pod waits on.
 | # | Step Name | Type | Details |
 | --- | --- | --- | --- |
 | 1 | Label the node | `script` | `openstack.c5c3.io/chassis=true`, `topology.kubernetes.io/zone=nova-pool-az1` and `openstack.c5c3.io/nova-compute-pool=a`, and the ConfigMap `nova-pool-verify` naming the node. The step cleanup removes all three labels |
-| 2 | Bring up the stack and the chassis | `script` (25m) | The vhost, `keystone-nova-pool`, the catalog Job, the four sibling CRs, the image seed, `nova-pool` up to `Ready`, and `nova-pool-chassis` up to `Ready`. The step cleanup tears the stack down |
-| 3 | Apply pool-a | `script`, `assert`, `script` | `17-state-dir-owner-job.yaml` hands `/var/lib/nova` on the node to `42424:42424` before the pool is applied. `Ready=True/AllReady`; `AggregatesReady` reads `True` under `NodesOutsideZoneAggregate` and its message names the node as `<node> (nova-pool-az1)`, because no hypervisor operator adds the host to the zone aggregate; `status.nodes[0]` is `Active` in `nova-pool-az1` with the service `enabled`/`up`; `installedImage` is `ghcr.io/c5c3/nova-compute:2026.1`; the pod runs that image privileged as uid 0 and its `wait-for-chassis` init container exited 0; `create-instances-dir` exited 0 and `/var/lib/nova/instances` is a `root:root` 0755 directory, which root creates below another user's directory only with `DAC_OVERRIDE`; `seed-compute-id` exited 0; the Job `nova-pool-discover-hosts` completed and its log shows it created the node's host mapping; the verify Job (`registered`) finds the service and both aggregates with the marker `c5c3.io:nova=openstack/nova-pool`. The step cleanup deletes the pools, strips the drain finalizer from a survivor and hands `/var/lib/nova` back to `root:root` |
-| 4 | A second pool on the same node | `script`, `assert` | `pool-b` selects the chassis label: `NodesReady=False/NodeConflict`, `status.nodes[0]` in `Conflict` with `pool-a`, no pod scheduled while the DaemonSet template gives `nova-compute` and its three init containers the operator's resource default (`150m` CPU request and no CPU limit, `768Mi` memory request and limit), and `pool-a` still Active. `pool-b` is then deleted, so `pool-a` is the last pool of the Nova |
+| 2 | Bring up the stack and the chassis | `script` (25m) | The vhost, `keystone-nova-pool`, the catalog Job, the four sibling CRs, the image seed, the console CA of `21-console-ca.yaml`, `nova-pool` up to `Ready`, and `nova-pool-chassis` up to `Ready`. The step cleanup tears the stack down. It deletes the Secrets cert-manager issued by name and by label, because they have no owner |
+| 3 | Apply pool-a | `script`, `assert`, `script` | `17-state-dir-owner-job.yaml` hands `/var/lib/nova` on the node to `42424:42424` before the pool is applied. `Ready=True/AllReady`; `AggregatesReady` reads `True` under `NodesOutsideZoneAggregate` and its message names the node as `<node> (nova-pool-az1)`, because no hypervisor operator adds the host to the zone aggregate; `VNCCertificatesReady=True/CertificatesDelivered`, and `openssl` reads the Secret `tls-vnc-<node>`: the certificate chains to `nova-pool-console-ca`, is valid for the address of the node, has the purpose `serverAuth` alone and an empty subject, and the key belongs to it; `status.nodes[0]` is `Active` in `nova-pool-az1` with the service `enabled`/`up`; `installedImage` is `ghcr.io/c5c3/nova-compute:2026.1`; the pod runs that image privileged as uid 0 and its `wait-for-chassis` init container exited 0; `create-instances-dir` exited 0 and `/var/lib/nova/instances` is a `root:root` 0755 directory, which root creates below another user's directory only with `DAC_OVERRIDE`; `seed-compute-id` exited 0; the Job `nova-pool-discover-hosts` completed and its log shows it created the node's host mapping; the verify Job (`registered`) finds the service and both aggregates with the marker `c5c3.io:nova=openstack/nova-pool`. The step cleanup deletes the pools, strips the drain finalizer from a survivor and hands `/var/lib/nova` back to `root:root` |
+| 4 | A second pool on the same node | `script`, `assert` | `pool-b` selects the chassis label: `NodesReady=False/NodeConflict`, `status.nodes[0]` in `Conflict` with `pool-a`, no pod scheduled while the DaemonSet template gives `nova-compute` and its three init containers the operator's resource default (`150m` CPU request and no CPU limit, `768Mi` memory request and limit), and `pool-a` still Active. No Certificate and no Secret carries the label of `pool-b`, and `tls-vnc-<node>` stays `pool-a`'s. `pool-b` is then deleted, so `pool-a` is the last pool of the Nova |
 | 4b | An endpoint CA bundle for pool-a | `script` (8m), `assert` | `pool-b` never has a pod, so `pool-a` carries the check. `20-endpoint-ca-secret.yaml` holds a certificate under `bundle.pem`, and `pool-a` gets `endpointCABundleSecretRef` naming it with that key. The script waits for the volume `endpoint-ca` in the DaemonSet template, for the rollout and for `Ready`. In the new pod, `/etc/nova/endpoint-ca/ca.crt` has the bytes of the Secret, and `compute-pool.conf` names it in six `cafile` lines and one `verify_ssl_path` line. `status.nodes[0]` is still `Active` with its service `enabled` and `up`. `pool-a` keeps the bundle to the end. Step 3's cleanup deletes the Secret after the pools, because a pool that names a missing bundle stops before its drain |
 | 5 | Custom traits | `script`, `assert`, `script` | `18-hypervisor-crd.yaml` stands in for openstack-hypervisor-operator's Hypervisor CRD, and the suite creates the node's Hypervisor with an empty `spec.customTraits`. `pool-a` gets `traits: [CUSTOM_C5C3_E2E_POOL]` and a `hostTraits` entry `[CUSTOM_C5C3_E2E_HOST]` for the node: the Hypervisor's `spec.customTraits` reads both, sorted, `status.createdTraits` lists both, `TraitsReady=True/WaitingForHypervisorOperator` and `Ready=True`, and the traits verify Job (`present`) shows both with `trait show`. The suite then writes the Hypervisor's status as the hypervisor operator would: `TraitsReady=True/TraitsApplied` and `status.nodes[0].traits` lists both. Once the pool drops both and the status lists neither, `spec.customTraits` is `[]`, `createdTraits` is gone, `TraitsReady=True/NoTraitsDeclared`, and the verify Job (`absent`) finds neither. The pool then declares `CUSTOM_C5C3_E2E_POOL` once more and reads `TraitsApplied` with `createdTraits` listing it, which it keeps to step 10. The step cleanup deletes the Hypervisor and the CRD |
 | 6, 7 | Boot a server | `script` (10m) | No helper: the pool's `Ready` in step 3 means Nova mapped the host. `15-boot-server-job.yaml` boots `s1` with no availability zone (the hypervisor operator does not run on kind, so the host never joins `nova-pool-az1`) and checks it landed on the node. Sentinel `NOVA-POOL-BOOT-OK` |
 | 8 | Remove the pool label | `script`, `assert` | `status.nodes[0]` goes `Draining` with `instances: 1`, the service `disabled` with the reason `c5c3.io: leaving NovaCompute openstack/pool-a`, `ServicesReady=True/Draining`, and the pod still runs |
-| 9 | Delete the server | `script`, `assert`, `script` | `16-delete-server-job.yaml` stands in for the hypervisor operator's eviction. `status.nodes` empties, and the verify Job (`released`) finds the service and `nova-pool-az1` gone and `tenant_filter_tests` still in place |
+| 9 | Delete the server | `script`, `assert`, `script` | `16-delete-server-job.yaml` stands in for the hypervisor operator's eviction. `status.nodes` empties. The Certificate `pool-a-vnc-<node>`, its Secret and the copy `tls-vnc-<node>` are gone within two minutes, and the verify Job (`released`) finds the service and `nova-pool-az1` gone and `tenant_filter_tests` still in place |
 | 10 | Delete pool-a | `assert`, `script`, `assert`, `script` | `createdTraits` still lists `CUSTOM_C5C3_E2E_POOL`. The pool leaves etcd, the verify Job (`torndown`) finds `tenant_filter_tests` gone, `nova-pool-compute-config` stays, because it carries no mirror label, and the traits verify Job (`absent`) finds the trait gone from Placement |
 
 **Fixtures:** `00`–`10` as in `basic-deployment` under the `nova-pool` names,
 except that `10-nova-cr.yaml` sets `[scheduler]
-discover_hosts_in_cells_interval` to `-1`, `11-ovnchassis-cr.yaml`, `12-novacompute-pool-a.yaml`,
+discover_hosts_in_cells_interval` to `-1` and names the Issuer `nova-pool-console-ca` in
+`consoleProxy.hypervisorTLS`, `11-ovnchassis-cr.yaml`, `12-novacompute-pool-a.yaml`,
 `13-novacompute-pool-b.yaml`, `14-verify-job.yaml`, `15-boot-server-job.yaml`,
 `16-delete-server-job.yaml`, `17-state-dir-owner-job.yaml`,
 `18-hypervisor-crd.yaml`, `19-traits-verify-job.yaml`,
-`20-endpoint-ca-secret.yaml`
+`20-endpoint-ca-secret.yaml`, `21-console-ca.yaml`
 
 **Design notes:**
 
@@ -871,6 +872,8 @@ discover_hosts_in_cells_interval` to `-1`, `11-ovnchassis-cr.yaml`, `12-novacomp
   wedging the shared namespace.
 - One verify Job serves three checks: the ConfigMap `nova-pool-verify` names
   the node and the state to expect. Sentinel `NOVA-POOL-VERIFY-OK`.
+- The fake driver opens no VNC display, so the suite checks the certificates
+  and no connection. [server-boot](#server-boot) connects to a real QEMU.
 
 ---
 
@@ -1340,7 +1343,8 @@ tests/e2e/nova/
 │   ├── 16-delete-server-job.yaml      Delete s1 (NOVA-POOL-DELETE-OK)
 │   ├── 18-hypervisor-crd.yaml         Stand-in for the hypervisor operator's Hypervisor CRD
 │   ├── 19-traits-verify-job.yaml      The custom traits in Placement (NOVA-POOL-TRAITS-OK)
-│   └── 20-endpoint-ca-secret.yaml     The endpoint CA bundle of pool-a
+│   ├── 20-endpoint-ca-secret.yaml     The endpoint CA bundle of pool-a
+│   └── 21-console-ca.yaml             The CA of the console connection, also applied by tests/e2e-nova-libvirt/
 ├── console-proxy/
 │   ├── chainsaw-test.yaml             Console URL, token handshake and rejection
 │   ├── 00-keystone-cr.yaml            Keystone keystone-nova-vnc

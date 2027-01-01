@@ -1,0 +1,49 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The CA of the connection between the console proxy and the hypervisors, which
+# spec.consoleProxy.hypervisorTLS of 10-nova-cr.yaml names. No ControlPlane runs
+# beside this Nova, so the suite creates the three objects a ControlPlane would:
+# a self-signed Issuer, the CA Certificate it signs, and the Issuer that signs
+# with that CA. The nova-operator requests the certificate of the proxy and one
+# per node of a pool from the last one.
+#
+# The CA signs nothing else, because QEMU lets in every client whose certificate
+# it signed. cert-manager writes no owner reference on the Secret
+# nova-pool-console-ca, so the suites that apply this file delete it by name.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: nova-pool-console-ca-bootstrap
+  namespace: openstack
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: nova-pool-console-ca
+  namespace: openstack
+spec:
+  secretName: nova-pool-console-ca
+  commonName: nova-pool-console-ca
+  isCA: true
+  duration: 26280h
+  renewBefore: 2880h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Never
+  issuerRef:
+    name: nova-pool-console-ca-bootstrap
+    kind: Issuer
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: nova-pool-console-ca
+  namespace: openstack
+spec:
+  ca:
+    secretName: nova-pool-console-ca

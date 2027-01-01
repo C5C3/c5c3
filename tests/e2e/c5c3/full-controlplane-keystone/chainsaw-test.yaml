@@ -105,9 +105,11 @@
 #                        engine-issued DB credentials, one per schema (nova_api and
 #                        nova), the generated metadata shared secret behind an ESO
 #                        Password generator, the cinder and barbican client
-#                        sections its sibling services switch on, and the compute
-#                        contract the child publishes on
-#                        status.computeConfigSecretRef; NovaReady=True. Then
+#                        sections its sibling services switch on, the console
+#                        CA with its projected issuer and the client certificate
+#                        of the console proxy, and the compute contract the child
+#                        publishes on status.computeConfigSecretRef;
+#                        NovaReady=True. Then
 #                        ServiceAccountsReady=True, which waits here rather than
 #                        at 5b: the hypervisor operator's registration
 #                        ("…-nova-hypervisor-operator") is projected only once
@@ -221,6 +223,11 @@
 #                        cache sessions; the Horizon child settles on them
 #                        and the login of Link 2c passes with a
 #                        32-character sessionid.
+#   8g. VNC TLS switch — consoleProxy.hypervisorTLS goes to mode disabled and
+#                        back. Without TLS the console CA, the client
+#                        certificate of the proxy and both Secrets go and do
+#                        not come back within 30s, and novncproxy.conf names no
+#                        VeNCrypt. With TLS the checks of Link 5m pass again.
 #
 # ── DECISION: belt-and-braces presence guard + single consolidated script ────
 # Ambiguity: the task says "follow tests/e2e/keystone/basic-deployment
@@ -305,10 +312,11 @@ spec:
         # 4. Link 7f waits at most 5 + 15 + 5 + 6 + 15 minutes (GlitchTip, the
         # rollouts with the DSN, the events, the NetworkPolicy, the rollouts
         # back), and no CI run has measured a pass yet. Link 8 waits at most
-        # 5 + 2 + 30 + 10 + 5 + 5 + 25 + 5 minutes (dump, patch, children,
-        # rollouts, Ready, status.services, verify Job, cache sessions) and a
-        # pass needs about 20. 13 + 20 + 46 + 87 = 166.
-        timeout: 170m
+        # 5 + 2 + 30 + 10 + 5 + 5 + 25 + 5 + 11 minutes (dump, patch, children,
+        # rollouts, Ready, status.services, verify Job, cache sessions, VNC TLS
+        # switch). A pass needs about 20 up to Link 8f, and no CI run has
+        # measured Link 8g yet. 13 + 20 + 46 + 98 = 177.
+        timeout: 180m
         # Chainsaw defaults to `sh`, which rejects `set -o pipefail`; every
         # infra/keystone e2e script pins bash for the same reason.
         shell: bash
@@ -1794,6 +1802,9 @@ spec:
           fi
           echo "OK: the metadata shared secret materialised (${#NOVA_METADATA_VALUE} characters)"
 
+          # TLS to the hypervisors, sourced for the cap too.
+          . ./console-tls.sh
+
           # The compute contract: the nova.conf fragment and the bus credentials
           # a nova-compute needs to join this plane. 06-fake-compute.yaml mounts
           # exactly this Secret, which is why the fixture is applied only after
@@ -2372,8 +2383,11 @@ spec:
           horizon_login_round_trip
 
           # ── Link 8f: the dashboard logs in on cache sessions ──────────────
-          # Last, so Link 2c and 8e bound the signed cookie first.
+          # After Link 2c and 8e, which bound the signed cookie.
           horizon_cache_sessions_link
+
+          # ── Link 8g: VNC over TLS, off and on ─────────────────────────────
+          . ./console-tls-switch.sh
           echo "OK: token issued, identity + image + placement + key-manager + network + block-storage + compute services catalogued, the image, placement, secret, network, volume, backup, encryption, cache and compute round-trips passed, and the hypervisor operator's account reaches what it needs; the plane moved from ${FROM_RELEASE} to ${TO_RELEASE}, every child installed it, every Deployment runs it, and the verify Job, the port events and the dashboard login pass against it — full chain verified."
     catch:
     - script:

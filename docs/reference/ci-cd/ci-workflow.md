@@ -2099,8 +2099,8 @@ for what each suite verifies.
 
 The 550-minute job timeout leaves room for setup, serial suites and a stalled
 suite to finish its diagnostics and cleanup. The estimate includes 45 minutes
-for setup, 190 for the full-chain ceiling, 190 for the other passing suites and up
-to 110 for one other stalled suite, 535 in total. Three CI runs in December 2026
+for setup, 200 for the full-chain ceiling, 190 for the other passing suites and up
+to 110 for one other stalled suite, 545 in total. Three CI runs in December 2026
 (52411817993, 52335133450 and 52185439121) spent 31 to 32 minutes on the full
 chain, 76 to 77 on the ten suites from `keystone-service-foreign-namespace` to
 `deletion-orchestration`, and 20 to 24 on `messaging-tls`. A CI run of the same month
