@@ -165,10 +165,9 @@ does not skip `server-boot`.
 #### server-boot
 
 `server-boot` brings up the stack of `compute-node-pool` from that suite's own
-fixtures `00` to `11`, which it applies by path, and runs the boot and delete
-Jobs `15` and `16` the same way. Its three files of its own are
-`00-libvirt.yaml`, `01-novacompute-libvirt.yaml` and `chainsaw-test.yaml`.
-libvirtd runs in the DaemonSet `libvirt-e2e` from `ghcr.io/c5c3/libvirt:latest`,
+fixtures `00` to `11` and `21`, which it applies by path, and runs the boot and
+delete Jobs `15` and `16` the same way. Its own fixtures are `00-libvirt.yaml`
+and `01-novacompute-libvirt.yaml`. libvirtd runs in the DaemonSet `libvirt-e2e` from `ghcr.io/c5c3/libvirt:latest`,
 privileged, in the node's network namespace, with the node's `/run/libvirt`
 and `/var/lib/nova` shared with the pool's pod. The pool `pool-libvirt` sets
 `virtType: qemu` and no `spec.extraConfig`, so nova-compute runs
@@ -188,6 +187,15 @@ They run it again in the cleanup that deletes the DaemonSet.
 QEMU sees the NFS share nova-compute mounts below it when it attaches a
 volume.
 
+The `qemu.conf` of the DaemonSet turns on TLS for the VNC displays, with the
+three lines the lab uses. kind runs no kvm-node-agent, so
+`server-boot/install-vnc-certificate.sh` installs the certificate of the node
+in the agent's place: it waits for the Secret `tls-vnc-<node>`, writes its three
+entries to `/etc/pki/libvirt-vnc` on the node through the `libvirt-e2e` pod, and
+runs `virsh domdisplay-reload` for every running domain. Both suites run it once
+the pool is `Ready` and before the first server boots, because QEMU does not
+start a guest without the files.
+
 The server `s1` boots from the 1 MiB zero image the stack seeds and carries no
 NIC. With no operating system on the disk the guest never gets past its
 firmware, but the domain runs, and the suite checks three things once Nova
@@ -203,6 +211,29 @@ reports `ACTIVE`:
   a backing file under `/var/lib/nova/instances/_base/`, so nova-compute
   fetched the image from Glance and built the disk with its own tooling.
 
+The suite then asks the VNC display of `s1` who may open its console.
+`server-boot/vnc_tls_probe.py` runs in the nova-compute pod and dials the
+display at the address of the node, as the console proxy would. A console counts
+as open once the display has sent `ServerInit`: with TLS 1.3 the handshake can
+succeed before the display has judged the client's certificate. The probe prints
+one line per case, and all five have to say `OK`:
+
+| Case | Client | Result |
+| --- | --- | --- |
+| `offer` | reads the security types on offer | VeNCrypt (19) and no other |
+| `none` | asks for the security type None (1) | the display closes the connection |
+| `no-certificate` | TLS without a certificate | the display closes the connection |
+| `other-ca` | TLS with a client certificate of a CA the suite made | the display closes the connection |
+| `proxy` | TLS with the certificate of `nova-pool-vncproxy-client` | the console opens, and the server certificate is valid for the address of the node |
+
+Next it deletes the Secret `pool-libvirt-vnc-<node>`, so cert-manager issues a
+new certificate, waits until `tls-vnc-<node>` holds it, runs
+`install-vnc-certificate.sh` again and repeats the probe. The display then
+serves the new serial number, from a QEMU process with the same PID.
+`tests/unit/ci/nova_libvirt_vnc_certificate.bats` and
+`nova_libvirt_vnc_probe.bats` test both scripts, the second against a display
+that breaks one rule at a time.
+
 Deleting the server leaves `virsh list --all --uuid` empty and removes the
 instance directory.
 
@@ -211,8 +242,9 @@ instance directory.
 `guest-dataplane` boots two cirros 0.6.3 guests, each with a NIC on one tenant
 network, attaches a Cinder volume to one of them and judges the guest's data
 plane from probes that run inside it. It brings up the same stack as
-`server-boot`, from the same fixtures, and runs the same `libvirt-e2e`
-DaemonSet and pool. Its own fixtures add:
+`server-boot`, from the same fixtures, runs the same `libvirt-e2e` DaemonSet and
+pool, and installs the VNC certificate of the node with the same script. Its own
+fixtures add:
 
 - `spec.nova` on the Neutron, patched in after `04-neutron-cr.yaml`, so the
   guests' ports go through the real `network-vif-plugged` path. The pool sets
@@ -1473,10 +1505,12 @@ tests/e2e-nova-libvirt/
 │       ├── include-tests.txt          The four tempest.scenario tests
 │       └── tempest.conf               Tempest configuration of the nova-pool stack
 └── server-boot/
-    ├── chainsaw-test.yaml             A server on the libvirt driver under TCG, and its delete
+    ├── chainsaw-test.yaml             A server on the libvirt driver under TCG, its VNC display, and its delete
     ├── 00-libvirt.yaml                ConfigMap and DaemonSet libvirt-e2e
     ├── 01-novacompute-libvirt.yaml    NovaCompute pool-libvirt with virtType: qemu
-    └── libvirt-domains.sh             Destroys and undefines every domain on the node
+    ├── install-vnc-certificate.sh     Installs the VNC certificate of the node in place of kvm-node-agent
+    ├── libvirt-domains.sh             Destroys and undefines every domain on the node
+    └── vnc_tls_probe.py               Asks a VNC display who may open its console
 ```
 
 ## Related Resources

@@ -23,13 +23,13 @@
 #     skipped (tempest/)
 #
 # The stack is the one of ../../e2e/nova/compute-node-pool under the nova-pool
-# prefix, whose fixtures 00 to 11 the suite applies by path, as ../server-boot
-# does, with two patches: spec.nova on the Neutron and
+# prefix, whose fixtures 00 to 11 and 21 the suite applies by path, as
+# ../server-boot does, with two patches: spec.nova on the Neutron and
 # spec.endpoints.cinder.enabled on the Nova. The fixtures of this directory
 # add the Neutron notifier account, Cinder on the kind NFS server, the cirros
 # image, the metadata agent and the client pod every openstack call runs in.
-# libvirtd and the pool are ../server-boot/00-libvirt.yaml and
-# 01-novacompute-libvirt.yaml.
+# libvirtd, the pool and the script that installs the node's VNC certificate
+# are those of ../server-boot.
 #
 # ── concurrent: false ────────────────────────────────────────────────
 # libvirtd, the chassis and the nova-compute pod run with hostNetwork and own
@@ -156,6 +156,9 @@ spec:
           echo "OK: the cirros image is registered"
 
           kubectl apply -f "$FIXTURES/09-metadata-secret.yaml"
+          kubectl apply -f "$FIXTURES/21-console-ca.yaml"
+          kubectl wait --for=condition=Ready --timeout=2m \
+            issuer.cert-manager.io/nova-pool-console-ca -n "$NAMESPACE"
           kubectl apply -f "$FIXTURES/10-nova-cr.yaml"
           kubectl patch nova nova-pool -n "$NAMESPACE" --type=merge \
             -p '{"spec":{"endpoints":{"cinder":{"enabled":true}}}}'
@@ -199,6 +202,15 @@ spec:
             --ignore-not-found --wait --timeout=180s || true
           kubectl delete nova nova-pool -n "$NAMESPACE" \
             --ignore-not-found --wait --timeout=300s || true
+          # cert-manager writes no owner reference on the Secrets it issues. The
+          # Certificates go first, because it issues a deleted Secret again. The
+          # label finds the Secret of a node that a failed run left behind.
+          kubectl delete -f ../../e2e/nova/compute-node-pool/21-console-ca.yaml \
+            --ignore-not-found || true
+          kubectl delete secret nova-pool-vncproxy-client nova-pool-console-ca \
+            -n "$NAMESPACE" --ignore-not-found || true
+          kubectl delete secret -n "$NAMESPACE" \
+            -l nova.openstack.c5c3.io/vnc-certificate-pool=pool-libvirt || true
           kubectl delete ovnchassis nova-pool-chassis -n "$NAMESPACE" \
             --ignore-not-found --wait --timeout=180s || true
           kubectl delete cinderbackend nfs1 -n "$NAMESPACE" \
@@ -274,6 +286,14 @@ spec:
               serviceStatus: enabled
               serviceState: up
             installedImage: ghcr.io/c5c3/nova-compute:2026.1
+    # The stand-in for kvm-node-agent. Without the files no guest starts.
+    - script:
+        shell: bash
+        timeout: 4m
+        content: |
+          set -euo pipefail
+          NODE="$(kubectl get configmap nova-pool-guest -n "$NAMESPACE" -o jsonpath='{.data.node}')"
+          ../server-boot/install-vnc-certificate.sh "$NODE"
     catch: *guest-dump
     cleanup:
     # A pool that is still draining would hold its finalizer for as long as

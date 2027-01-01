@@ -10,8 +10,9 @@
 # under QEMU's TCG emulation, which needs no /dev/kvm.
 #
 # server-boot boots a server from the stack's zero image and asserts that
-# libvirt runs the domain from the qcow2 disk nova-compute built, and that
-# deleting the server removes both. guest-dataplane boots two cirros guests
+# libvirt runs the domain from the qcow2 disk nova-compute built, that the
+# server's VNC display opens for the certificate of the console proxy alone,
+# and that deleting the server removes domain and disk. guest-dataplane boots two cirros guests
 # on one tenant network and attaches a Cinder volume on the kind NFS server
 # to one of them. Probes inside that guest judge DHCP, metadata, pings to
 # the peer, a security-group deny and the volume. The suite then kills

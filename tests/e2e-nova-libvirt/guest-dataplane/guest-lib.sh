@@ -467,6 +467,9 @@ gl_dump() {
     echo "=== $kind ==="
     kubectl get "$kind" -n "$NAMESPACE" -o yaml 2>&1 || true
   done
+  echo "=== VNC certificates ==="
+  kubectl get certificates.cert-manager.io,issuers.cert-manager.io -n "$NAMESPACE" -o wide 2>&1 |
+    grep -E 'NAME|nova-pool|pool-libvirt' || true
   for pod in $(kubectl get pod -n "$NAMESPACE" -o name \
     -l app.kubernetes.io/name=libvirt-e2e 2>/dev/null || true); do
     echo "=== $pod ==="

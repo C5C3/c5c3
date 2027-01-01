@@ -1191,8 +1191,9 @@ e2e-bgp-fabric:
 # libvirtd on the one kind node and a NovaCompute pool beside it, whose guests
 # run under QEMU's TCG emulation (virtType: qemu). server-boot boots a server
 # from the stack's 1 MiB zero image and asserts that libvirt runs the domain,
-# that nova-compute built its disk as a qcow2 overlay, and that deleting the
-# server removes both. guest-dataplane boots two cirros guests with a NIC, one
+# that nova-compute built its disk as a qcow2 overlay, that its VNC display
+# opens for the certificate of the console proxy alone, and that deleting the
+# server removes domain and disk. guest-dataplane boots two cirros guests with a NIC, one
 # with a Cinder volume on the kind NFS server, judges DHCP, metadata, pings, a
 # security-group deny and the volume from probes inside the guest, kills
 # libvirt and nova-compute under it with Chaos Mesh, and runs four Tempest

@@ -1902,8 +1902,10 @@ that the pool is `Ready` with its node `Active` and the compute service up,
 that the rendered `compute-pool.conf` names `libvirt.LibvirtDriver` and
 `virt_type = qemu`, and that the server goes `ACTIVE` with exactly one running
 domain of type `qemu`. The domain's disk is a qcow2 overlay on a base file
-under `/var/lib/nova/instances/_base/`. Deleting the server removes the domain
-and the instance directory.
+under `/var/lib/nova/instances/_base/`. The VNC display of the server opens its
+console for the client certificate of the console proxy and closes the
+connection of every other client. Deleting the server removes the domain and the
+instance directory.
 
 `guest-dataplane` adds Cinder on the kind NFS server, the Neutron notifier and
 the metadata agent to the stack, and boots two cirros guests on one tenant
