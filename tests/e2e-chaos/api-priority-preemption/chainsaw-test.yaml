@@ -23,9 +23,10 @@
 #             FailedScheduling event for 60 s: the node really is full, and
 #             the low class preempts nothing back.
 #
-# Blast radius: the two filler pods, one per worker; the scheduler preempts
-# one of them. The step cleanups delete the fillers, cordon the workers again,
-# remove the preempt label and delete both classes after the Keystone.
+# Blast radius: the two filler pods in the namespace chaos-preempt, one per
+# worker; the scheduler preempts one of them. The step cleanups delete that
+# namespace, cordon the workers again, remove the preempt label and delete both
+# classes after the Keystone.
 #
 # Leg: multinode (metadata.labels chaos.c5c3.io/topology: multinode), after
 # ovn-chassis-loss.
@@ -101,9 +102,10 @@ spec:
           done
           echo "=== Keystone and filler pods ==="
           kubectl get deploy,pod -n "$NAMESPACE" -l app.kubernetes.io/instance=keystone-preempt -o wide 2>&1 || true
-          kubectl get deploy,pod -n "$NAMESPACE" -l app.kubernetes.io/name=chaos-preempt-filler -o wide 2>&1 || true
-          kubectl get events -n "$NAMESPACE" --field-selector reason=Preempted 2>&1 || true
+          kubectl get deploy,pod -n chaos-preempt -o wide 2>&1 || true
           kubectl get events -n "$NAMESPACE" --field-selector reason=FailedScheduling 2>&1 | tail -20 || true
+          echo "=== Filler events ==="
+          kubectl get events -n chaos-preempt --sort-by=.metadata.creationTimestamp 2>&1 || true
     - script:
         timeout: 1m
         content: ../lib/workload.sh dump api-priority-preemption
@@ -151,14 +153,14 @@ spec:
               exit 1
             fi
             sed -e "s/@N@/${n}/g" -e "s/@NODE@/${node}/g" -e "s/@CPU@/${cpu}/g" 02-filler.yaml | kubectl apply -f -
-            kubectl rollout status "deployment/chaos-preempt-filler-${n}" -n "$NAMESPACE" --timeout=3m
+            kubectl rollout status "deployment/chaos-preempt-filler-${n}" -n chaos-preempt --timeout=3m
             echo "FILLED ${node} ${cpu}m (${alloc_m}m allocatable, ${used}m requested)"
           done
     catch: *dump
     cleanup:
     - script:
         timeout: 2m
-        content: kubectl delete deployment -n "$NAMESPACE" -l app.kubernetes.io/name=chaos-preempt-filler --ignore-not-found --wait=true --timeout=90s || true
+        content: kubectl delete namespace chaos-preempt --ignore-not-found --wait=true --timeout=90s || true
   # ── Step 5: Scale up; the third API pod preempts a filler ───────────────
   # A watch records every state of the filler pods, since a preempted pod with
   # a one-second grace period is gone before a poll could read its condition.
@@ -169,7 +171,7 @@ spec:
         content: |
           set -euo pipefail
           watch="$(mktemp)"
-          kubectl get pods -n "$NAMESPACE" -l app.kubernetes.io/name=chaos-preempt-filler \
+          kubectl get pods -n chaos-preempt -l app.kubernetes.io/name=chaos-preempt-filler \
             --watch --output-watch-events -o json >"$watch" 2>/dev/null &
           watcher=$!
           trap 'kill "$watcher" 2>/dev/null || true; rm -f "$watch"' EXIT
@@ -196,14 +198,14 @@ spec:
           done
           echo "OK: ${victim} carries DisruptionTarget with reason PreemptionByScheduler"
           deadline=$(($(date +%s) + 60))
-          until kubectl get events -n "$NAMESPACE" --field-selector "reason=Preempted,involvedObject.name=${victim}" -o name | grep -q .; do
+          until kubectl get events -n chaos-preempt --field-selector "reason=Preempted,involvedObject.name=${victim}" -o name | grep -q .; do
             if [ "$(date +%s)" -ge "$deadline" ]; then
               echo "FAIL: no Preempted event names ${victim}"
               exit 1
             fi
             sleep 2
           done
-          kubectl get events -n "$NAMESPACE" --field-selector "reason=Preempted,involvedObject.name=${victim}"
+          kubectl get events -n chaos-preempt --field-selector "reason=Preempted,involvedObject.name=${victim}"
           kubectl create configmap api-preempt-verify -n "$NAMESPACE" \
             --from-literal=victim="$victim" --from-literal=instance="$instance" \
             --dry-run=client -o yaml | kubectl apply -f -
@@ -235,7 +237,9 @@ spec:
         content: kubectl delete configmap api-preempt-verify -n "$NAMESPACE" --ignore-not-found || true
   # ── Step 6: The node stays full for 60 s ────────────────────────────────
   # The preempted filler's ReplicaSet starts a replacement on the same node,
-  # which no longer fits there and may preempt nothing.
+  # which no longer fits there and may preempt nothing. No quota covers
+  # chaos-preempt, so nothing delays the replacement, and a missing one fails
+  # the step at once.
   - try:
     - script:
         shell: bash
@@ -247,14 +251,14 @@ spec:
           end=$(($(date +%s) + 60))
           samples=0
           while true; do
-            pending="$(kubectl get pods -n "$NAMESPACE" -l "app.kubernetes.io/instance=${instance}" \
+            pending="$(kubectl get pods -n chaos-preempt -l "app.kubernetes.io/instance=${instance}" \
               --field-selector status.phase=Pending -o name | sed 's|^pod/||' | grep -vx "$victim" || true)"
             if [ "$(grep -c . <<<"$pending")" != 1 ]; then
               echo "FAIL: ${instance} has [$(xargs <<<"$pending")] Pending, want its one replacement"
-              kubectl get pods -n "$NAMESPACE" -l "app.kubernetes.io/instance=${instance}" -o wide || true
+              kubectl get pods -n chaos-preempt -l "app.kubernetes.io/instance=${instance}" -o wide || true
               exit 1
             fi
-            if ! kubectl get events -n "$NAMESPACE" --field-selector "reason=FailedScheduling,involvedObject.name=${pending}" -o name | grep -q .; then
+            if ! kubectl get events -n chaos-preempt --field-selector "reason=FailedScheduling,involvedObject.name=${pending}" -o name | grep -q .; then
               if [ "$samples" -gt 2 ]; then
                 echo "FAIL: ${pending} is Pending without a FailedScheduling event"
                 exit 1
@@ -266,7 +270,7 @@ spec:
             fi
             sleep 5
           done
-          kubectl get events -n "$NAMESPACE" --field-selector "reason=FailedScheduling,involvedObject.name=${pending}" | tail -3
+          kubectl get events -n chaos-preempt --field-selector "reason=FailedScheduling,involvedObject.name=${pending}" | tail -3
           echo "STILL-FULL-OK: ${pending} stayed Pending for 60s (${samples} samples)"
           ../lib/workload.sh mark api-priority-preemption fault-end
     catch: *dump

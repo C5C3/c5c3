@@ -11,11 +11,23 @@
 # nodeSelector, not by nodeName, so the scheduler places it and can preempt
 # it. Its class chaos-preempt-low never preempts, so the replacement of a
 # preempted filler stays Pending on its full node.
+#
+# The fillers have a namespace of their own, which no ResourceQuota covers.
+# The tenant quota of openstack counts a preempted filler until its pod is
+# gone and refuses the replacement until then. Each refusal doubles the
+# ReplicaSet's delay before its next create, so step 6 could look before the
+# replacement exists (#2159). The Namespace holds no placeholder, so the
+# render for the second worker applies it unchanged.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: chaos-preempt
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: chaos-preempt-filler-@N@
-  namespace: openstack
+  namespace: chaos-preempt
   labels:
     app.kubernetes.io/name: chaos-preempt-filler
 spec:
