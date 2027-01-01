@@ -11,8 +11,9 @@
 # buildGoModule applies the patches to the module fetch and to the build
 # alike; none of them touches go.mod or go.sum. A pin move on which a patch
 # no longer applies fails the build in the patch phase; re-cut the patch
-# against the new commit. The checkPhase runs patch-checks.sh, the checks of
-# the patches, in the patched tree. Once upstream carries a change, drop the
+# against the new commit, in the order of their numbers, because patch 0002
+# uses functions of patch 0001. The checkPhase runs patch-checks.sh, the checks
+# of the patches, in the patched tree. Once upstream carries a change, drop the
 # patch together with its checks there; once no patch remains, patches/ can
 # go too. The ldflags are upstream's (Makefile, the build/manager target)
 # without the build date, so `manager --version` prints

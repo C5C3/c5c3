@@ -4402,7 +4402,8 @@ kvm-node-agent (kna) from `cobaltcore-dev`, compiled by Nix from a pinned
 commit of its upstream `main` branch with the patches under
 `images/kvm-node-agent/patches/` applied. The agent runs on every hypervisor
 node: it reports libvirt's state into the node's `Hypervisor` and installs the
-node's libvirt TLS files under the host's `/etc/pki`.
+node's libvirt TLS files, and the VNC server certificate, under the host's
+`/etc/pki`.
 `deploy/overlays/metal-stack/hypervisor/kna-release.yaml` runs it with the upstream
 Helm chart of the same commit (see
 [Lab hypervisors](../infrastructure/infrastructure-manifests.md#lab-hypervisors)).
@@ -4424,15 +4425,19 @@ Helm chart of the same commit (see
   under `patches/`, as for
   [openstack-hypervisor-operator](#openstack-hypervisor-operator)
 - Runs `patch-checks.sh` in its `checkPhase`. The script refuses to run as
-  root and runs the two tests patch 0001 brings in one `go test` of
-  `./internal/certificates/`: `TestUpdateTLSCertificateKeyMode` and
-  `TestUpdateTLSCertificateKeyGroupNotPermitted`. The build fails unless the
-  log shows each test's `--- PASS:` line followed by a space, which a
+  root and runs the tests of each patch in one `go test`. Patch 0001 brings
+  `TestUpdateTLSCertificateKeyMode` and
+  `TestUpdateTLSCertificateKeyGroupNotPermitted` in
+  `./internal/certificates/`. Patch 0002 brings `TestUpdateVNCCertificate` in
+  the same package, `TestReloadVNCCertificates` in `./internal/libvirt/` and
+  `TestVNCSecretReconciler` in `./internal/controller/`. The build fails unless
+  the log shows each test's `--- PASS:` line followed by a space, which a
   subtest's line does not match. A test binary exits 0 with
   `testing: warning: no tests to run` when a test is missing, so
-  `require_pass` is what catches a patch that lost its test file. The second
-  test skips as root and prints `--- SKIP`; Nix builds as a build user, and
-  `refuse_root` fails a build that runs as root before any test.
+  `require_pass` is what catches a patch that lost its test file.
+  `TestUpdateTLSCertificateKeyGroupNotPermitted` skips as root and prints
+  `--- SKIP`; Nix builds as a build user, and `refuse_root` fails a build that
+  runs as root before any test.
   `tests/unit/images/kna_patch_test_guard.bats` runs both functions
   against such logs and a stubbed `id`
 - Builds `./cmd` with `CGO_ENABLED=0` and upstream's ldflags without the
@@ -4496,6 +4501,38 @@ The patch header records `Upstream status: not submitted`. Its author submits
 it upstream; #1175 stays open until upstream `main` carries the change, and
 issue #1066 tracks it.
 
+**Source patch:**
+`images/kvm-node-agent/patches/0002-certificates-install-the-vnc-server-certificate.patch`.
+Upstream's agent installs the libvirt certificate alone. With the patch it also
+installs the certificate QEMU serves the VNC displays of the host with
+([VNC over TLS](../nova/novacompute-crd.md#vnc-over-tls)):
+
+- The environment variable `VNC_TLS_NAMESPACE` names the one namespace from
+  which the agent takes the Secret `tls-vnc-<node>`. Whoever can write that
+  Secret chooses the CA the host trusts for its consoles, so a Secret of that
+  name in another namespace is ignored. Unset or empty, the variable leaves the
+  feature off. The upstream chart has no value for it, so a deployment sets it
+  with a post-renderer.
+- The agent writes `libvirt-vnc/ca-cert.pem`, `libvirt-vnc/server-cert.pem` and
+  `libvirt-vnc/server-key.pem` below `PKI_PATH`. The key gets mode 0600, or mode
+  0640 and the group `PKI_KEY_GROUP`. A Secret that lacks one of the three keys
+  changes no file, and neither does a deleted one.
+- After each change, and once after each start of the agent, it makes the VNC
+  display of every running domain load the files again (`virsh
+  domdisplay-reload`). It skips a domain that was started without TLS and one
+  that stopped meanwhile. Any other error, and a libvirtd that does not answer
+  within 45 seconds, is retried after 30 seconds.
+- The `Hypervisor` of the node gets the condition `VNCCertificateInstalled`. It
+  is `True` with reason `Ready` and the end date of the certificate in the
+  message, or `False` with `FailedToInstallCertificate` or
+  `FailedToReloadDisplays` and the error. `Hypervisor.spec.installCertificate`
+  has no influence on it.
+
+`TestUpdateVNCCertificate` covers the modes, the group and the writes that fail,
+`TestReloadVNCCertificates` the answers of libvirtd and a missing answer, and
+`TestVNCSecretReconciler` the namespace, the condition and the retries. No CI
+job runs the agent on a real host. Upstream status: not submitted.
+
 **Tags:** CI publishes `ghcr.io/c5c3/kvm-node-agent` as
 `sha-<kna-commit>-<sha>` on every push, and on `main` also as
 `sha-<kna-commit>`, `upstream-<kna-commit>` and `latest` (see the
@@ -4513,11 +4550,11 @@ request fails `nix-lock-check` until `make nix-lock` writes `hash` and
 `hack/ci-resolve-kna-commit.sh` is the only parser of the pin in CI. The lab's
 chart ref in `deploy/overlays/metal-stack/hypervisor/sources.yaml` moves with the pin
 by hand, and `tests/unit/deploy/metal_stack_hypervisor.bats` fails while the
-chart's short SHA differs from it. A new commit on which the patch no longer
+chart's short SHA differs from it. A new commit on which a patch no longer
 applies fails the build in the patch phase; the patch is then re-cut against the
-new commit. Once upstream carries the change, the patch goes together with its
-two test runs in `patch-checks.sh`, and with the last patch `patches/` can go
-too.
+new commit. Once upstream carries a change, its patch goes together with its
+test run in `patch-checks.sh`, and with the last patch `patches/` can go too.
+Patch 0002 uses functions of patch 0001.
 
 **Image contract check:** `tests/container-images/verify_kna.sh` runs five
 tests against a built image. The first line of `manager --version` is
