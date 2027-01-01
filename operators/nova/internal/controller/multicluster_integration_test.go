@@ -29,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
@@ -51,6 +52,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonenvtest "github.com/c5c3/cobaltcore/internal/common/testutil/envtest"
+	"github.com/c5c3/cobaltcore/internal/common/testutil/simulators"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	novav1alpha1 "github.com/c5c3/cobaltcore/operators/nova/api/v1alpha1"
 	"github.com/c5c3/cobaltcore/operators/nova/internal/computeapi/computeapitest"
@@ -362,6 +364,114 @@ func TestIntegration_Multicluster_NovaTargetCluster(t *testing.T) {
 			ig.Expect(got.Status.Nodes).To(BeEmpty())
 		}, eventuallyLongTimeout, pollInterval).Should(Succeed())
 		g.Expect(poolAPI.Services()).To(BeEmpty())
+	})
+
+	t.Run("VNC certificates are issued on the Nova's cluster and copied to the cluster of each pool", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+
+		setIssuer := func(tls *novav1alpha1.NovaHypervisorTLSSpec) {
+			t.Helper()
+			nova := &novav1alpha1.Nova{}
+			g.Expect(mgmtClient.Get(ctx, novaKey, nova)).To(Succeed())
+			patch := client.MergeFrom(nova.DeepCopy())
+			nova.Spec.ConsoleProxy.HypervisorTLS = tls
+			g.Expect(mgmtClient.Patch(ctx, nova, patch)).To(Succeed())
+		}
+		setIssuer(hypervisorTLSNova().Spec.ConsoleProxy.HypervisorTLS)
+
+		// The second pool of the Nova has no target cluster, and a node of the same name
+		// with another address.
+		home := &novav1alpha1.NovaCompute{
+			ObjectMeta: metav1.ObjectMeta{Name: "pool-home", Namespace: targetNamespace},
+			Spec: novav1alpha1.NovaComputeSpec{
+				NovaRef:      novav1alpha1.NovaRef{Name: integrationNovaName},
+				NodeSelector: map[string]string{"openstack.c5c3.io/nova-compute-pool": "home"},
+			},
+		}
+		// The compute contract is there, as the ControlPlane mirrors it for such a pool.
+		contract := &corev1.Secret{}
+		g.Expect(targetClient.Get(ctx, client.ObjectKey{
+			Namespace: targetNamespace, Name: integrationNovaName + "-" + componentComputeConfig,
+		}, contract)).To(Succeed())
+		g.Expect(mgmtClient.Create(ctx, &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: contract.Name, Namespace: targetNamespace},
+			Data:       contract.Data,
+		})).To(Succeed())
+		g.Expect(mgmtClient.Create(ctx, home)).To(Succeed())
+		placed := &novav1alpha1.NovaCompute{}
+		g.Expect(mgmtClient.Get(ctx, poolKey, placed)).To(Succeed())
+
+		const nodeName = "mc-vnc"
+		pools := []struct {
+			pool    *novav1alpha1.NovaCompute
+			cluster client.Client
+			address string
+			node    *corev1.Node
+			pod     *corev1.Pod
+		}{
+			{pool: placed, cluster: targetClient, address: "192.0.2.7"},
+			{pool: home, cluster: mgmtClient, address: "198.51.100.7"},
+		}
+		ca := newTestCA(t, "console", nil)
+		issued := map[string]*corev1.Secret{}
+		for i := range pools {
+			p := &pools[i]
+			p.node = &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: nodeName, Labels: p.pool.Spec.NodeSelector}}
+			g.Expect(p.cluster.Create(ctx, p.node)).To(Succeed())
+			p.pod = hostPod(nodeName, p.address)
+			p.pod.Name, p.pod.Namespace, p.pod.Labels = p.pool.Name+"-pod", targetNamespace, novaComputeSelectorLabels(p.pool)
+			p.pod.Spec.Containers = []corev1.Container{{Name: "nova-compute", Image: "ghcr.io/c5c3/nova-compute:it"}}
+			status := p.pod.Status
+			g.Expect(p.cluster.Create(ctx, p.pod)).To(Succeed())
+			p.pod.Status, p.pod.Status.HostIP = status, p.address
+			g.Expect(p.cluster.Status().Update(ctx, p.pod)).To(Succeed())
+
+			certKey := client.ObjectKey{Namespace: targetNamespace, Name: vncCertificateName(p.pool.Name, nodeName)}
+			cert := &certmanagerv1.Certificate{}
+			multiclusterExpectRemoteOwnership(t, ctx, targetClient, certKey, cert, "VNC server Certificate",
+				"Nova", integrationNovaName, targetNamespace)
+			multiclusterExpectAbsent(t, ctx, mgmtClient, certKey, &certmanagerv1.Certificate{}, "VNC server Certificate")
+			g.Expect(cert.Spec.IPAddresses).To(Equal([]string{p.address}))
+
+			secret := ca.issue(t, nodeName, time.Hour)
+			secret.Name, secret.Namespace, secret.Labels = certKey.Name, certKey.Namespace, cert.Spec.SecretTemplate.Labels
+			secret.Annotations[certmanagerv1.CertificateNameKey] = certKey.Name
+			g.Expect(targetClient.Create(ctx, secret)).To(Succeed())
+			g.Expect(simulators.SimulateCertificateReady(ctx, targetClient, certKey)).To(Succeed())
+			issued[p.pool.Name] = secret
+		}
+
+		copyKey := client.ObjectKey{Namespace: targetNamespace, Name: vncCertificateCopyPrefix + nodeName}
+		for _, p := range pools {
+			copied := &corev1.Secret{}
+			eventuallyExists(t, ctx, p.cluster, copyKey, copied, "the copy of "+p.pool.Name, eventuallyLongTimeout)
+			g.Expect(copied.Data).To(Equal(issued[p.pool.Name].Data), "the copy of %s", p.pool.Name)
+			g.Expect(copied.Labels).To(HaveKeyWithValue(novav1alpha1.VNCCertificatePoolLabel, p.pool.Name))
+		}
+
+		// Without an issuer nothing of it is left on either cluster, and the subtests
+		// below see the Nova and the pool they did before.
+		setIssuer(nil)
+		g.Eventually(func(ig Gomega) {
+			for _, p := range pools {
+				expectSwept(ig, ctx, p.cluster, remoteChild{key: copyKey, obj: &corev1.Secret{}, what: "VNC certificate copy"})
+				key := client.ObjectKeyFromObject(issued[p.pool.Name])
+				expectSwept(ig, ctx, targetClient, remoteChild{key: key, obj: &certmanagerv1.Certificate{}, what: "VNC server Certificate"})
+				expectSwept(ig, ctx, targetClient, remoteChild{key: key, obj: &corev1.Secret{}, what: "issued Secret"})
+			}
+		}, eventuallyLongTimeout, pollInterval).Should(Succeed())
+		for _, p := range pools {
+			// No kubelet ends the pod here, and a pool holds a node that still runs one.
+			g.Expect(p.cluster.Delete(ctx, p.pod, client.GracePeriodSeconds(0))).To(Succeed())
+			g.Expect(p.cluster.Delete(ctx, p.node)).To(Succeed())
+		}
+		g.Expect(mgmtClient.Delete(ctx, home)).To(Succeed())
+		g.Eventually(func(ig Gomega) {
+			ig.Expect(apierrors.IsNotFound(mgmtClient.Get(ctx, client.ObjectKeyFromObject(home), &novav1alpha1.NovaCompute{}))).To(BeTrue())
+			got := &novav1alpha1.NovaCompute{}
+			ig.Expect(mgmtClient.Get(ctx, poolKey, got)).To(Succeed())
+			ig.Expect(got.Status.Nodes).To(BeEmpty())
+		}, eventuallyLongTimeout, pollInterval).Should(Succeed())
 	})
 
 	t.Run("a NovaCompute naming an unregistered cluster carries no finalizer", func(t *testing.T) {

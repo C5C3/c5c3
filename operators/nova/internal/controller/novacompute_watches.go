@@ -28,7 +28,9 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/bootstrap"
 	"github.com/c5c3/cobaltcore/internal/common/bootstrap/vpawatch"
+	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/errorreport"
+	"github.com/c5c3/cobaltcore/internal/common/gateway"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	"github.com/c5c3/cobaltcore/internal/common/watch"
@@ -214,6 +216,14 @@ func (r *NovaComputeReconciler) setupWithOptions(mgr mcmanager.Manager, opts crc
 		return err
 	}
 
+	// cert-manager is optional: a pool needs it only while its Nova encrypts the VNC
+	// connection to the hypervisors. The Nova owns the Certificates, so there is no
+	// watch to register here.
+	r.certManagerAvailable, err = gateway.IsGVKAvailable(local.GetRESTMapper(), database.CertificateGVK)
+	if err != nil {
+		return err
+	}
+
 	engageLocal := commonmulticluster.EngageLocalCluster
 	engageNoProviders := commonmulticluster.EngageNoProviderClusters
 
@@ -227,7 +237,8 @@ func (r *NovaComputeReconciler) setupWithOptions(mgr mcmanager.Manager, opts crc
 		For(&novav1alpha1.NovaCompute{}, mcbuilder.WithPredicates(watch.CRUpdatePredicate()),
 			engageLocal, engageNoProviders).
 		Owns(&appsv1.DaemonSet{}, engageLocal, engageNoProviders).
-		Owns(&corev1.ConfigMap{}, engageLocal, engageNoProviders)
+		Owns(&corev1.ConfigMap{}, engageLocal, engageNoProviders).
+		Owns(&corev1.Secret{}, engageLocal, engageNoProviders)
 
 	b = vpawatch.WatchLocal(b, r.vpaAvailable)
 	b, err = commonmulticluster.AddRemoteChildWatches(b, local.GetScheme(), &novav1alpha1.NovaCompute{},

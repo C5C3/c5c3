@@ -22,7 +22,8 @@ metadata:
 rules:
   # core - services, configmaps, secrets, serviceaccounts
   # The projected children of every service: the API Service, the rendered
-  # configuration, the credential Secrets ESO syncs into, and the accounts the
+  # configuration, the credential Secrets ESO syncs into, the VNC server
+  # certificate of each hypervisor of a NovaCompute, and the accounts the
   # workloads run as.
   - apiGroups:
       - ""
@@ -206,8 +207,10 @@ rules:
       - delete
   # cert-manager.io - certificates
   # The database client certificate, the mTLS certificate the dynamic-credential
-  # generator presents, the certificate of a service API with spec.tls, and the
-  # server and CA certificates of a dedicated OpenBao instance.
+  # generator presents, the certificate of a service API with spec.tls, the
+  # server and CA certificates of a dedicated OpenBao instance, and for a Nova
+  # the client certificate of the console proxy and the server certificate of each
+  # hypervisor.
   - apiGroups:
       - cert-manager.io
     resources:

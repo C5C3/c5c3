@@ -34,7 +34,7 @@ func TestSetupWithManager_FailsWhenAProbeGetsNoAnswer(t *testing.T) {
 		{
 			name:   "NovaCompute",
 			setup:  func(mgr mcmanager.Manager) error { return (&NovaComputeReconciler{}).SetupWithManager(mgr) },
-			probed: []schema.GroupVersionKind{deployment.VPAGVK},
+			probed: []schema.GroupVersionKind{deployment.VPAGVK, database.CertificateGVK},
 		},
 	}
 	for _, c := range controllers {

@@ -117,6 +117,8 @@ func TestSetupWithManager_AllControllersStart(t *testing.T) {
 		"SetupWithManager must detect the Memcached CRD served from fake_crds/memcached-operator")
 	g.Expect(compute.vpaAvailable).To(BeTrue(),
 		"the NovaCompute SetupWithManager must detect the VerticalPodAutoscaler CRD served from fake_crds/vertical-pod-autoscaler")
+	g.Expect(compute.certManagerAvailable).To(BeTrue(),
+		"the NovaCompute SetupWithManager must detect the cert-manager CRD served from fake_crds/cert-manager")
 
 	ns := createTestNamespace(t, ctx, c)
 

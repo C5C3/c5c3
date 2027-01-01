@@ -617,16 +617,17 @@ its error backoff.
 
 A [NovaCompute](./novacompute-crd.md) runs `nova-compute` on one node pool. Its
 controller (`novacompute_controller.go`, recorder `novacompute-controller`)
-runs eight sequential steps under the same `nova_operator` instrumenter. Each
+runs nine sequential steps under the same `nova_operator` instrumenter. Each
 owns one condition: `NovaReady`, `NodesReady`, `ConfigReady`, `DaemonSetReady`,
-`VPAReady`, `AggregatesReady`, `ServicesReady` and `TraitsReady`. As for the
-Nova, the pass must succeed and each condition must be True for the current
-generation, and the aggregate `Ready` is True only when all eight are.
+`VPAReady`, `VNCCertificatesReady`, `AggregatesReady`, `ServicesReady` and
+`TraitsReady`. As for the Nova, the pass must succeed and each condition must be
+True for the current generation, and the aggregate `Ready` is True only when all
+nine are.
 `ExtraConfigHealthy` stays out of it, as it does for the Nova.
 
 ### NovaCompute pipeline
 
-![The pipeline of the NovaCompute controller. A pass runs its eight steps one after another and ends at the first that returns a requeue or an error: NovaRef, Nodes, PoolConfig, DaemonSet, ComputeVPA, Aggregates, Services and Traits. There is no parallel group. Each step sets one condition. Services hands its periodic poll of Nova to Traits and never ends the pass; Traits returns the shorter of its own requeue and that poll. The early exit and the full pass both end in updateStatus, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/compute-novacompute-pipeline.svg)
+![The pipeline of the NovaCompute controller. A pass runs its nine steps one after another and ends at the first that returns a requeue or an error: NovaRef, Nodes, PoolConfig, DaemonSet, ComputeVPA, VNCCertificates, Aggregates, Services and Traits. There is no parallel group. Each step sets one condition. VNCCertificates hands its poll for a missing certificate to Traits, and Services its periodic poll of Nova; neither ends the pass. Traits returns the shortest of its own requeue and the two polls. The early exit and the full pass both end in updateStatus, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/compute-novacompute-pipeline.svg)
 
 The figure draws the steps in call order. The table lists what each one does.
 
@@ -637,6 +638,7 @@ The figure draws the steps in call order. The table lists what each one does.
 | `PoolConfig` | `reconcileNovaComputeConfig` | `ConfigReady` |
 | `DaemonSet` | `reconcileNovaComputeDaemonSet` | `DaemonSetReady` |
 | `ComputeVPA` | `reconcileVPA` | `VPAReady` |
+| `VNCCertificates` | `reconcileNovaComputeVNCCertificates` | `VNCCertificatesReady` |
 | `Aggregates` | `reconcileNovaComputeAggregates` | `AggregatesReady` |
 | `Services` | `reconcileNovaComputeServices` | `ServicesReady` |
 | `Traits` | `reconcileNovaComputeTraits` | `TraitsReady` |
@@ -647,8 +649,10 @@ returns a zero result, so the later steps still run: `NoMatchingNodes`,
 `AggregateZoneMismatch`. An empty selection therefore still drains the nodes the
 pool held, and so does a rollout one NotReady node keeps from finishing. The
 Services step always returns its periodic poll of Nova, which would end the
-pipeline, so it hands the poll to the Traits step: `Traits` runs after it and
-returns the shorter of the two requeues. The `computeapi` client the last three
+pipeline, so it hands the poll to the Traits step. The VNCCertificates step does
+the same with its poll for a missing certificate, because no host waits for one.
+`Traits` runs after both and returns the shortest of the three requeues. The
+`computeapi` client the last three
 steps call Keystone, Nova and Placement through is built once per pass, so a
 pass requests one token.
 
@@ -717,6 +721,61 @@ instead, which releases the last pod. It mirrors `desiredNumberScheduled` and
 `numberReady`, reports `DaemonSetProgressing` while a rollout is in flight
 without stopping the pipeline, and stamps `status.installedImage` once every
 node runs a ready pod.
+
+### reconcileNovaComputeVNCCertificates
+
+Gives every `Pending`, `Active` and `Draining` node a server certificate for
+[VNC over TLS](./novacompute-crd.md#vnc-over-tls) while the Nova names an issuer
+in `spec.consoleProxy.hypervisorTLS`. A `Releasing` node keeps what it has until
+it leaves the status, and a node in `Conflict` belongs to another pool.
+
+1. The step reads the host addresses of the nodes from one list of the pool's
+   pods. The list is uncached, because nothing watches pods. A node without a
+   pod keeps the certificate it has. One that has neither is reported as
+   `WaitingForHostAddress`.
+2. It requests the Certificate `<pool>-vnc-<node>` in the namespace and on the
+   cluster of the Nova, where the issuer is. The Nova owns it. The certificate
+   names all addresses of the host and, as a DNS name, the node. The kubelet of a
+   node writes these addresses, so a node gets no certificate for an address that
+   belongs to another one: an address in the Certificate of another node, or one
+   that two nodes without a Certificate report. The message names the holder. If
+   its host is gone for good, delete that Certificate. A Certificate that outlived
+   its NovaCompute still holds its addresses, because its host can still run
+   guests. Only a node with the name of that host gets a certificate for them.
+3. Once cert-manager has issued the certificate, the step checks it as QEMU does:
+   the key belongs to the certificate, `ca.crt` holds the self-signed root of the
+   chain, and the certificate is valid now and for a server. QEMU starts no guest
+   with files that fail this check, so a node keeps its last copy instead.
+4. It copies the three files into the Secret `tls-vnc-<node>` in the namespace
+   and on the cluster of the pool, where the kvm-node-agent of the node reads
+   them. It refuses a Secret of that name that has another controller, and on a
+   target cluster every Secret it does not own. On the management cluster it takes
+   over a Secret without a controller and replaces its files.
+5. It checks the certificate against the `ca.crt` of the Secret
+   `{nova}-vncproxy-client` too. cert-manager issues no certificate again because
+   the key behind its Issuer changed, so the two can come from two CAs. The proxy
+   then refuses the host, and the message names both Secrets. Delete the older one.
+
+It then deletes what no node needs: the Certificates, the Secrets cert-manager
+issued for them, and the copies. All three carry the label
+`nova.openstack.c5c3.io/vnc-certificate-pool` with the name of the pool. Without
+an issuer no node needs anything, so the same code clears the pool.
+
+`VNCCertificatesReady` is True with `CertificatesDelivered` or, without an
+issuer, with `NotRequired`. It is False with these reasons:
+
+| Reason | Cause |
+| --- | --- |
+| `WaitingForHostAddress` | A node has neither a pod with an address nor a certificate |
+| `CertificatePending` | cert-manager has not issued a certificate yet, or its Secret lacks one of the three keys |
+| `CertificateError` | An API call failed, an object or a host address belongs to somebody else, an issued certificate fails one of the two checks, a node name is too long for a Secret name, or the cluster of the Nova has no cert-manager |
+| `CapabilityProbeFailed` | The cluster of the Nova did not answer whether it serves the Certificate kind |
+
+The message names the nodes. One node that fails does not stop the others, and
+the step returns no error, so the steps behind it still register, drain and
+release the hosts. While the condition is False the pool runs again after 15
+seconds. A renewed certificate reaches its copy on the next poll of Nova, at most
+60 seconds later.
 
 ### reconcileNovaComputeAggregates
 
@@ -813,24 +872,27 @@ the Node watch misses annotation edits, and nothing watches Hypervisors.
 | 10s | `RequeueComputeReleasePolling` | A `Releasing` node, and a node dropped in this pass |
 | 10s | `RequeueDeploymentPolling` | An aggregate created concurrently |
 | 10s | `RequeueHostDiscoveryPolling` | A registered node whose host is not mapped yet |
-| 15s | `RequeueSecretPolling` | The waits of `NovaReady`, `ConfigReady`, `NodesForbidden`, and an unresolvable target |
+| 15s | `RequeueSecretPolling` | The waits of `NovaReady`, `ConfigReady`, `NodesForbidden`, `VNCCertificatesReady` while it is False, and an unresolvable target |
 | 30s | `RequeueComputeDrainPolling` | A `Draining` or `Pending` node, the retry after a failed Keystone, Nova or Placement call, and the Traits step's polls |
 | 60s | `RequeueComputeServicePolling` | A pool whose nodes are all settled |
 
 A deleting pool runs the pipeline with every held node leaving until a pass
-that began with no node held completed the aggregates step and left no created
-trait. The pass that
+that began with no node held completed the aggregates step, deleted the last VNC
+server certificate and left no created trait. The pass that
 releases the last node therefore keeps the finalizers: deleting the service
 empties the aggregates the host sat in after its Aggregates step ran. Once the
-pool holds no node, only the `NovaRef`, `Aggregates` and `Traits` steps run, so
+pool holds no node, only the `NovaRef`, `VNCCertificates`, `Aggregates` and
+`Traits` steps run, so
 a pass from a stale copy of the CR cannot recreate what the sweep removed. A
 Placement call that keeps failing holds the finalizer the way a failed Nova
-call does. When the
-Nova is gone, or the target cluster was abandoned, that part is skipped. Then
+call does, and so does a certificate that cannot be deleted. When the
+Nova is gone, or the target cluster was abandoned, that part is skipped. The
+Secrets cert-manager issued for a Nova that is gone
+[stay behind](./novacompute-crd.md#secrets-a-deleted-nova-leaves-behind). Then
 the ControlPlane's contract mirror and the hypervisor operator's auth mirror are
 reaped when no other pool of the Nova on the cluster is live or still drains a
-node, the remote children (the DaemonSet, the ConfigMaps and the opt-in
-VerticalPodAutoscaler) are swept, and the finalizers are released. A pool
+node, the remote children (the DaemonSet, the ConfigMaps, the copies of the VNC
+server certificates and the opt-in VerticalPodAutoscaler) are swept, and the finalizers are released. A pool
 drains only while it carries the drain finalizer and the Nova exists. The reap
 comes first, so a pool whose drain finalizer was removed by hand still holds
 `openstack.c5c3.io/remote-children` while it runs, and a failed reap is retried.
@@ -843,8 +905,10 @@ remote-children release requeues before the drain finalizer is released.
 ### Watches
 
 The NovaCompute controller watches its CRs (status-only updates filtered) and
-`Owns` its DaemonSet and ConfigMaps, locally and, by ownership label, on the
-target clusters. Beyond that:
+`Owns` its DaemonSet, its ConfigMaps and the copies of the VNC server
+certificates, locally and, by ownership label, on the
+target clusters. The Certificates belong to the Nova and wake no pool. Beyond
+that:
 
 - a Nova wakes its pools through the `spec.novaRef.name` index on a spec
   change and on a change to the two status fields a pool waits on, the
