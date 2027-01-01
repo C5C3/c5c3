@@ -313,9 +313,9 @@ function of the library and the message it fails with, against a stub
    counter of the last `ok` disk line or of the next one. The suite reads that
    last line once the server is stopped, because the guest writes on during
    the stop, from the console log file on the node.
-7. Tempest. With the guests deleted, `hack/ci-run-tempest.sh` runs the four
-   tests of `tempest/include-tests.txt` with one worker, and all four have to
-   pass, none skipped.
+7. Tempest. With the guests deleted, `hack/ci-run-tempest.sh` runs the tests of
+   `tempest/include-tests.txt` with one worker: four scenarios and the noVNC
+   console test. All five have to pass, none skipped.
 
 After F1 and after F2, every `net` and `disk` line after the last one read
 before the kill says `ok` without a gap, and three or more of each follow
@@ -324,9 +324,13 @@ verdicts for both faults (see
 [Lab fault runs](../infrastructure/infrastructure-manifests.md#lab-fault-runs)).
 Each PodChaos carries the label
 `chaos.c5c3.io/suite: nova-libvirt-guest-dataplane`, and the step deletes it
-before it ends. The four Tempest tests are the `tempest.scenario` tests that
+before it ends. The four Tempest scenarios are the `tempest.scenario` tests that
 never log into the guest (see
 [Tempest Test Infrastructure](./tempest-test-infrastructure.md#include-tests-txt)).
+The console test, `test_novnc.NoVNCConsoleTestJSON.test_novnc`, opens the
+console of a guest the way a browser does: it loads the page of
+`nova-pool-novncproxy`, upgrades to a WebSocket and reads the RFB version, which
+the proxy passes on once it has opened the guest's VNC display over TLS.
 
 #### Running the libvirt suites
 
@@ -1502,7 +1506,7 @@ tests/e2e-nova-libvirt/
 │   ├── guest-lib.sh                   The suite's checks and their failure messages
 │   ├── guest-user-data.sh             The probes the guest runs
 │   └── tempest/
-│       ├── include-tests.txt          The four tempest.scenario tests
+│       ├── include-tests.txt          The four tempest.scenario tests and the noVNC console test
 │       └── tempest.conf               Tempest configuration of the nova-pool stack
 └── server-boot/
     ├── chainsaw-test.yaml             A server on the libvirt driver under TCG, its VNC display, and its delete

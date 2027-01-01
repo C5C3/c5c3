@@ -18,7 +18,8 @@
 # the peer, a security-group deny and the volume. The suite then kills
 # libvirt and nova-compute under the running guest with Chaos Mesh (the
 # lab's faults F1 and F2), reads the volume's counter on the backend, and
-# runs four tempest.scenario tests that never log into a guest. KVM, live
+# runs four tempest.scenario tests that never log into a guest and Tempest's
+# noVNC test, which opens a console through the proxy over TLS. KVM, live
 # migration and north-south traffic stay with the lab run of
 # docs/quick-start-metal-stack.md.
 #

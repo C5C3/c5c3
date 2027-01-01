@@ -19,8 +19,9 @@
 #     gap, F1 with a new libvirtd and F2 with both PIDs and the NFS mounts kept
 #   - with the probe server stopped, the volume file on the backend holds the
 #     counter of the last ok disk line
-#   - four tempest.scenario tests that never log into a guest pass, none
-#     skipped (tempest/)
+#   - four tempest.scenario tests that never log into a guest pass, and so does
+#     the noVNC test of tempest.api.compute, which reads the greeting of a
+#     guest's VNC display through the console proxy. None is skipped (tempest/)
 #
 # The stack is the one of ../../e2e/nova/compute-node-pool under the nova-pool
 # prefix, whose fixtures 00 to 11 and 21 the suite applies by path, as
@@ -703,12 +704,15 @@ spec:
           . ./guest-lib.sh
           gl_teardown_guests
     catch: *guest-dump
-  # ── Step 11: Run four Tempest scenarios ────────────────────────────────
-  # The tempest.scenario tests that never log into the guest, through
-  # hack/ci-run-tempest.sh as the Tempest suites run it, from tempest/. One
-  # worker keeps one TCG guest at a time on the runner. The script retries a
-  # failed test once, serially, before it exits non-zero; the verdict then
-  # wants all four tests in the report, passed and none skipped.
+  # ── Step 11: Run four Tempest scenarios and the console test ───────────
+  # The tempest.scenario tests that never log into the guest, and the noVNC
+  # test, through hack/ci-run-tempest.sh as the Tempest suites run it, from
+  # tempest/. The noVNC test takes the whole way of a console: it loads the
+  # page of the proxy, opens the WebSocket, and reads the RFB version the
+  # proxy passes on once it has opened the VNC display of the guest over TLS.
+  # One worker keeps one TCG guest at a time on the runner. The script retries
+  # a failed test once, serially, before it exits non-zero; the verdict then
+  # wants all five tests in the report, passed and none skipped.
   - try:
     - script:
         shell: bash
@@ -722,7 +726,8 @@ spec:
             TEMPEST_IMAGE="${TEMPEST_IMAGE:-ghcr.io/c5c3/tempest:2026.1}" TEMPEST_CONCURRENCY=1 \
             SERVICE_K8S_NAME=keystone-nova-pool GLANCE_K8S_NAME=glance-nova-pool \
             NEUTRON_K8S_NAME=neutron-nova-pool CINDER_K8S_NAME=cinder-nova-pool \
-            NOVA_K8S_NAME=nova-pool PLACEMENT_K8S_NAME=placement-nova-pool \
+            NOVA_K8S_NAME=nova-pool NOVA_CONSOLE_K8S_NAME=nova-pool-novncproxy \
+            PLACEMENT_K8S_NAME=placement-nova-pool \
             hack/ci-run-tempest.sh
           # shellcheck disable=SC2046 # one test id per word
           gl_tempest_verdict _output/tempest-nova-libvirt/tempest-results.xml \

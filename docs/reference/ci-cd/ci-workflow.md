@@ -1913,7 +1913,8 @@ network, one of them with a volume. Probes inside that guest prove the DHCP
 address, the metadata service, pings to the peer, a security-group deny and
 the volume. The suite then kills libvirt and nova-compute under the running
 guest with a Chaos Mesh PodChaos (the lab's faults F1 and F2), reads the
-volume's counter on the backend, and runs four `tempest.scenario` tests. KVM,
+volume's counter on the backend, and runs four `tempest.scenario` tests and
+Tempest's noVNC test, which opens the console of a guest through the proxy. KVM,
 live migration and north-south traffic are proven by the lab run of
 [Quick Start (metal-stack)](../../quick-start-metal-stack.md). See
 [Nova E2E Test Suites](../testing/nova-e2e-tests.md#the-libvirt-job).

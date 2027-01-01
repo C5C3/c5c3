@@ -246,7 +246,9 @@ data-plane scenario connects over SSH through a floating IP, and the runner,
 which reaches the cluster through port-forwards, has no route to one. With
 `[validation] run_validation = false` their `SSHABLE` waits end at `ACTIVE`,
 and the suite's own probes judge the guest's network and volume (see
-[Nova E2E Test Suites](./nova-e2e-tests.md#guest-dataplane)).
+[Nova E2E Test Suites](./nova-e2e-tests.md#guest-dataplane)). The step also runs
+`test_novnc.NoVNCConsoleTestJSON.test_novnc` of `tempest.api.compute`, which the
+nova legs leave out, because the fake driver has no VNC display to open.
 
 The cinder legs take the whole volume tree of both scopes,
 `tempest.api.volume` and `cinder_tempest_plugin.api.volume`. What the

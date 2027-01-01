@@ -1193,13 +1193,14 @@ e2e-bgp-fabric:
 # from the stack's 1 MiB zero image and asserts that libvirt runs the domain,
 # that nova-compute built its disk as a qcow2 overlay, that its VNC display
 # opens for the certificate of the console proxy alone, and that deleting the
-# server removes domain and disk. guest-dataplane boots two cirros guests with a NIC, one
-# with a Cinder volume on the kind NFS server, judges DHCP, metadata, pings, a
-# security-group deny and the volume from probes inside the guest, kills
-# libvirt and nova-compute under it with Chaos Mesh, and runs four Tempest
-# scenarios. The suites live OUTSIDE tests/e2e/ because the blocking nova leg
-# of e2e-operator sweeps every directory under tests/e2e/nova/, while these
-# run in the non-blocking e2e-nova-libvirt CI job of their own.
+# server removes domain and disk. guest-dataplane boots two cirros guests with
+# a NIC, one with a Cinder volume on the kind NFS server, judges DHCP, metadata,
+# pings, a security-group deny and the volume from probes inside the guest,
+# kills libvirt and nova-compute under it with Chaos Mesh, and runs four Tempest
+# scenarios and Tempest's noVNC console test. The suites live OUTSIDE tests/e2e/
+# because the blocking nova leg of e2e-operator sweeps every directory under
+# tests/e2e/nova/, while these run in the non-blocking e2e-nova-libvirt CI job of
+# their own.
 #
 # The preflights are kept separate so each failure names its own cause: no
 # reachable cluster, the operators missing, a cluster that is not one amd64

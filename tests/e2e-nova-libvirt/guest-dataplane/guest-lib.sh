@@ -572,7 +572,7 @@ for test in ids:
         print(f"FAIL: Tempest failed {test}: {message}")
         rc = 1
 if rc == 0:
-    print(f"OK: Tempest passed the {len(ids)} scenario tests, none skipped")
+    print(f"OK: Tempest passed the {len(ids)} tests, none skipped")
 sys.exit(rc)
 PY
 }
