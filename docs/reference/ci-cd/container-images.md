@@ -3472,6 +3472,25 @@ Test 25 of `verify_nova.sh` runs both commands against a database file that
 cannot be created. The nova-compute image is built from the same lock and gets
 the patch too. Upstream status: not yet proposed.
 
+**Source patch:**
+`patches/nova/2026.1/0008-vncproxy-handle-ssl-wrap-socket-removal-in-py312.patch`
+backports upstream commit
+[5cb77577a5](https://github.com/openstack/nova/commit/5cb77577a53d)
+to 33.1.0. There `RFBAuthSchemeVeNCrypt.security_handshake` in
+`nova/console/rfb/authvencrypt.py` opens the TLS connection to the VNC server of
+a hypervisor with `ssl.wrap_socket`, which Python 3.12 removed. Under eventlet,
+the default of `nova-novncproxy` in both releases, eventlet puts a
+`wrap_socket` of its own in that place. It never sets the verify mode of the
+context, so the console proxy accepted a certificate of any CA. With
+`OS_NOVA_DISABLE_EVENTLET_PATCHING=true` every console ended in an
+`AttributeError`. The commit builds an `ssl.SSLContext` that requires a
+certificate of `[vnc] vencrypt_ca_certs`, and moves the three unit tests that
+mocked the old call. 2026.2 needs no patch, because 34.1.0 carries the commit.
+Test 33 of `verify_nova.sh` checks the behaviour in the images of both releases.
+The nova-compute image is built from the same lock and gets the patch too, but
+runs no console proxy. Upstream status: merged on master as 5cb77577a5
+(2025-07-25), not backported to `stable/2026.1`.
+
 **Final image properties:**
 
 - Runs as `openstack` user (UID 42424, GID 42424)
@@ -3499,7 +3518,7 @@ runs counted 16,803 tests at 33.0.0, with 63 skips and 2 expected failures, and
 environment-dependent failure.
 
 **Image contract check:** `tests/container-images/verify_nova.sh` is the hard
-gate. Its 27 tests cover `nova-manage --version` and `nova-status --help`, the
+gate. Its 33 tests cover `nova-manage --version` and `nova-status --help`, the
 importability of `nova` and of `nova.virt.fake`, `os_vif`, `os_brick`,
 `websockify`, `oslo_privsep` and `oslo_limit`, together with the
 `ModuleNotFoundError` an `import libvirt` has to raise. Then come the three
@@ -3549,6 +3568,10 @@ record for each. Test 26 is the [error tracking](#error-tracking) check.
 Test 27 fails a build while the database and Neutron are away. It expects the
 server in `ERROR` without a host and without a task, and a second release of its
 ports that names the port of the user as requested.
+Test 33 runs `RFBAuthSchemeVeNCrypt` against a TLS server on the loopback device
+that requires a client certificate. The handshake has to succeed with the
+certificate of the proxy, and a server certificate of another CA has to be
+refused. It fails on a 2026.1 image without patch 0008.
 The WSGI check inspects the two modules instead of importing them: an import
 runs `wsgi_app.init_application` at module level and dies with
 `ConfigFilesNotFoundError` in a bare image. So it pairs

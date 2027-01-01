@@ -1,0 +1,197 @@
+SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+SPDX-License-Identifier: Apache-2.0
+
+[vncproxy]Handle ssl.wrap_socket removal in py312
+
+Backport of upstream commit 5cb77577a53d (master, 2025-07-25, Change-Id
+I59517df30481fb9bc7ae135c9cabe3b4be39684c, by Balazs Gibizer). Nova 34.1.0
+contains it, 33.1.0 does not, and stable/2026.1 has no backport.
+
+`RFBAuthSchemeVeNCrypt.security_handshake` (nova/console/rfb/authvencrypt.py)
+of 33.1.0 opens the TLS connection to the VNC server of a hypervisor with
+`ssl.wrap_socket`, which Python 3.12 removed. The nova-operator renders `[vnc]
+auth_schemes = vencrypt` for `spec.consoleProxy.hypervisorTLS`. Without the
+patch the result depends on how nova-novncproxy runs:
+
+- Under eventlet, the default of 33.1.0, `ssl.wrap_socket` exists again,
+  because eventlet puts a function of its own there. That function (eventlet
+  0.40.4, eventlet/green/ssl.py) adds `cert_reqs` to the options of the
+  context and leaves its `verify_mode` at `CERT_NONE`. So the proxy accepted
+  every server certificate, one of a foreign CA included.
+- With `OS_NOVA_DISABLE_EVENTLET_PATCHING=true` every console ended in
+  `AttributeError: module 'ssl' has no attribute 'wrap_socket'`.
+
+The upstream commit builds an `ssl.SSLContext` and wraps the socket with it.
+The cherry-pick applies to 33.1.0 without a conflict, and its added and
+removed lines equal those of the upstream commit. It checks the chain of the
+certificate and not the address in it.
+
+Tests: the upstream test hunks travel inside the patch unchanged. They move
+the three tests of nova/tests/unit/console/rfb/test_authvencrypt.py that
+mocked `ssl.wrap_socket` to a mock of `ssl.SSLContext`, and drop them from
+threading_unit_test_excludes.txt.
+
+Proof: test_console_proxy_verifies_the_hypervisor in
+tests/container-images/verify_nova.sh (Test 33) completes the VeNCrypt
+handshake with a TLS server in the built image, and expects a refusal when
+another CA signed the certificate of the server.
+
+No 2026.2 twin: 34.1.0 carries upstream commit 5cb77577a53d.
+
+Applies to nova 33.1.0 (2026.1).
+
+Upstream status: merged on master as 5cb77577a53d (2025-07-25), not
+backported to stable/2026.1.
+
+diff --git a/nova/console/rfb/authvencrypt.py b/nova/console/rfb/authvencrypt.py
+index 8ad1c2a..f91f823 100644
+--- a/nova/console/rfb/authvencrypt.py
++++ b/nova/console/rfb/authvencrypt.py
+@@ -143,13 +143,16 @@ class RFBAuthSchemeVeNCrypt(auth.RFBAuthScheme):
+             client_cert = None
+ 
+         try:
+-            wrapped_sock = ssl.wrap_socket(
+-                compute_sock,
++            ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
++            ssl_ctx.load_cert_chain(
+                 keyfile=client_key,
+-                certfile=client_cert,
+-                server_side=False,
+-                cert_reqs=ssl.CERT_REQUIRED,
+-                ca_certs=CONF.vnc.vencrypt_ca_certs)
++                certfile=client_cert)
++            ssl_ctx.load_verify_locations(cafile=CONF.vnc.vencrypt_ca_certs)
++            ssl_ctx.verify_mode = ssl.CERT_REQUIRED
++            ssl_ctx.check_hostname = False
++            wrapped_sock = ssl_ctx.wrap_socket(
++                compute_sock,
++                server_side=False)
+ 
+             LOG.info("VeNCrypt security handshake accepted")
+             return wrapped_sock
+diff --git a/nova/tests/unit/console/rfb/test_authvencrypt.py b/nova/tests/unit/console/rfb/test_authvencrypt.py
+index de9bccb..f4a8439 100644
+--- a/nova/tests/unit/console/rfb/test_authvencrypt.py
++++ b/nova/tests/unit/console/rfb/test_authvencrypt.py
+@@ -45,8 +45,11 @@ class RFBAuthSchemeVeNCryptTestCase(test.NoDBTestCase):
+         self.compute_sock.recv.side_effect = (
+             list(self.compute_sock.recv.side_effect) + [ret_val])
+ 
+-    @mock.patch.object(ssl, "wrap_socket", return_value="wrapped")
+-    def test_security_handshake_with_x509(self, mock_socket):
++    @mock.patch.object(ssl, "SSLContext")
++    def test_security_handshake_with_x509(self, mock_create_context):
++        mock_ssl_context = mock_create_context.return_value
++        mock_ssl_context.wrap_socket.return_value = "wrapped"
++
+         self.flags(vencrypt_client_key='/certs/keyfile',
+                    vencrypt_client_cert='/certs/cert.pem',
+                    group="vnc")
+@@ -70,18 +73,23 @@ class RFBAuthSchemeVeNCryptTestCase(test.NoDBTestCase):
+         self.assertEqual("wrapped", self.scheme.security_handshake(
+             self.compute_sock))
+ 
+-        mock_socket.assert_called_once_with(
++        mock_ssl_context.wrap_socket.assert_called_once_with(
+             self.compute_sock,
++            server_side=False)
++        mock_ssl_context.load_cert_chain.assert_called_once_with(
+             keyfile='/certs/keyfile',
+-            certfile='/certs/cert.pem',
+-            server_side=False,
+-            cert_reqs=ssl.CERT_REQUIRED,
+-            ca_certs='/certs/ca.pem')
++            certfile='/certs/cert.pem')
++        mock_ssl_context.load_verify_locations.assert_called_once_with(
++            cafile='/certs/ca.pem')
++        self.assertEqual(ssl.CERT_REQUIRED, mock_ssl_context.verify_mode)
+ 
+         self.assertEqual(self.expected_calls, self.compute_sock.mock_calls)
+ 
+-    @mock.patch.object(ssl, "wrap_socket", return_value="wrapped")
+-    def test_security_handshake_without_x509(self, mock_socket):
++    @mock.patch.object(ssl, "SSLContext")
++    def test_security_handshake_without_x509(self, mock_create_context):
++        mock_ssl_context = mock_create_context.return_value
++        mock_ssl_context.wrap_socket.return_value = "wrapped"
++
+         self._expect_recv(1, "\x00")
+         self._expect_recv(1, "\x02")
+ 
+@@ -100,14 +108,15 @@ class RFBAuthSchemeVeNCryptTestCase(test.NoDBTestCase):
+ 
+         self.assertEqual("wrapped", self.scheme.security_handshake(
+             self.compute_sock))
+-        mock_socket.assert_called_once_with(
++        mock_ssl_context.wrap_socket.assert_called_once_with(
+             self.compute_sock,
++            server_side=False)
++        mock_ssl_context.load_cert_chain.assert_called_once_with(
+             keyfile=None,
+-            certfile=None,
+-            server_side=False,
+-            cert_reqs=ssl.CERT_REQUIRED,
+-            ca_certs='/certs/ca.pem'
+-        )
++            certfile=None)
++        mock_ssl_context.load_verify_locations.assert_called_once_with(
++            cafile='/certs/ca.pem')
++        self.assertEqual(ssl.CERT_REQUIRED, mock_ssl_context.verify_mode)
+ 
+         self.assertEqual(self.expected_calls, self.compute_sock.mock_calls)
+ 
+@@ -165,8 +174,13 @@ class RFBAuthSchemeVeNCryptTestCase(test.NoDBTestCase):
+ 
+         self._test_security_handshake_fails()
+ 
+-    @mock.patch.object(ssl, "wrap_socket")
+-    def test_security_handshake_fails_on_ssl_failure(self, mock_socket):
++    @mock.patch.object(ssl, "SSLContext")
++    def test_security_handshake_fails_on_ssl_failure(
++        self, mock_create_context
++    ):
++        mock_ssl_context = mock_create_context.return_value
++        mock_ssl_context.wrap_socket.return_value = "wrapped"
++
+         self._expect_recv(1, "\x00")
+         self._expect_recv(1, "\x02")
+ 
+@@ -183,18 +197,19 @@ class RFBAuthSchemeVeNCryptTestCase(test.NoDBTestCase):
+ 
+         self._expect_recv(1, "\x01")
+ 
+-        mock_socket.side_effect = ssl.SSLError("cheese")
++        mock_ssl_context.wrap_socket.side_effect = ssl.SSLError("cheese")
+ 
+         self._test_security_handshake_fails()
+ 
+-        mock_socket.assert_called_once_with(
++        mock_ssl_context.wrap_socket.assert_called_once_with(
+             self.compute_sock,
++            server_side=False)
++        mock_ssl_context.load_cert_chain.assert_called_once_with(
+             keyfile=None,
+-            certfile=None,
+-            server_side=False,
+-            cert_reqs=ssl.CERT_REQUIRED,
+-            ca_certs='/certs/ca.pem'
+-        )
++            certfile=None)
++        mock_ssl_context.load_verify_locations.assert_called_once_with(
++            cafile='/certs/ca.pem')
++        self.assertEqual(ssl.CERT_REQUIRED, mock_ssl_context.verify_mode)
+ 
+     def test_types(self):
+         scheme = authvencrypt.RFBAuthSchemeVeNCrypt()
+diff --git a/threading_unit_test_excludes.txt b/threading_unit_test_excludes.txt
+index 8acefc8..a087b17 100644
+--- a/threading_unit_test_excludes.txt
++++ b/threading_unit_test_excludes.txt
+@@ -1,6 +1,3 @@
+-nova.tests.unit.console.rfb.test_authvencrypt.RFBAuthSchemeVeNCryptTestCase.test_security_handshake_fails_on_ssl_failure
+-nova.tests.unit.console.rfb.test_authvencrypt.RFBAuthSchemeVeNCryptTestCase.test_security_handshake_without_x509
+-nova.tests.unit.console.rfb.test_authvencrypt.RFBAuthSchemeVeNCryptTestCase.test_security_handshake_with_x509
+ nova.tests.unit.test_context.ContextTestCase.test_scatter_gather_cells_queued_task_cancelled
+ 
+ # Wait until eventlet.Event is removed by https://review.opendev.org/c/openstack/nova/+/949754
