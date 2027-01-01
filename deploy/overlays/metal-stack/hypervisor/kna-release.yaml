@@ -7,8 +7,8 @@
 # running the image #1178 builds from that commit with the key mode patch:
 # the chart renders <repository>:<appVersion>, and only the repository is
 # overridden. It reports libvirt's state into the node's Hypervisor and
-# installs the Secret tls-libvirt-<node> under the host's /etc/pki, where
-# the libvirt DaemonSet waits for it.
+# installs the Secrets tls-libvirt-<node> and tls-vnc-<node> under the host's
+# /etc/pki, where the libvirt DaemonSet waits for both.
 #
 # The values that differ from the chart's defaults, and why:
 #   - image.repository is ghcr.io/c5c3/kvm-node-agent, the image of #1178.
@@ -34,6 +34,16 @@
 # spec.createCertManagerCertificate stays at its default false, so the agent
 # requests no certificate of its own and installs the one
 # openstack-hypervisor-operator requests.
+#
+# The post-renderer sets VNC_TLS_NAMESPACE to openstack, the namespace of the
+# NovaCompute pool (compute.yaml). The nova-operator writes the server
+# certificate of each node's VNC displays there as tls-vnc-<node>, and the
+# agent reads that Secret from this namespace alone, because whoever can write
+# it chooses the CA the host trusts for consoles. The agent writes the files to
+# the hostPath /etc/pki/libvirt-vnc, which the chart does not know: the
+# kubelet creates it owned by root, and the agent runs as root here. Patch 0002
+# of images/kvm-node-agent reads the variable. An image without that patch
+# ignores it, and the libvirt pods then wait for the files without end.
 #
 # The post-renderer also sets imagePullPolicy Always on the manager, for which
 # the chart has no value: build-images.yaml moves the tag sha-<kna-commit> to
@@ -90,3 +100,13 @@ spec:
                         env:
                           - name: NAMESPACE
                             value: hypervisor-system
+                          - name: VNC_TLS_NAMESPACE
+                            value: openstack
+                        volumeMounts:
+                          - name: pki-libvirt-vnc
+                            mountPath: /pki/libvirt-vnc
+                    volumes:
+                      - name: pki-libvirt-vnc
+                        hostPath:
+                          path: /etc/pki/libvirt-vnc
+                          type: DirectoryOrCreate

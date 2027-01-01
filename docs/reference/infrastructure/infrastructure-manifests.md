@@ -5484,7 +5484,7 @@ runs `virsh -c qemu:///system version`.
 | --- | --- |
 | `/run/libvirt` | libvirtd's sockets, which `nova-compute` and kna open |
 | `/var/lib/libvirt`, `/var/lib/nova` | The domains' state and the instance disks; `/var/lib/nova` with `Bidirectional` propagation, like the `NovaCompute` pod. The NFS share `nova-compute` mounts below `/var/lib/nova/mnt` for a Cinder volume appears in the libvirt pod through this propagation |
-| `/etc/pki/CA`, `/etc/pki/libvirt`, `/etc/pki/qemu` | The TLS files kna writes, read-only |
+| `/etc/pki/CA`, `/etc/pki/libvirt`, `/etc/pki/qemu`, `/etc/pki/libvirt-vnc` | The TLS files kna writes, read-only. The last one holds the certificate of the VNC displays |
 | `/dev`, `/sys/fs/cgroup`, `/lib/modules` | `/dev/kvm` and the guests' devices, their cgroups, and the module tree for `vhost_net`, read-only |
 | `/run/systemd`, `/run/dbus` | The host's systemd (its private socket and `/run/systemd/system`) and its D-Bus socket, the latter read-only |
 
@@ -5495,7 +5495,8 @@ The init container `host-prepare` loads `vhost_net` and fails the pod with
 
 1. waits, without a timeout, for `/etc/pki/CA/cacert.pem`,
    `/etc/pki/libvirt/servercert.pem` and
-   `/etc/pki/libvirt/private/serverkey.pem`, and logs
+   `/etc/pki/libvirt/private/serverkey.pem`, and for `ca-cert.pem`,
+   `server-cert.pem` and `server-key.pem` in `/etc/pki/libvirt-vnc`, and logs
    `libvirtd: waiting for the TLS files kvm-node-agent installs under /etc/pki`
    every 10 seconds. A pod that is `Running` but not `Ready` waits here;
 2. copies `libvirtd.conf` and `qemu.conf` to `/etc/libvirt/`, with the node's
@@ -5641,6 +5642,19 @@ the peer. The kna image of this repository writes all three private keys,
 root reads its key either way. `PKI_KEY_GROUP` therefore stays unset: it gives
 QEMU's key a group and mode 0640, which only a QEMU that runs as another user
 needs.
+
+Three more lines of `qemu.conf` put every VNC display behind TLS with a client
+certificate: `vnc_tls = 1`, `vnc_tls_x509_cert_dir = "/etc/pki/libvirt-vnc"` and
+`vnc_tls_x509_verify = 1`
+([VNC over TLS](../nova/novacompute-crd.md#vnc-over-tls)). kna takes the files from
+the Secret `tls-vnc-<node>` in the namespace its variable `VNC_TLS_NAMESPACE` names.
+The chart has neither that variable nor a mount for the directory, so the
+post-renderer of `kna-release.yaml` adds both. This needs a kna image with
+[patch 0002](../ci-cd/container-images.md#kvm-node-agent). Only a build of `main` moves
+the tag `sha-<kna-commit>` the lab pulls, so the libvirt pods of a lab that was started
+from the branch of a change to the patch wait without end. A lab that sets
+`spec.services.nova.consoleProxy.hypervisorTLS.mode: disabled` gets no such Secrets: it
+removes the three lines and the last three files of the wait.
 
 `qemu.conf` also sets `stdio_handler = "file"`. libvirt's default, `logd`,
 sends QEMU's output, the console log Nova reads included, through a pipe to
@@ -5852,6 +5866,26 @@ Each key shows `600`. A key that still shows `644` has not been rewritten by a
 pod of the new image; deleting its node's Secret again has that pod write it.
 These commands have not run on the lab. A lab deployed after a teardown gets
 new Secrets, so kna writes new keys anyway.
+
+A lab from before TLS on the VNC displays moves in place as follows. The ControlPlane
+and the operators are upgraded first
+([Operator upgrade: VNC TLS](../../guides/day-2-operations.md#operator-upgrade-vnc-tls)).
+Then apply the overlay, wait until kna has installed the certificate on every node, and
+delete the libvirt pods, because the DaemonSet replaces none by itself:
+
+```bash
+kubectl apply -k deploy/overlays/metal-stack/hypervisor
+for node in "${nodes[@]}"; do
+  kubectl wait "hypervisor/${node}" --for=condition=VNCCertificateInstalled --timeout=15m
+done
+kubectl delete pod -n openstack -l app.kubernetes.io/name=libvirt
+kubectl wait pod -l app.kubernetes.io/name=libvirt -n openstack --for=condition=Ready --timeout=15m
+```
+
+The servers keep running, and each serves its console without TLS until it is restarted
+or migrated. Until then its console does not open. An old libvirt pod whose container
+restarts after the apply waits for files it has no mount for. The deletion replaces that
+pod too. These commands have not run on the lab either.
 
 The block below, run on the lab on 2026-10-02, changes `cpuMode` under a
 running server, once with the rollout awaited and once with a pod that

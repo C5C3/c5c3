@@ -56,6 +56,15 @@
 # read at libvirt v9.0.0). Cinder's NFS backends keep their files
 # 42424:42424 with mode 660, so Cinder could no longer read a volume once it
 # had been attached. QEMU as root opens every file it needs without a chown.
+# The three vnc_tls lines of qemu.conf make every VNC display offer TLS alone
+# and demand a client certificate of the console CA, which only the console
+# proxy and the hypervisors hold. Their directory has to be named: without
+# vnc_tls_x509_cert_dir libvirt takes default_tls_x509_cert_dir, which holds the
+# certificates of the migration CA. QEMU starts no guest while a file is
+# missing or the certificate has expired, so libvirtd.sh waits for the three
+# files as well. kvm-node-agent writes them from the Secret tls-vnc-<node>. A
+# lab that sets consoleProxy.hypervisorTLS.mode to disabled gets no such Secret:
+# it drops the three lines and the three files of the wait.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -131,10 +140,13 @@ data:
     trap shutdown TERM INT
     trap on_exit EXIT
 
-    # 1. No timeout: libvirtd refuses to start a TLS listener without these
-    # files, and a pod that is Running but not Ready is the signal.
+    # 1. No timeout: libvirtd refuses to start a TLS listener without the first
+    # three files, and QEMU starts no guest without the other three. A pod that
+    # is Running but not Ready is the signal.
     until [[ -f /etc/pki/CA/cacert.pem && -f /etc/pki/libvirt/servercert.pem &&
-      -f /etc/pki/libvirt/private/serverkey.pem ]]; do
+      -f /etc/pki/libvirt/private/serverkey.pem &&
+      -f /etc/pki/libvirt-vnc/ca-cert.pem && -f /etc/pki/libvirt-vnc/server-cert.pem &&
+      -f /etc/pki/libvirt-vnc/server-key.pem ]]; do
       echo "libvirtd: waiting for the TLS files kvm-node-agent installs under /etc/pki"
       sleep 10
     done
@@ -326,4 +338,7 @@ data:
     security_driver = "none"
     default_tls_x509_cert_dir = "/etc/pki/qemu"
     default_tls_x509_verify = 1
+    vnc_tls = 1
+    vnc_tls_x509_cert_dir = "/etc/pki/libvirt-vnc"
+    vnc_tls_x509_verify = 1
     stdio_handler = "file"

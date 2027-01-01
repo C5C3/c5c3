@@ -20,7 +20,8 @@
 #      and without a liveness probe. Its third container, ceph-secret, runs
 #      unprivileged without a capability, has no probe, and mounts the
 #      optional Secret ceph-client-cinder without a subPath.
-#   5. libvirtd.conf and qemu.conf carry every key and value the lab needs.
+#   5. libvirtd.conf and qemu.conf carry every key and value the lab needs,
+#      the three lines of VNC over TLS included.
 #   6. libvirtd.sh starts libvirtd in a host scope, writes both host units and
 #      starts no virtlogd, ceph-secret.sh passes the key to virsh in a file,
 #      and the scripts carry their log messages.
@@ -43,7 +44,9 @@
 #   9. The kna release runs the image ghcr.io/c5c3/kvm-node-agent without a
 #      tag, sets the libvirt URI, the node label field path, DAC_OVERRIDE
 #      alone without a runAsUser or runAsGroup, NAMESPACE, and the pull
-#      policy Always on the manager.
+#      policy Always on the manager. VNC_TLS_NAMESPACE names the namespace of
+#      the pool, and the agent writes to the hostPath libvirtd reads the VNC
+#      certificate from.
 #  10. Both chart sources are pinned by digest.
 #  11. Each chart tag names the commit its image's resolver prints: the hvo
 #      tag hack/ci-resolve-hvo-commit.sh's, the kna tag
@@ -52,7 +55,8 @@
 #  13. libvirtd.sh, run against stubs, removes the host units and stops
 #      libvirtd however it ends, starts no virtlogd, stops a libvirtd an
 #      earlier container left in the scope before it starts its own, and
-#      leaves no failed scope behind when a stop runs out.
+#      leaves no failed scope behind when a stop runs out. It starts nothing
+#      while one of the six TLS files is missing.
 #  14. Each chart's tag and digest resolve to the same upstream artifact
 #      (each chart's test skips when ghcr.io cannot be reached).
 #  15. The migration port reservation renders on its own as the namespace,
@@ -89,7 +93,7 @@
 #
 # Checks 13 and 17 run libvirtd.sh and ceph-secret.sh in rigs, directories
 # under $BATS_TEST_TMPDIR with stubs of their own that read $RIG, and check
-# 13 runs eight rigs in one test. The STUB_DIR of stubs.bash holds one stub
+# 13 runs eleven rigs in one test. The STUB_DIR of stubs.bash holds one stub
 # per command, so the rigs keep their own bin directories. teardown ends
 # every process rig_start began, also when a failed check ends the test.
 #
@@ -336,19 +340,21 @@ test_libvirt_daemonset() {
   assert_eq "HOST_IP comes from status.hostIP" "status.hostIP" \
     "$(val DaemonSet libvirt "$pod.containers[0].env[] | select(.name == \"HOST_IP\") | .valueFrom.fieldRef.fieldPath")"
 
-  assert_eq "the hostPaths are the eleven libvirtd and nova-compute share or need" \
-    "$(printf '%s\n' /dev /etc/pki/CA /etc/pki/libvirt /etc/pki/qemu /lib/modules \
+  assert_eq "the hostPaths are the twelve libvirtd and nova-compute share or need" \
+    "$(printf '%s\n' /dev /etc/pki/CA /etc/pki/libvirt /etc/pki/libvirt-vnc /etc/pki/qemu /lib/modules \
       /run/dbus /run/libvirt /run/systemd /sys/fs/cgroup /var/lib/libvirt /var/lib/nova)" \
     "$(printf '%s\n' "$RENDERED" | yq -N -r "select(.kind == \"DaemonSet\") |
       $pod.volumes[] | select(.hostPath) | .hostPath.path" - | sort)"
-  assert_eq "the six state and PKI hostPaths are DirectoryOrCreate" \
-    "$(printf '%s\n' /etc/pki/CA /etc/pki/libvirt /etc/pki/qemu /run/libvirt /var/lib/libvirt /var/lib/nova)" \
+  assert_eq "the seven state and PKI hostPaths are DirectoryOrCreate" \
+    "$(printf '%s\n' /etc/pki/CA /etc/pki/libvirt /etc/pki/libvirt-vnc /etc/pki/qemu \
+      /run/libvirt /var/lib/libvirt /var/lib/nova)" \
     "$(printf '%s\n' "$RENDERED" | yq -N -r "select(.kind == \"DaemonSet\") |
       $pod.volumes[] | select(.hostPath.type == \"DirectoryOrCreate\") | .hostPath.path" - | sort)"
   assert_eq "/var/lib/nova propagates mounts both ways" "Bidirectional" \
     "$(val DaemonSet libvirt "$pod.containers[0].volumeMounts[] | select(.mountPath == \"/var/lib/nova\") | .mountPropagation")"
   assert_eq "libvirtd mounts the PKI, the modules and D-Bus read-only" \
-    "$(printf '%s\n' /etc/libvirt-lab /etc/pki/CA /etc/pki/libvirt /etc/pki/qemu /lib/modules /run/dbus)" \
+    "$(printf '%s\n' /etc/libvirt-lab /etc/pki/CA /etc/pki/libvirt /etc/pki/libvirt-vnc /etc/pki/qemu \
+      /lib/modules /run/dbus)" \
     "$(printf '%s\n' "$RENDERED" | yq -N -r "select(.kind == \"DaemonSet\") |
       $pod.containers[0].volumeMounts[] | select(.readOnly == true) | .mountPath" - | sort)"
   assert_eq "the ConfigMap is mounted at /etc/libvirt-lab" "libvirt-lab" \
@@ -417,6 +423,9 @@ dynamic_ownership = 0
 security_driver = "none"
 default_tls_x509_cert_dir = "/etc/pki/qemu"
 default_tls_x509_verify = 1
+vnc_tls = 1
+vnc_tls_x509_cert_dir = "/etc/pki/libvirt-vnc"
+vnc_tls_x509_verify = 1
 stdio_handler = "file"
 LINES
 }
@@ -677,6 +686,22 @@ test_kna_release() {
     "$(val HelmRelease kvm-node-agent '.spec.postRenderers[0].kustomize.patches[0] |
       .target.kind + " " + (.patch | from_yaml | .spec.template.spec.containers[] | select(.name == "manager") |
       .imagePullPolicy)')"
+
+  # The VNC certificate: the agent reads the Secret from the namespace of the
+  # pool and writes to the directory qemu.conf names.
+  local patch='.spec.postRenderers[0].kustomize.patches[0].patch | from_yaml | .spec.template.spec'
+  local pool_namespace cert_dir volume
+  pool_namespace="$(val NovaCompute lab '.metadata.namespace')"
+  cert_dir="$(conf_lines qemu.conf | sed -n 's/^vnc_tls_x509_cert_dir = "\(.*\)"$/\1/p')"
+  assert_eq "VNC_TLS_NAMESPACE is the namespace of the pool" "${pool_namespace:-none}" \
+    "$(val HelmRelease kvm-node-agent "$patch.containers[] | select(.name == \"manager\") |
+      .env[] | select(.name == \"VNC_TLS_NAMESPACE\") | .value")"
+  volume="$(val HelmRelease kvm-node-agent "$patch.containers[] | select(.name == \"manager\") |
+      .volumeMounts[] | select(.mountPath == \"/pki/libvirt-vnc\" and .readOnly != true) | .name")"
+  assert_eq "the agent writes to the directory libvirtd reads, which the kubelet creates" \
+    "${cert_dir:-none} DirectoryOrCreate" \
+    "$(val HelmRelease kvm-node-agent "$patch.volumes[] | select(.name == \"${volume:-none}\") |
+      .hostPath.path + \" \" + .hostPath.type")"
 }
 
 # --- Test 10: the chart sources ---
@@ -774,10 +799,11 @@ teardown() {
 # this machine; comments and echo messages may.
 libvirtd_rig() {
   local rig="$1" stub
-  mkdir -p "$rig/bin" "$rig/units" "$rig/pki/CA" "$rig/pki/libvirt/private" "$rig/lab" \
-    "$rig/etc-libvirt" "$rig/run/libvirt"
+  mkdir -p "$rig/bin" "$rig/units" "$rig/pki/CA" "$rig/pki/libvirt/private" "$rig/pki/libvirt-vnc" \
+    "$rig/lab" "$rig/etc-libvirt" "$rig/run/libvirt"
   touch "$rig/pki/CA/cacert.pem" "$rig/pki/libvirt/servercert.pem" \
-    "$rig/pki/libvirt/private/serverkey.pem" "$rig/calls.log"
+    "$rig/pki/libvirt/private/serverkey.pem" "$rig/pki/libvirt-vnc/ca-cert.pem" \
+    "$rig/pki/libvirt-vnc/server-cert.pem" "$rig/pki/libvirt-vnc/server-key.pem" "$rig/calls.log"
   conf_lines libvirtd.conf >"$rig/lab/libvirtd.conf"
   conf_lines qemu.conf >"$rig/lab/qemu.conf"
   conf_lines libvirtd.sh | sed \
@@ -1034,6 +1060,25 @@ test_libvirtd_exits() {
   assert_eq "TERM before libvirtd starts exits 0" "0" "$rc"
   assert_eq "and removes the units an earlier pod left" "" "$(unit_files "$rig")"
   assert_not_contains "and starts nothing" "$(cat "$rig/calls.log")" "systemd-run"
+
+  # Each file of the VNC certificate holds the start as well, and its arrival
+  # ends the wait.
+  local file
+  for file in ca-cert server-cert server-key; do
+    rig="$tmp/vnc-$file"
+    libvirtd_rig "$rig" >/dev/null
+    rm "$rig/pki/libvirt-vnc/$file.pem"
+    rig_start "$rig" bash "$rig/libvirtd.sh"
+    pid=$RIG_PID
+    await 10 grep -q 'waiting for the TLS files' "$rig/out"
+    assert_not_contains "nothing starts without $file.pem" "$(cat "$rig/calls.log")" "systemd-run"
+    touch "$rig/pki/libvirt-vnc/$file.pem"
+    await 10 grep -qE '^libvirtd [0-9]+ start$' "$rig/calls.log"
+    kill -TERM "$pid"
+    rc=0
+    exit_status "$pid" || rc=$?
+    assert_eq "the script that waited for $file.pem ends with libvirtd" "0" "$rc"
+  done
 }
 
 # --- Test 14: each chart's tag and digest name the same upstream artifact ---
