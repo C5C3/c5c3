@@ -85,7 +85,7 @@ its full nodes. The suites of the `pod`, `network`, `ovn`, `nova`, `upgrade`,
 `controlplane` entry each bring up a ControlPlane in a short namespace of their
 own, `chaos-korc-out` and its siblings.
 `keystoneuser-rotation-keystone-outage` adds `chaos-ku-rot-tenant` for its
-order.
+order, and `api-priority-preemption` runs its filler pods in `chaos-preempt`.
 [Test Suite Inventory](#test-suite-inventory) maps every suite to the components
 and roles its fault reaches, and lists it with its scenario and its budget.
 
@@ -5203,7 +5203,7 @@ is out, because kind nodes share the runner's memory.
 | 1 | Classes and workers | `apply` + `script` (2m) | `chaos-preempt-high` (1000000, `PreemptLowerPriority`) and `chaos-preempt-low` (-1000, `preemptionPolicy: Never`); `chaos.c5c3.io/preempt=true` on both workers and `nodes.sh open`. The step cleanup cordons the workers and removes the label; the classes go after the Keystone |
 | 2 | Keystone | `apply` + `assert` (10m) | `keystone-preempt`, two replicas under `chaos-preempt-high` on the labelled workers, at `Ready=True/AllReady` |
 | 3 | Start the workload | `script` (6m) | `workload.sh start` with the `token` stream |
-| 4 | Fill both workers | `script` (6m) | Per worker, a filler Deployment requests the node's `allocatable.cpu` minus the requests of its pods that have not finished, minus 20m (`FILLED`); a remainder of zero or less fails with `no room to fill on <node>`. The step cleanup deletes the fillers |
+| 4 | Fill both workers | `script` (6m) | Per worker, a filler Deployment in `chaos-preempt` requests the node's `allocatable.cpu` minus the requests of its pods that have not finished, minus 20m (`FILLED`); a remainder of zero or less fails with `no room to fill on <node>`. The step cleanup deletes the namespace `chaos-preempt` and waits until the filler pods are gone |
 | 5 | Scale up | `script` (8m) + `assert` (10m) | `mark fault-start`, `spec.deployment.replicas: 3`; a watch on the filler pods sees one carry `DisruptionTarget` with reason `PreemptionByScheduler`, and a `Preempted` event names it (`PREEMPTED-OK`); the Deployment at `readyReplicas: 3` and the Keystone at `Ready=True/AllReady` |
 | 6 | The node stays full | `script` (4m) | For 60 s the preempted filler's replacement is `Pending` with a `FailedScheduling` event (`STILL-FULL-OK`); `mark fault-end` |
 | 7 | Judge the workload | `script` (15m) | `workload.sh verify` |
@@ -5211,8 +5211,9 @@ is out, because kind nodes share the runner's memory.
 **Fixtures:** `00-priorityclasses.yaml`, `01-keystone-cr.yaml` (`keystone-preempt`,
 `replicas: 2`, `priorityClassName: chaos-preempt-high`, `nodeSelector:
 {chaos.c5c3.io/preempt: "true"}`, and `spec.jobs` with `priorityClassName: ""`
-and the control-plane node as its nodeSelector), `02-filler.yaml` (a Deployment
-rendered per worker, `priorityClassName: chaos-preempt-low`,
+and the control-plane node as its nodeSelector), `02-filler.yaml` (the Namespace
+`chaos-preempt` and a Deployment in it, rendered per worker,
+`priorityClassName: chaos-preempt-low`,
 `ghcr.io/c5c3/keystone:2026.1` running `sleep infinity`,
 `terminationGracePeriodSeconds: 1`, pinned by a `kubernetes.io/hostname`
 nodeSelector).
@@ -5223,13 +5224,20 @@ where they are.
 
 **Catch blocks:** every catch dumps the Keystone through `../diagnostics.sh`, the
 allocated resources of both workers, the Keystone and filler pods, the
-`Preempted` and `FailedScheduling` events, and the workload.
+`FailedScheduling` events of `openstack`, every event of `chaos-preempt`, and the
+workload.
 
 **Design notes:**
 
 - A filler requests CPU and uses none, so filling a node costs the runner nothing.
   The 20m it leaves is less than the 70m an API pod requests, so the third pod
   fits nowhere without a preemption.
+- The fillers run in `chaos-preempt`, which no ResourceQuota covers. The
+  [tenant quota of `openstack`](../infrastructure/infrastructure-manifests.md#openbao-proving-instance)
+  allows 20 CPU of requests, and each filler requests nearly a whole worker. The
+  quota counts a preempted filler until its pod is gone. Each create it refuses
+  doubles the ReplicaSet's delay before the next one, so the replacement could come
+  too late for step 6 (#2159).
 - A filler is pinned by a `kubernetes.io/hostname` nodeSelector. The scheduler
   places it, so it can preempt it, and its replacement reports `FailedScheduling`.
 - A preempted pod with a one-second grace period is gone before a poll could read
