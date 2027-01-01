@@ -4963,6 +4963,45 @@ spec:
                     - hostname
                     - parentRef
                     type: object
+                  hypervisorTLS:
+                    description: |-
+                      HypervisorTLS makes the proxy open the VNC connection to a hypervisor with
+                      TLS, present a client certificate, and check the certificate of the
+                      hypervisor against its address. Every NovaCompute of this Nova then issues
+                      one server certificate per node. Without the block the connection is clear
+                      text. With it the proxy refuses a hypervisor that offers no TLS. The block
+                      has no effect while the proxy is disabled.
+                    properties:
+                      issuerRef:
+                        description: |-
+                          IssuerRef names the cert-manager issuer of the client certificate of the
+                          proxy and of the server certificate of each hypervisor. An Issuer is looked
+                          up in the namespace of the Nova. QEMU accepts every client certificate this
+                          issuer signed, so the issuer signs for this connection and for nothing
+                          else. The operator cannot check that. The issuer accepts requests with IP
+                          addresses and requests without a common name, and it writes a self-signed
+                          root to ca.crt: a hypervisor gets no certificate that such a root does not
+                          verify.
+                        properties:
+                          kind:
+                            default: ClusterIssuer
+                            description: |-
+                              Kind selects the issuer scope. An Issuer is looked up in every namespace
+                              that requests a certificate from it; a ClusterIssuer has no namespace.
+                            enum:
+                            - Issuer
+                            - ClusterIssuer
+                            type: string
+                          name:
+                            description: Name is the issuer's name.
+                            minLength: 1
+                            type: string
+                        required:
+                        - name
+                        type: object
+                    required:
+                    - issuerRef
+                    type: object
                 type: object
               database:
                 description: |-

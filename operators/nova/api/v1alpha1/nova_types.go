@@ -560,6 +560,29 @@ type NovaConsoleProxySpec struct {
 	// (nil), the HTTPRoute is deleted.
 	// +optional
 	Gateway *GatewaySpec `json:"gateway,omitempty"`
+
+	// HypervisorTLS makes the proxy open the VNC connection to a hypervisor with
+	// TLS, present a client certificate, and check the certificate of the
+	// hypervisor against its address. Every NovaCompute of this Nova then issues
+	// one server certificate per node. Without the block the connection is clear
+	// text. With it the proxy refuses a hypervisor that offers no TLS. The block
+	// has no effect while the proxy is disabled.
+	// +optional
+	HypervisorTLS *NovaHypervisorTLSSpec `json:"hypervisorTLS,omitempty"`
+}
+
+// NovaHypervisorTLSSpec configures the TLS between the console proxy and the
+// VNC servers of the hypervisors.
+type NovaHypervisorTLSSpec struct {
+	// IssuerRef names the cert-manager issuer of the client certificate of the
+	// proxy and of the server certificate of each hypervisor. An Issuer is looked
+	// up in the namespace of the Nova. QEMU accepts every client certificate this
+	// issuer signed, so the issuer signs for this connection and for nothing
+	// else. The operator cannot check that. The issuer accepts requests with IP
+	// addresses and requests without a common name, and it writes a self-signed
+	// root to ca.crt: a hypervisor gets no certificate that such a root does not
+	// verify.
+	IssuerRef commonv1.IssuerRefSpec `json:"issuerRef"`
 }
 
 // ServiceUserSpec identifies the Nova service account. Its username defaults to nova.
@@ -865,6 +888,17 @@ func (s *NovaSpec) EffectiveServiceUser() ServiceUserSpec {
 // for one that did not.
 func (s *NovaSpec) ConsoleProxyEnabled() bool {
 	return s.ConsoleProxy.Enabled == nil || *s.ConsoleProxy.Enabled
+}
+
+// HypervisorTLSIssuer returns the issuer of the certificates of the VNC
+// connection between the console proxy and the hypervisors, and nil when that
+// connection is clear text: without spec.consoleProxy.hypervisorTLS, and while
+// the proxy is disabled.
+func (s *NovaSpec) HypervisorTLSIssuer() *commonv1.IssuerRefSpec {
+	if s.ConsoleProxy.HypervisorTLS == nil || !s.ConsoleProxyEnabled() {
+		return nil
+	}
+	return &s.ConsoleProxy.HypervisorTLS.IssuerRef
 }
 
 func init() {

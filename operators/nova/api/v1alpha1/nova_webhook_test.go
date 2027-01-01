@@ -2445,5 +2445,9 @@ func TestNovaValidate_RefusesOptionsThatSkipVerification(t *testing.T) {
 		testutil.RejectedOption{Section: "DEFAULT", Key: "ssl_only", Value: "false", Owner: "spec.tls"},
 		testutil.RejectedOption{Section: "DEFAULT", Key: "cert", Value: "/tmp/tls.crt", Owner: "spec.tls"},
 		testutil.RejectedOption{Section: "DEFAULT", Key: "key", Value: "/tmp/tls.key", Owner: "spec.tls"},
+		testutil.RejectedOption{Section: "vnc", Key: "auth_schemes", Value: "none", Owner: "spec.consoleProxy.hypervisorTLS"},
+		testutil.RejectedOption{Section: "vnc", Key: "vencrypt_client_key", Value: "/tmp/tls.key", Owner: "spec.consoleProxy.hypervisorTLS"},
+		testutil.RejectedOption{Section: "vnc", Key: "vencrypt_client_cert", Value: "/tmp/tls.crt", Owner: "spec.consoleProxy.hypervisorTLS"},
+		testutil.RejectedOption{Section: "vnc", Key: "vencrypt_ca_certs", Value: "/tmp/ca.crt", Owner: "spec.consoleProxy.hypervisorTLS"},
 	)
 }

@@ -1049,6 +1049,33 @@ FIXTURES: tuple[Fixture, ...] = (
             '      tls_enabled: "false"\n'
         ),
     ),
+    Fixture(
+        filename="56-hypervisor-tls-without-issuer-name.yaml",
+        comment=(
+            "spec.consoleProxy.hypervisorTLS with an empty issuerRef.name. The MinLength\n"
+            "marker on commonv1.IssuerRefSpec answers: a block without an issuer would ask\n"
+            "for TLS that nobody signs a certificate for."
+        ),
+        extra=(
+            "  consoleProxy:\n"
+            "    hypervisorTLS:\n"
+            "      issuerRef:\n"
+            '        name: ""\n'
+        ),
+    ),
+    Fixture(
+        filename="57-extraconfig-rejected-vnc-auth.yaml",
+        comment=(
+            "spec.extraConfig setting [vnc] auth_schemes is rejected by the validating\n"
+            "webhook: spec.consoleProxy.hypervisorTLS is the one switch of the connection to\n"
+            "the hypervisors, and none would let the proxy open a console in clear text."
+        ),
+        extra=(
+            "  extraConfig:\n"
+            "    vnc:\n"
+            "      auth_schemes: none\n"
+        ),
+    ),
 )
 
 
