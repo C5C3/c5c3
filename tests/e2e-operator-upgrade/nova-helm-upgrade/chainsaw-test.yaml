@@ -212,19 +212,34 @@ spec:
           fi
     catch: *diagnostics
   # ── Step 6: Assert the CR is undisturbed by the upgrade ────────────────
-  # The script runs first: Ready was already True at the pre-poke generation,
-  # so only after observedGeneration caught up does the Ready assert below
-  # describe the NEW operator's work.
+  # The replica count of the API Deployment comes first. The new operator sets
+  # observedGeneration on every status write, also in a pass that stops before
+  # it has replaced nova-cleanup-db-sync, so a read right after the new
+  # generation shows up finds the old Job, or none at all. A reconcile pass
+  # reaches the Deployment only after its Database step is done: once the
+  # count is there, the Job has been replaced and has completed.
+  # The script still polls observedGeneration: Ready was already True at the
+  # pre-poke generation, so the Ready assert at the end needs a status written
+  # for the new one.
   - name: assert-after-upgrade
+    # The Deployment assert also waits for a re-run db-sync, which runs up
+    # to six nova-manage commands. The 300s default can be too short for it.
     timeouts:
       assert: 10m
     try:
+    - assert:
+        resource:
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: nova-cleanup
+            namespace: openstack
+          spec:
+            replicas: 2
     - script:
         shell: bash
-        # 150s for observedGeneration, 120s for the API thread count, 30s for
-        # the Job count and 480s for a re-run db-sync, which runs six
-        # nova-manage invocations.
-        timeout: 14m
+        # 150s for observedGeneration. The Job checks below read once.
+        timeout: 4m
         content: |
           set -euo pipefail
           # Polled via kubectl rather than a declarative assert because a
@@ -248,8 +263,8 @@ spec:
           done
           # A stored count keeps its meaning across the upgrade, and an unset
           # one resolves to the new operator's default at render time. The
-          # Deployment is polled: observedGeneration is stamped by a pass that
-          # stopped early too, before the new template was applied.
+          # operator writes the command and the replica count in one
+          # Deployment, so one read is enough.
           STORED=$(kubectl get configmap nova-op-upgrade-baseline -n "${NAMESPACE}" \
             -o jsonpath='{.data.api-uwsgi-threads}')
           case "${STORED}" in
@@ -257,19 +272,14 @@ spec:
             unset) WANT=4 ;;
             *) WANT="${STORED}" ;;
           esac
-          threads_deadline=$(( $(date +%s) + 120 ))
-          while :; do
-            GOT=$(kubectl get deployment nova-cleanup -n "${NAMESPACE}" -o json \
-              | jq -r '.spec.template.spec.containers[] | select(.name == "nova-api")
-                | .command as $c | ($c | index("--threads")) as $i
-                | if $i == null then "none" else $c[$i + 1] end')
-            [ "${GOT}" = "${WANT}" ] && break
-            if [ "$(date +%s)" -ge "${threads_deadline}" ]; then
-              echo "FAIL: Deployment/nova-cleanup runs --threads ${GOT}, want ${WANT} (stored: ${STORED})"
-              exit 1
-            fi
-            sleep 2
-          done
+          GOT=$(kubectl get deployment nova-cleanup -n "${NAMESPACE}" -o json \
+            | jq -r '.spec.template.spec.containers[] | select(.name == "nova-api")
+              | .command as $c | ($c | index("--threads")) as $i
+              | if $i == null then "none" else $c[$i + 1] end')
+          if [ "${GOT}" != "${WANT}" ]; then
+            echo "FAIL: Deployment/nova-cleanup runs --threads ${GOT}, want ${WANT} (stored: ${STORED})"
+            exit 1
+          fi
           echo "OK: Deployment/nova-cleanup runs --threads ${GOT} (stored: ${STORED})"
           WORKLOADS="Deployment/nova-cleanup Deployment/nova-cleanup-conductor Deployment/nova-cleanup-scheduler"
           for ref in ${WORKLOADS}; do
@@ -290,34 +300,17 @@ spec:
             fi
             echo "OK: ${ref} kept its UID ${CUR}"
           done
-          # The upgrade re-creates nova-cleanup-db-sync when the new operator
-          # renders another pod template; between the delete and the create no
-          # Job exists, so the count is polled briefly.
-          count_deadline=$(( $(date +%s) + 30 ))
-          while :; do
-            COUNT=$(kubectl get jobs -n "${NAMESPACE}" -o name 2>/dev/null \
-              | grep -c '/nova-cleanup-db-sync$' || true)
-            [ "${COUNT}" = "1" ] && break
-            if [ "$(date +%s)" -ge "${count_deadline}" ]; then
-              echo "FAIL: expected exactly one nova-cleanup-db-sync Job, found ${COUNT}"
-              exit 1
-            fi
-            sleep 2
-          done
-          kubectl wait --for=condition=complete job/nova-cleanup-db-sync -n "${NAMESPACE}" --timeout=480s
+          # One read, no poll: the assert above has seen the new replica
+          # count, so the Job has completed. A poll would hide a broken order,
+          # so kubectl wait checks only once too (--timeout=0s).
+          COUNT=$(kubectl get jobs -n "${NAMESPACE}" -o name \
+            | grep -c '/nova-cleanup-db-sync$' || true)
+          if [ "${COUNT}" != "1" ]; then
+            echo "FAIL: expected exactly one nova-cleanup-db-sync Job, found ${COUNT}"
+            exit 1
+          fi
+          kubectl wait --for=condition=complete job/nova-cleanup-db-sync -n "${NAMESPACE}" --timeout=0s
           echo "OK: exactly one nova-cleanup-db-sync Job, and it completed"
-    # observedGeneration is stamped on every status write, a pass that stopped
-    # early included, so only the workload shows that the NEW operator
-    # applied the new generation.
-    - assert:
-        resource:
-          apiVersion: apps/v1
-          kind: Deployment
-          metadata:
-            name: nova-cleanup
-            namespace: openstack
-          spec:
-            replicas: 2
     - assert:
         resource:
           apiVersion: nova.openstack.c5c3.io/v1alpha1

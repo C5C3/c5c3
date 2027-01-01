@@ -236,17 +236,31 @@ spec:
           fi
     catch: *diagnostics
   # ── Step 6: Assert the CR is undisturbed by the upgrade ────────────────
-  # The script runs first: Ready was already True at the pre-poke generation,
-  # so only after observedGeneration caught up does the Ready assert below
-  # describe the NEW operator's work.
+  # The replica count of the API Deployment comes first. The new operator sets
+  # observedGeneration on every status write, also in a pass that stops before
+  # it has replaced barbican-basic-db-sync and run barbican-basic-db-index, so
+  # a read right after the new generation shows up finds the old db-sync Job,
+  # or none at all. A reconcile pass reaches the Deployment only after its
+  # Database step is done: once the count is there, both Jobs are in place and
+  # have completed.
+  # The script still polls observedGeneration: Ready was already True at the
+  # pre-poke generation, so the Ready assert at the end needs a status written
+  # for the new one.
   - name: assert-after-upgrade
     try:
+    - assert:
+        resource:
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: barbican-basic
+            namespace: openstack
+          spec:
+            replicas: 2
     - script:
         shell: bash
-        # 150s for observedGeneration, 30s for the Job count, 150s for a
-        # re-run db-sync, 90s for the db-index Job to appear and 150s for it
-        # to complete.
-        timeout: 10m
+        # 150s for observedGeneration. The Job checks below read once.
+        timeout: 5m
         content: |
           set -euo pipefail
           # Polled via kubectl rather than a declarative assert because a
@@ -287,33 +301,24 @@ spec:
             fi
             echo "OK: ${ref} kept its UID ${CUR}"
           done
-          # The upgrade re-creates barbican-basic-db-sync when the new operator
-          # renders another pod template; between the delete and the create no
-          # Job exists, so the count is polled briefly.
-          count_deadline=$(( $(date +%s) + 30 ))
-          while :; do
-            COUNT=$(kubectl get jobs -n "${NAMESPACE}" -o name 2>/dev/null \
-              | grep -c '/barbican-basic-db-sync$' || true)
-            [ "${COUNT}" = "1" ] && break
-            if [ "$(date +%s)" -ge "${count_deadline}" ]; then
-              echo "FAIL: expected exactly one barbican-basic-db-sync Job, found ${COUNT}"
-              exit 1
-            fi
-            sleep 2
-          done
-          kubectl wait --for=condition=complete job/barbican-basic-db-sync -n "${NAMESPACE}" --timeout=150s
+          # One read, no poll: the assert above has seen the new replica
+          # count, so the Job has completed. A poll would hide a broken order,
+          # so kubectl wait checks only once too (--timeout=0s).
+          COUNT=$(kubectl get jobs -n "${NAMESPACE}" -o name \
+            | grep -c '/barbican-basic-db-sync$' || true)
+          if [ "${COUNT}" != "1" ]; then
+            echo "FAIL: expected exactly one barbican-basic-db-sync Job, found ${COUNT}"
+            exit 1
+          fi
+          kubectl wait --for=condition=complete job/barbican-basic-db-sync -n "${NAMESPACE}" --timeout=0s
           echo "OK: exactly one barbican-basic-db-sync Job, and it completed"
-          # The new operator creates barbican-basic-db-index once db-sync has
-          # completed, so the Job appears only after the wait above.
-          index_deadline=$(( $(date +%s) + 90 ))
-          until kubectl get job barbican-basic-db-index -n "${NAMESPACE}" >/dev/null 2>&1; do
-            if [ "$(date +%s)" -ge "${index_deadline}" ]; then
-              echo "FAIL: the new operator never created the barbican-basic-db-index Job"
-              exit 1
-            fi
-            sleep 2
-          done
-          kubectl wait --for=condition=complete job/barbican-basic-db-index -n "${NAMESPACE}" --timeout=150s
+          # The operator runs barbican-basic-db-index inside its Database step
+          # too, so this Job has completed as well.
+          if ! kubectl get job barbican-basic-db-index -n "${NAMESPACE}" >/dev/null; then
+            echo "FAIL: the new operator never created the barbican-basic-db-index Job"
+            exit 1
+          fi
+          kubectl wait --for=condition=complete job/barbican-basic-db-index -n "${NAMESPACE}" --timeout=0s
           kubectl logs -n "${NAMESPACE}" job/barbican-basic-db-index
           # The read runs as root in the mariadb container, with the password
           # from the container's own MARIADB_ROOT_PASSWORD, so it takes no
@@ -336,18 +341,6 @@ spec:
             exit 1
           fi
           echo "OK: the upgrade indexed containers, orders and secrets of the existing database"
-    # observedGeneration is stamped on every status write, a pass that stopped
-    # early included, so only the workload shows that the NEW operator
-    # applied the new generation.
-    - assert:
-        resource:
-          apiVersion: apps/v1
-          kind: Deployment
-          metadata:
-            name: barbican-basic
-            namespace: openstack
-          spec:
-            replicas: 2
     - assert:
         resource:
           apiVersion: barbican.openstack.c5c3.io/v1alpha1
