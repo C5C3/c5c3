@@ -193,18 +193,21 @@ tests_e2e_keystone:
   # script under tests/e2e/lib/, and their env-key-material suites
   # the environment scan beside it, so those seven filters list the
   # directory. ovn and neutron run the scan, the metric-family
-  # check and the event budget, and list those three scripts.
+  # check, the metrics TLS check, the scrape both of them read
+  # through, and the event budget, and list those five scripts.
   # Both also list the NetworkPolicy probe: their
   # network-policy-egress suites run it, and so does neutron's
-  # network-policy suite. c5c3 runs the scan and the metric-family
-  # check and lists those two scripts, so an edit to the proof runs
-  # none of the three.
+  # network-policy suite. c5c3 runs the scan, the two metrics
+  # checks and the scrape and lists those four scripts, so an edit
+  # to the proof runs none of the three.
   - 'tests/e2e/lib/**'
 tests_e2e_c5c3:
   - 'tests/e2e/c5c3/**'
   - 'tests/e2e/c5c3-operator/**'
   - 'tests/e2e/lib/assert-operator-env-clean.sh'
   - 'tests/e2e/lib/assert-operator-metric-families.sh'
+  - 'tests/e2e/lib/assert-operator-metrics-tls.sh'
+  - 'tests/e2e/lib/scrape-operator-metrics.sh'
 tests_e2e_horizon:
   - 'tests/e2e/horizon/**'
   - 'tests/e2e/horizon-operator/**'
@@ -226,6 +229,8 @@ tests_e2e_ovn:
   - 'tests/e2e/ovn-operator/**'
   - 'tests/e2e/lib/assert-operator-env-clean.sh'
   - 'tests/e2e/lib/assert-operator-metric-families.sh'
+  - 'tests/e2e/lib/assert-operator-metrics-tls.sh'
+  - 'tests/e2e/lib/scrape-operator-metrics.sh'
   - 'tests/e2e/lib/assert-steady-state-events.sh'
   - 'tests/e2e/lib/assert-networkpolicy-enforced.sh'
 tests_e2e_neutron:
@@ -233,6 +238,8 @@ tests_e2e_neutron:
   - 'tests/e2e/neutron-operator/**'
   - 'tests/e2e/lib/assert-operator-env-clean.sh'
   - 'tests/e2e/lib/assert-operator-metric-families.sh'
+  - 'tests/e2e/lib/assert-operator-metrics-tls.sh'
+  - 'tests/e2e/lib/scrape-operator-metrics.sh'
   - 'tests/e2e/lib/assert-steady-state-events.sh'
   - 'tests/e2e/lib/assert-networkpolicy-enforced.sh'
 tests_e2e_cinder:
@@ -436,6 +443,18 @@ tests_prometheus:
   - 'operators/keystone/dashboards/**'
   - 'operators/keystone/helm/keystone-operator/templates/servicemonitor.yaml'
   - 'operators/horizon/helm/horizon-operator/templates/servicemonitor.yaml'
+  # The metrics-tls-move step of the keystone suite takes a release from HTTP to
+  # HTTPS under a live Prometheus, which no other job has.
+  - 'operators/shared/helm/operator-library/templates/_certificate.tpl'
+  - 'operators/shared/helm/operator-library/templates/_deployment.tpl'
+  - 'operators/shared/helm/operator-library/templates/_helpers.tpl'
+  - 'operators/shared/helm/operator-library/templates/_servicemonitor.tpl'
+  # run() in manager.go starts the metrics server of the phases Scrape and
+  # Accept.
+  - 'internal/common/bootstrap/manager.go'
+  - 'internal/common/bootstrap/metrics.go'
+  - 'tests/e2e/lib/assert-operator-metrics-tls.sh'
+  - 'tests/e2e/lib/scrape-operator-metrics.sh'
   - '.github/workflows/ci-e2e-prometheus.yaml'
 e2e_infra:
   - 'tests/e2e/infrastructure/**'

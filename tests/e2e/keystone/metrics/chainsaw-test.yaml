@@ -106,6 +106,20 @@ spec:
             - port: metrics
               path: /metrics
               interval: 30s
+              scheme: https
+              tlsConfig:
+                serverName: keystone-operator-metrics.keystone-system.svc
+                ca:
+                  secret:
+                    name: keystone-operator-metrics-metrics-client-cert
+                    key: ca.crt
+                cert:
+                  secret:
+                    name: keystone-operator-metrics-metrics-client-cert
+                    key: tls.crt
+                keySecret:
+                  name: keystone-operator-metrics-metrics-client-cert
+                  key: tls.key
     catch:
     - script:
         content: |
@@ -119,13 +133,19 @@ spec:
   # See DECISION comment at top of this file. No Prometheus instance is
   # deployed in this cluster, so the target-Up polling
   # cannot be exercised here. This step is left as a documented gap.
-  # ── Step 4: Uninstall the test release (cleanup) ─────────────────────────
+  # ── Step 4: Check who gets metrics from the release ──────────────────────
+  # The release runs with the default metrics.tls values.
+  - try:
+    - script:
+        timeout: 120s
+        content: ../../lib/assert-operator-metrics-tls.sh keystone-system deploy/keystone-operator-metrics
+  # ── Step 5: Uninstall the test release (cleanup) ─────────────────────────
   - try:
     - script:
         timeout: 120s
         content: |
           helm uninstall keystone-operator-metrics -n keystone-system --wait --timeout 60s 2>&1 || true
-  # ── Step 5: Assert the ServiceMonitor is removed ─────────────────────────
+  # ── Step 6: Assert the ServiceMonitor is removed ─────────────────────────
   - try:
     - script:
         content: |

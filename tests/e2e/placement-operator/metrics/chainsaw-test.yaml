@@ -101,6 +101,20 @@ spec:
             - port: metrics
               path: /metrics
               interval: 30s
+              scheme: https
+              tlsConfig:
+                serverName: placement-operator-metrics.placement-system.svc
+                ca:
+                  secret:
+                    name: placement-operator-metrics-metrics-client-cert
+                    key: ca.crt
+                cert:
+                  secret:
+                    name: placement-operator-metrics-metrics-client-cert
+                    key: tls.crt
+                keySecret:
+                  name: placement-operator-metrics-metrics-client-cert
+                  key: tls.key
     catch:
     - script:
         content: |
@@ -110,13 +124,19 @@ spec:
           kubectl get servicemonitor placement-operator-metrics -n placement-system -o yaml 2>&1 || true
           echo "=== Helm values ==="
           helm get values placement-operator-metrics -n placement-system 2>&1 || true
-  # ── Step 3: Uninstall the test release (cleanup) ─────────────────────────
+  # ── Step 3: Check who gets metrics from the release ──────────────────────
+  # The release runs with the default metrics.tls values.
+  - try:
+    - script:
+        timeout: 120s
+        content: ../../lib/assert-operator-metrics-tls.sh placement-system deploy/placement-operator-metrics
+  # ── Step 4: Uninstall the test release (cleanup) ─────────────────────────
   - try:
     - script:
         timeout: 120s
         content: |
           helm uninstall placement-operator-metrics -n placement-system --wait --timeout 60s 2>&1 || true
-  # ── Step 4: Assert the ServiceMonitor is removed ─────────────────────────
+  # ── Step 5: Assert the ServiceMonitor is removed ─────────────────────────
   - try:
     - script:
         content: |

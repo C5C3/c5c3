@@ -103,6 +103,20 @@ spec:
             - port: metrics
               path: /metrics
               interval: 30s
+              scheme: https
+              tlsConfig:
+                serverName: nova-operator-metrics.nova-system.svc
+                ca:
+                  secret:
+                    name: nova-operator-metrics-metrics-client-cert
+                    key: ca.crt
+                cert:
+                  secret:
+                    name: nova-operator-metrics-metrics-client-cert
+                    key: tls.crt
+                keySecret:
+                  name: nova-operator-metrics-metrics-client-cert
+                  key: tls.key
     catch:
     - script:
         content: |
@@ -112,7 +126,13 @@ spec:
           kubectl get servicemonitor nova-operator-metrics -n nova-system -o yaml 2>&1 || true
           echo "=== Helm values ==="
           helm get values nova-operator-metrics -n nova-system 2>&1 || true
-  # ── Step 3: Uninstall the test release (cleanup) ─────────────────────────
+  # ── Step 3: Check who gets metrics from the release ──────────────────────
+  # The release runs with the default metrics.tls values.
+  - try:
+    - script:
+        timeout: 120s
+        content: ../../lib/assert-operator-metrics-tls.sh nova-system deploy/nova-operator-metrics
+  # ── Step 4: Uninstall the test release (cleanup) ─────────────────────────
   - try:
     - script:
         timeout: 120s
@@ -125,7 +145,7 @@ spec:
           helm list -n nova-system 2>&1 || true
           echo "=== Release objects still present ==="
           kubectl get all,servicemonitor -n nova-system -l app.kubernetes.io/instance=nova-operator-metrics 2>&1 || true
-  # ── Step 4: Assert the ServiceMonitor is removed ─────────────────────────
+  # ── Step 5: Assert the ServiceMonitor is removed ─────────────────────────
   - try:
     - script:
         content: |
