@@ -4107,6 +4107,14 @@ credential and reports progress via status conditions.
 > breaking schema change, so dashboards and GitOps manifests can be written
 > against the final shape.
 
+> **DECISION:** the field keeps the name `reMint`; a rename to `recreate` was
+> considered and rejected. The field shipped in c5c3-operator v0.22.0 and the API
+> has no conversion, so a rename breaks existing manifests. `recreate` is also
+> wrong for `serviceAccountPassword`, which changes the password and keeps the
+> Keystone user. The `KORCReady` reasons `ReMinting` and `ReMintStalled` use the
+> same word. The guide explains the field in
+> [Request a one-shot rotation](../../guides/keystone/adopt-external-keystone.md#request-a-one-shot-rotation).
+
 ### RotationTarget
 
 `RotationTarget` is a string enum
