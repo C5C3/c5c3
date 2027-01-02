@@ -606,9 +606,13 @@ tree, which the privileged `host-prepare` init container loads with
 `modprobe openvswitch && modprobe geneve` (`reconcile_nodes.go`). The operator
 never writes a Node. Its RBAC on `nodes` is `get`, `list` and `watch`, matching
 the access chart's refusal to grant `patch` there, so both the labels and the
-module tree are the platform's job. The two DaemonSets run in the node's network
-namespace and mount `/run/openvswitch`, `/run/ovn` and `/lib/modules`, which is
-the posture the `privilegedNamespaces` entry above admits.
+module tree are the platform's job. The opt-in
+[node-reachability addon](./infrastructure/node-reachability.md) cordons and labels
+Nodes under a ServiceAccount of its own, and the ValidatingAdmissionPolicy
+`node-reachability-controller-node-writes` narrows what it may change. The addon has
+to be installed on each target cluster that should have it. The two DaemonSets run
+in the node's network namespace and mount `/run/openvswitch`, `/run/ovn` and
+`/lib/modules`, which is the posture the `privilegedNamespaces` entry above admits.
 [Node contract](./ovn/ovn-chassis-crd.md#node-contract) has the mount table and
 the per-container capabilities.
 
@@ -671,7 +675,10 @@ auth-delegator `ClusterRoleBinding` a dedicated OpenBao instance is bound
 through — read-only always, writable behind `authDelegatorBinding`. `nodes` are
 read-only with no writable half at all. `hypervisors.kvm.cloud.sap` appears only
 behind `hypervisorTraits`, with `get` and `patch`. That set is the chart's
-ClusterRole.
+ClusterRole. One component of the stack writes Nodes, the opt-in
+[node-reachability addon](./infrastructure/node-reachability.md#rights). It runs
+under a ServiceAccount of its own, and the ValidatingAdmissionPolicy
+`node-reachability-controller-node-writes` narrows what it may change.
 
 Omit the key and the cluster is engaged with a cluster-wide cache, which is what
 every registration written before the key existed still gets. Each operator then

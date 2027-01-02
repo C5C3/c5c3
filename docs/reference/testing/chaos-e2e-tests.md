@@ -594,7 +594,7 @@ short after that fails the job there (#1618). The entry brings up the stack of
 the `nova` entry: the same seven images beside the keystone and OVN stacks, the
 placement, neutron and nova operators, `WITH_MESSAGING=true` and
 `WITH_OVN_KERNEL_MODULES=true`. It also loads `c5c3-operator:dev`, the image of
-the node-reachability addon, which
+the [node-reachability addon](../infrastructure/node-reachability.md), which
 `api-uplink-loss` installs for its own run. The
 step `Restore the workers` runs `nodes.sh restore-all` after the suites, on every
 outcome and without failing the job, because a wall that kills chainsaw skips
@@ -5338,7 +5338,7 @@ and their pods, and the workload.
 
 **Purpose:** A node loses half of its pod-to-pod connections and stays `Ready`, so
 Kubernetes leaves the control plane on it. The suite installs the
-node-reachability addon for its own run,
+[node-reachability addon](../infrastructure/node-reachability.md) for its own run,
 breaks one worker with `nodes.sh uplink-loss`, and follows the addon through the
 finding, the cordon, the evictions and the return. The rule stays in place until
 the workload is judged, so the requests that pass do so because the pods have
@@ -6258,7 +6258,7 @@ tests/e2e-chaos/
    `MULTINODE_SUITES` in `tests/unit/ci/multinode_chaos_matrix.bats`. Fault a
    node with `../lib/nodes.sh` only (see [Node faults](#node-faults)), and leave
    the workers cordoned and unlabelled in its cleanup. No other suite of the entry
-   runs with the node-reachability addon,
+   runs with the [node-reachability addon](../infrastructure/node-reachability.md),
    so the cleanup of a suite that installs it, as `api-uplink-loss` does, deletes
    the addon and then removes the addon's two labels and the condition
    `openstack.c5c3.io/PeersUnreachable` from every node

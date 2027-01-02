@@ -361,6 +361,7 @@ const sidebar: DefaultTheme.Sidebar = [
           { text: 'Manifests', link: '/reference/infrastructure/infrastructure-manifests' },
           { text: 'E2E Deployment', link: '/reference/infrastructure/e2e-deployment' },
           { text: 'OpenBao Bootstrap', link: '/reference/infrastructure/openbao-bootstrap' },
+          { text: 'Node Reachability', link: '/reference/infrastructure/node-reachability' },
         ],
       },
       { text: 'Operator Contracts', link: '/reference/operator-contracts' },

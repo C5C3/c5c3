@@ -200,6 +200,7 @@ kubectl logs -n keystone-system -l app.kubernetes.io/name=keystone-operator --ta
 - [Keystone Reconciler Architecture](../reference/keystone/keystone-reconciler.md): sub-reconciler contracts and watches
 - [Keystone Operator Prometheus Metrics](../reference/keystone-operator-metrics.md): metric catalogue, labels, buckets, and sample PromQL
 - [Enable the Keystone operator metrics endpoint](./keystone/enable-keystone-operator-metrics.md): start collecting service metrics and dashboards
+- [Node Reachability](../reference/infrastructure/node-reachability.md): the condition, events, metrics and alert expressions for a node its peers cannot reach
 - [Day 2 Operations](./day-2-operations.md): putting observability into practice during scale, upgrade, and rotation
 
 ## Tested by

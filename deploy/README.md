@@ -26,6 +26,7 @@ deploy/
     target-cluster-access/   # Helm chart for projected workloads
     devstack/                # shared development controller/instance stages
     chaos-mesh/  dizzy/  nfs/  prometheus/  messaging/  hypervisor-fixtures/
+    node-reachability/       # opt-in: finds a node its peers cannot reach
   overlays/
     kind/                    # local gateway, storage and development fixtures
     metal-stack/             # public gateway, Gardener, Ceph and physical hosts
@@ -206,6 +207,7 @@ describe every addon/fixture and its caller.
 | `overlays/kind/{metrics-server,vpa}` | Kind measurement opt-ins; VPA also requires metrics-server |
 | [overlays/kind/frr-k8s](overlays/kind/frr-k8s) | `WITH_FRR_K8S=true`, kind mode only: the per-node FRR of the BGP fabric suite, inert until a node is labelled `openstack.c5c3.io/frr-k8s=true`; a compute cluster applies it with its own Flux |
 | [bases/messaging](bases/messaging) | `WITH_MESSAGING=true` after infrastructure, in either cluster mode; `overlays/kind/messaging` remains a manual entry point |
+| `overlays/{kind,metal-stack}/node-reachability` | `WITH_NODE_REACHABILITY=true` after infrastructure; another installation takes [bases/node-reachability](bases/node-reachability) and pins the image ([reference](../docs/reference/infrastructure/node-reachability.md)) |
 | `overlays/metal-stack/ceph` and `ceph/cluster` | `WITH_CEPH=true`: operator first, then cluster and credential handoff |
 | ControlPlane, compute and diagnostic fixtures | Manual entry points include kind `fake-compute`/`hypervisor-operator-fixtures` and lab `controlplane-nfs`, `hypervisor-fixtures`, `hypervisor`, `migration-ports`, `probe`; `dizzy-soak` uses `make dizzy-soak-start` |
 
