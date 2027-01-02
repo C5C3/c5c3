@@ -20,6 +20,10 @@
 # runner: run it locally or on a dedicated cluster. See
 # docs/reference/testing/reconcile-performance-benchmark.md.
 #
+# An operator whose Deployment has the volume metrics-certs serves its metrics
+# over HTTPS, and the script scrapes it with the client Secret of the release,
+# <fullname>-metrics-client-cert. Without the volume it scrapes over HTTP.
+#
 # Environment variables:
 #   CR_COUNTS           space-separated CR counts to benchmark (default "1 5 25")
 #   NAMESPACE           namespace for the Keystone CRs         (default openstack)
@@ -65,6 +69,8 @@ CR_PREFIX="keystone-perf"
 WORKDIR="$(mktemp -d)"
 PORT_FORWARD_PID=""
 PF_LOCAL_PORT=""
+# The DNS name in the operator's metrics certificate, empty for plain HTTP.
+METRICS_HOST=""
 GATE_FAILED=0
 
 log() { printf '>> %s\n' "$*" >&2; }
@@ -89,6 +95,26 @@ preflight() {
     err "operator Deployment ${OPERATOR_NAMESPACE}/${OPERATOR_DEPLOY} not found; deploy the operator first"
     exit 1
   fi
+}
+
+# read_metrics_client sets METRICS_HOST and writes the client certificate, its
+# key and the CA to ${WORKDIR} when the operator serves its metrics over HTTPS.
+read_metrics_client() {
+  local volume secret key value
+  volume="$(kubectl -n "${OPERATOR_NAMESPACE}" get deploy "${OPERATOR_DEPLOY}" \
+    -o jsonpath='{.spec.template.spec.volumes[?(@.name=="metrics-certs")].secret.secretName}')"
+  if [[ -z "${volume}" ]]; then
+    return 0
+  fi
+  METRICS_HOST="${volume%-metrics-cert}.${OPERATOR_NAMESPACE}.svc"
+  secret="${volume%-metrics-cert}-metrics-client-cert"
+  for key in ca.crt tls.crt tls.key; do
+    value="$(kubectl -n "${OPERATOR_NAMESPACE}" get secret "${secret}" -o jsonpath="{.data.${key/./\\.}}")" || value=""
+    if [[ -z "${value}" ]] || ! printf '%s' "${value}" | base64 -d >"${WORKDIR}/${key}"; then
+      err "cannot read ${key} of Secret ${OPERATOR_NAMESPACE}/${secret}, the client certificate for the operator metrics"
+      exit 1
+    fi
+  done
 }
 
 # cr_names prints the resource refs (keystone/<name>) of every benchmark CR
@@ -124,6 +150,17 @@ delete_crs() {
   fi
 }
 
+# fetch_metrics prints the operator's metrics, read through the port-forward.
+fetch_metrics() {
+  if [[ -z "${METRICS_HOST}" ]]; then
+    curl -sf "http://127.0.0.1:${PF_LOCAL_PORT}/metrics"
+    return
+  fi
+  curl -sf --cacert "${WORKDIR}/ca.crt" --cert "${WORKDIR}/tls.crt" --key "${WORKDIR}/tls.key" \
+    --connect-to "${METRICS_HOST}:${METRICS_PORT}:127.0.0.1:${PF_LOCAL_PORT}" \
+    "https://${METRICS_HOST}:${METRICS_PORT}/metrics"
+}
+
 # start_port_forward opens a background port-forward to the operator metrics
 # port and records the chosen local port in PF_LOCAL_PORT.
 start_port_forward() {
@@ -133,7 +170,7 @@ start_port_forward() {
   PORT_FORWARD_PID="$!"
   local i
   for ((i = 0; i < 30; i++)); do
-    if curl -sf "http://127.0.0.1:${PF_LOCAL_PORT}/metrics" >/dev/null 2>&1; then
+    if fetch_metrics >/dev/null 2>&1; then
       return 0
     fi
     sleep 1
@@ -148,11 +185,6 @@ stop_port_forward() {
     wait "${PORT_FORWARD_PID}" 2>/dev/null || true
     PORT_FORWARD_PID=""
   fi
-}
-
-# scrape writes the operator's /metrics output to $1.
-scrape() {
-  curl -sf "http://127.0.0.1:${PF_LOCAL_PORT}/metrics" >"$1"
 }
 
 # quantile computes the histogram_quantile of a bucket metric family between two
@@ -268,9 +300,9 @@ run_count() {
 
   start_port_forward
   log "sampling steady-state reconcile latency over ${SETTLE_SECONDS}s"
-  scrape "${WORKDIR}/before-${count}.txt"
+  fetch_metrics >"${WORKDIR}/before-${count}.txt"
   sleep "${SETTLE_SECONDS}"
-  scrape "${WORKDIR}/after-${count}.txt"
+  fetch_metrics >"${WORKDIR}/after-${count}.txt"
   stop_port_forward
 
   local before="${WORKDIR}/before-${count}.txt" after="${WORKDIR}/after-${count}.txt"
@@ -308,6 +340,7 @@ run_count() {
 
 main() {
   preflight
+  read_metrics_client
   local count
   for count in ${CR_COUNTS}; do
     run_count "${count}"

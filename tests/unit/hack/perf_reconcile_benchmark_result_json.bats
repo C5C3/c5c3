@@ -3,8 +3,9 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# Verify the RESULT_JSON output of hack/perf-reconcile-benchmark.sh against a
-# stub kubectl and a stub curl that serves two fixture scrapes:
+# Verify the RESULT_JSON output and the scrapes of
+# hack/perf-reconcile-benchmark.sh against a stub kubectl and a stub curl that
+# serves two fixture scrapes:
 #   - without RESULT_JSON the report on stdout is the golden block below,
 #     byte for byte, so the nightly's opt-in changes nothing for a local run;
 #   - with RESULT_JSON the report is the same, and the file holds the six
@@ -22,7 +23,11 @@
 #     into one file, and the second count waits for and deletes all three CRs;
 #   - no CR name and no database comes back in a later count, because the
 #     MariaDB User and Grant of a deleted CR outlive it and a re-created CR of
-#     the same name runs into their teardown.
+#     the same name runs into their teardown;
+#   - an operator without the volume metrics-certs is scraped over HTTP, and
+#     one with it over HTTPS with the client Secret of its release, with the
+#     same report; a client Secret that kubectl cannot read ends the run
+#     before a CR is applied.
 #
 # The fixture's end-to-end histogram has 5 reconciles in (0.005, 0.01] and 5
 # in (0.01, 0.025]; the sub-reconciler histogram has the same counts in both
@@ -87,11 +92,26 @@ esac
 SH
 }
 
-# new_stub — empty the stub state, declare both stubs and write the two fixture
-# scrapes.
+# tls_rules — an operator that serves its metrics over HTTPS: its Deployment
+# has the volume metrics-certs, and its client Secret holds three files.
+tls_rules() {
+  stub_on kubectl '* get deploy *metrics-certs*' --out-raw keystone-operator-metrics-cert
+  stub_on kubectl '* get secret keystone-operator-metrics-client-cert *' --out-raw "$(base64 <<<pem)"
+}
+
+# no_secret_rules — the same operator, with a client Secret kubectl cannot read.
+no_secret_rules() {
+  tls_rules
+  stub_on kubectl '* get secret *' --rc 1 \
+    --err 'Error from server (Forbidden): secrets "keystone-operator-metrics-client-cert" is forbidden'
+}
+
+# new_stub — empty the stub state, declare both stubs and the rules of the
+# function BENCH_RULES names, and write the two fixture scrapes.
 new_stub() {
   rm -rf "$BATS_TEST_TMPDIR/stubs"
   kubectl_rules
+  "${BENCH_RULES:-:}"
   curl_stub
   cat >"$STUB_DIR/state/before.txt" <<'EOF'
 # HELP controller_runtime_reconcile_time_seconds Length of time per reconciliation per controller
@@ -252,4 +272,36 @@ GOLDEN="$(printf '\n=== Reconcile latency for 1 CR(s) (settle 0s) ===\n  end-to-
     "$(grep '^  name: keystone-perf-' "$manifest" | sort | uniq -d)"
   assert_eq "no database is applied twice" "" \
     "$(grep '^    database: keystone_perf_' "$manifest" | sort | uniq -d)"
+}
+
+@test "an operator without the volume metrics-certs is scraped over HTTP" {
+  bench
+  assert_eq "the benchmark exits 0" "0" "$BENCH_RC"
+  assert_eq "the probe and both scrapes use HTTP" "3" \
+    "$(stub_calls curl | grep -cE '^-sf http://127\.0\.0\.1:[0-9]+/metrics$' || true)"
+  assert_eq "no Secret is read" "0" "$(stub_calls kubectl | grep -c ' get secret ' || true)"
+}
+
+@test "an operator with the volume metrics-certs is scraped over HTTPS with its client Secret" {
+  BENCH_RULES=tls_rules
+  bench
+  assert_eq "the benchmark exits 0" "0" "$BENCH_RC"
+  assert_eq "stdout is the golden report" "$GOLDEN" "$BENCH_OUT"
+  local calls host=keystone-operator.keystone-system.svc
+  calls="$(stub_calls curl)"
+  assert_eq "the probe and both scrapes name the Service and go to the port-forward" "3" \
+    "$(grep -cE -- "--connect-to $host:8080:127\.0\.0\.1:[0-9]+ https://$host:8080/metrics\$" <<<"$calls" || true)"
+  assert_eq "each presents the three files of the Secret" "3" \
+    "$(grep -cE -- '--cacert [^ ]+/ca\.crt --cert [^ ]+/tls\.crt --key [^ ]+/tls\.key ' <<<"$calls" || true)"
+  assert_not_contains "nothing goes over HTTP" "$calls" "http://"
+}
+
+@test "a client Secret kubectl cannot read ends the run before a CR is applied" {
+  BENCH_RULES=no_secret_rules
+  bench
+  assert_eq "the benchmark exits 1" "1" "$BENCH_RC"
+  assert_contains "it names the Secret" "$BENCH_ERR" \
+    "cannot read ca.crt of Secret keystone-system/keystone-operator-metrics-client-cert"
+  assert_contains "kubectl's own error reaches stderr" "$BENCH_ERR" "(Forbidden)"
+  assert_eq "no CR is applied" "0" "$(stub_calls kubectl | grep -c '^apply ' || true)"
 }
