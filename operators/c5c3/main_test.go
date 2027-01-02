@@ -25,6 +25,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	"github.com/c5c3/cobaltcore/operators/c5c3/internal/controller"
+	"github.com/c5c3/cobaltcore/operators/c5c3/internal/nodereachability"
 )
 
 // TestSchemeRegistersAllExpectedGVKs asserts the package-level scheme — built by
@@ -105,6 +106,48 @@ func TestLeaderElectionIDPinned(t *testing.T) {
 
 	g.Expect(leaderElectionID).To(Equal("c5c3.openstack.c5c3.io"),
 		"LeaderElectionID must stay pinned to the deploy-stack value")
+	g.Expect(nodereachability.AgentLeaderElectionID).To(Equal("node-reachability-agent.openstack.c5c3.io"))
+}
+
+// TestSplitCommand checks which argument lists start another command than the
+// operator, and that the operator gets its own list unchanged.
+func TestSplitCommand(t *testing.T) {
+	for name, tc := range map[string]struct {
+		args    []string
+		command string
+		rest    []string
+	}{
+		"no arguments at all": {nil, "", nil},
+		"the program alone":   {[]string{"manager"}, "", []string{"manager"}},
+		"the flags of the operator": {
+			[]string{"manager", "--leader-elect", "--metrics-bind-address=:8080"},
+			"",
+			[]string{"manager", "--leader-elect", "--metrics-bind-address=:8080"},
+		},
+		"the agent": {
+			[]string{"manager", "node-reachability-agent", "--enable-webhooks=false"},
+			"node-reachability-agent",
+			[]string{"manager", "--enable-webhooks=false"},
+		},
+		"a command behind a flag": {
+			[]string{"manager", "--leader-elect", "node-reachability-agent"},
+			"",
+			[]string{"manager", "--leader-elect", "node-reachability-agent"},
+		},
+		"another word": {
+			[]string{"manager", "node-reachability"}, "", []string{"manager", "node-reachability"},
+		},
+		"an empty argument": {[]string{"manager", ""}, "", []string{"manager", ""}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			before := slices.Clone(tc.args)
+			command, rest := splitCommand(tc.args)
+			g.Expect(command).To(Equal(tc.command))
+			g.Expect(rest).To(Equal(tc.rest))
+			g.Expect(tc.args).To(Equal(before), "the list of the caller stays as it is")
+		})
+	}
 }
 
 // TestAssignedNamespaceKindsAreTheOrderKindsAndTheSecret pins the kinds whose
