@@ -779,8 +779,8 @@ above with the short name `kna`. The `rev` key of
 `images/kvm-node-agent/source.json` is the whole version input. The Nix build
 and `hack/nix-lock.sh` read it themselves; every other job calls
 `hack/ci-resolve-kna-commit.sh`. The build runs the
-patch's two tests as a Nix build user. See
-[kvm-node-agent](./container-images.md#kvm-node-agent) for the patch and why
+five tests of the two patches as a Nix build user. See
+[kvm-node-agent](./container-images.md#kvm-node-agent) for the patches and why
 the pin is a `main` commit.
 
 `build-kna` needs `changes`, `nix-flake-check`, `nix-lock-check` and `prepare`,

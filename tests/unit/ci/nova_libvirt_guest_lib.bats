@@ -590,7 +590,7 @@ junit() {
   junit "$TMP_DIR/pass.xml" "$basic" "$advanced" "$detach" "$old"
   run_lib -- "gl_tempest_verdict '$TMP_DIR/pass.xml' $ids"
   assert_eq "four passed tests pass" "0" "$GL_RC"
-  assert_eq "it says so" "OK: Tempest passed the 4 scenario tests, none skipped" "$GL_OUT"
+  assert_eq "it says so" "OK: Tempest passed the 4 tests, none skipped" "$GL_OUT"
 
   junit "$TMP_DIR/skip.xml" "$basic" \
     '<testcase classname="tempest.scenario.test_server_advanced_ops.TestServerAdvancedOps" name="test_server_sequence_suspend_resume[compute,slow]" time="0.0"><skipped>Suspend is not available.</skipped></testcase>' \

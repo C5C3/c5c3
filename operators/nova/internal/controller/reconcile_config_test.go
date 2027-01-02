@@ -235,6 +235,49 @@ func TestReconcileConfig_ConsoleBaseURLFollowsTheGateway(t *testing.T) {
 	})
 }
 
+// The keys of the VNC connection belong to the console proxy alone. Without the block,
+// or with a disabled proxy, the ConfigMap keeps its content and therefore its name.
+func TestReconcileConfig_HypervisorTLSRendersIntoTheProxyOverlay(t *testing.T) {
+	render := func(t *testing.T, mutate func(*novav1alpha1.Nova)) (string, map[string]string) {
+		t.Helper()
+		g := NewGomegaWithT(t)
+		nova := validNova()
+		mutate(nova)
+		r := newNovaTestReconciler(nova)
+		_, art, err := r.reconcileConfig(t.Context(), r.Client, nova, listenertls.Rendering{})
+		g.Expect(err).NotTo(HaveOccurred())
+		var cm corev1.ConfigMap
+		g.Expect(r.Get(t.Context(), client.ObjectKey{Namespace: testNamespace, Name: art.configMapName}, &cm)).To(Succeed())
+		return art.configMapName, cm.Data
+	}
+	set := func(nova *novav1alpha1.Nova) { *nova = *hypervisorTLSNova() }
+
+	t.Run("with an issuer", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		_, data := render(t, set)
+		g.Expect(parseOverlaySections(t, data[novncproxyConfDataKey])["vnc"]).To(Equal(map[string]string{
+			"novncproxy_host":      novncproxyListenAddress,
+			"novncproxy_port":      "6080",
+			"auth_schemes":         "vencrypt",
+			"vencrypt_client_key":  vncClientTLSMountPath + "/tls.key",
+			"vencrypt_client_cert": vncClientTLSMountPath + "/tls.crt",
+			"vencrypt_ca_certs":    vncClientTLSMountPath + "/ca.crt",
+		}))
+		for key, document := range data {
+			if key != novncproxyConfDataKey {
+				g.Expect(document).NotTo(Or(ContainSubstring("vencrypt"), ContainSubstring("auth_schemes")), key)
+			}
+		}
+	})
+	t.Run("with a disabled proxy", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		disable := func(nova *novav1alpha1.Nova) { nova.Spec.ConsoleProxy.Enabled = ptr.To(false) }
+		with, _ := render(t, func(nova *novav1alpha1.Nova) { set(nova); disable(nova) })
+		without, _ := render(t, disable)
+		g.Expect(with).To(Equal(without))
+	})
+}
+
 // TestReconcileConfig_OverlaysNeverCarryTheSharedSecret pins the two values no
 // rendered file may carry: the metadata shared secret, which is env-injected and
 // would otherwise land in the ConfigMap every pod mounts, and [DEFAULT] host,
@@ -353,7 +396,7 @@ func TestReconcileConfig_ControlCharKeepsLastGood(t *testing.T) {
 			metadataConfDataKey:   metadataOverlay,
 			schedulerConfDataKey:  schedulerOverlay(novav1alpha1.DefaultWorkers),
 			conductorConfDataKey:  conductorOverlay(novav1alpha1.DefaultWorkers),
-			novncproxyConfDataKey: novncproxyOverlay(listenertls.Rendering{}),
+			novncproxyConfDataKey: novncproxyOverlay(listenertls.Rendering{}, false),
 		},
 	}
 
@@ -996,7 +1039,7 @@ func TestOperatorDefaults_RegistryDriftGuard(t *testing.T) {
 		metadataConfDataKey:   metadataOverlay,
 		schedulerConfDataKey:  schedulerOverlay(novav1alpha1.DefaultWorkers),
 		conductorConfDataKey:  conductorOverlay(novav1alpha1.DefaultWorkers),
-		novncproxyConfDataKey: novncproxyOverlay(listenertls.Rendering{}),
+		novncproxyConfDataKey: novncproxyOverlay(listenertls.Rendering{}, true),
 	}
 	for name, overlay := range overlays {
 		sections := parseOverlaySections(t, overlay)

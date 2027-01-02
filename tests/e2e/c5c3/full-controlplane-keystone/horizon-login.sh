@@ -169,8 +169,8 @@ PYEOF
 # "sessions" alias and its KEY_PREFIX horizon-sessions-e7c8fa627bdb, whose
 # hex characters are the start of the SHA-256 of the child's
 # "<namespace>/<name>". The login of Link 2c then runs against cache
-# sessions. The link runs last, so the signed-cookie bound of Link 2c and
-# Link 8e measures the full catalog first.
+# sessions. The link runs after Link 2c and Link 8e, so their signed-cookie
+# bound measures the full catalog first.
 horizon_cache_sessions_link() {
   echo "== Link 8f: switch the dashboard to cache sessions =="
   kubectl patch controlplane "${CP_NAME}" -n "${CP_NS}" --type merge \

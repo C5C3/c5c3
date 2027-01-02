@@ -27,6 +27,12 @@ const MaxNovaComputeNameLength = 63
 // there by hand.
 const ComputeConfigMirrorLabel = "nova.openstack.c5c3.io/compute-config-mirror"
 
+// VNCCertificatePoolLabel names the NovaCompute a VNC server certificate was
+// made for. The Certificate "<pool>-vnc-<node>" and its Secret carry it in the
+// namespace of the Nova, and so does the copy "tls-vnc-<node>" in the namespace
+// of the pool. The pool deletes what carries its name and no node needs.
+const VNCCertificatePoolLabel = "nova.openstack.c5c3.io/vnc-certificate-pool"
+
 // HypervisorOperatorAuthSecretSuffix completes the name of the Secret the
 // ControlPlane writes for openstack-hypervisor-operator: "<nova>" plus this
 // suffix, beside the Nova and on every compute cluster a NovaCompute of it runs

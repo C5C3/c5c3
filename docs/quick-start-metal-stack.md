@@ -507,7 +507,8 @@ service the lab does not run. The two waits in front of the loop give the
 operator's chart time to install: without them the wait in the loop fails at
 once with `the server doesn't have a resource type` while the `Hypervisor` CRD
 is missing. A libvirt pod turns `Ready` once kvm-node-agent has written its
-node's TLS files.
+node's TLS files. These are the files for live migration, and the certificate of the
+node's VNC displays, which the Nova operator requests for every node of the pool.
 
 The libvirt pods also carry the container `ceph-secret`. It defines the
 libvirt secret `090e4a3c-6c20-4e74-82dc-1a70382babe8` from the key in
@@ -530,7 +531,7 @@ kubectl wait hypervisor --all --timeout=20m \
   --for=jsonpath='{.status.conditions[?(@.type=="Onboarding")].reason}'=Succeeded
 kubectl wait ovnchassis/lab-chassis neutronmetadataagent/lab-metadata-agent novacompute/lab \
   -n openstack --for=condition=Ready --timeout=20m
-kubectl get hypervisor -o custom-columns='NAME:.metadata.name,LIBVIRTD:.status.conditions[?(@.type=="libvirtd.service")].status,LIBVIRT:.status.conditions[?(@.type=="LibVirtConnection")].status,TLS:.status.conditions[?(@.type=="TLSCertificateInstalled")].status'
+kubectl get hypervisor -o custom-columns='NAME:.metadata.name,LIBVIRTD:.status.conditions[?(@.type=="libvirtd.service")].status,LIBVIRT:.status.conditions[?(@.type=="LibVirtConnection")].status,TLS:.status.conditions[?(@.type=="TLSCertificateInstalled")].status,VNC:.status.conditions[?(@.type=="VNCCertificateInstalled")].status'
 openstack hypervisor list
 openstack aggregate list
 openstack aggregate show "${zone}" -c hosts -f value
@@ -539,7 +540,7 @@ openstack aggregate show "${zone}" -c hosts -f value
 `novacompute/lab` turns `Ready` only once Nova has mapped every host into the
 cell, so the servers of Step 5 can be scheduled at once.
 
-Each `Hypervisor` shows `True` in the `LIBVIRTD`, `LIBVIRT` and `TLS` columns.
+Each `Hypervisor` shows `True` in the `LIBVIRTD`, `LIBVIRT`, `TLS` and `VNC` columns.
 The hypervisor list prints one row per node, and the aggregate list holds the
 aggregate named after the nodes' zone, the availability zone the servers of
 the next step name. That aggregate lists every node as a host.

@@ -62,25 +62,27 @@ const NovaComputeSecretNameIndexKey = "spec.secretRefs.name"
 // label (see subReconcilerConditionTypes), and teardownSteps picks the steps a
 // deleting pool that holds no node runs by name.
 const (
-	stepNovaRef    = "NovaRef"
-	stepNodes      = "Nodes"
-	stepPoolConfig = "PoolConfig"
-	stepDaemonSet  = "DaemonSet"
-	stepAggregates = "Aggregates"
-	stepServices   = "Services"
-	stepTraits     = "Traits"
-	stepVPA        = "ComputeVPA"
+	stepNovaRef         = "NovaRef"
+	stepNodes           = "Nodes"
+	stepPoolConfig      = "PoolConfig"
+	stepDaemonSet       = "DaemonSet"
+	stepVPA             = "ComputeVPA"
+	stepVNCCertificates = "VNCCertificates"
+	stepAggregates      = "Aggregates"
+	stepServices        = "Services"
+	stepTraits          = "Traits"
 )
 
 // Condition types of the NovaCompute pipeline, one per step.
 const (
-	conditionTypeNovaReady       = "NovaReady"
-	conditionTypeNodesReady      = "NodesReady"
-	conditionTypeConfigReady     = "ConfigReady"
-	conditionTypeDaemonSetReady  = "DaemonSetReady"
-	conditionTypeAggregatesReady = "AggregatesReady"
-	conditionTypeServicesReady   = "ServicesReady"
-	conditionTypeTraitsReady     = "TraitsReady"
+	conditionTypeNovaReady            = "NovaReady"
+	conditionTypeNodesReady           = "NodesReady"
+	conditionTypeConfigReady          = "ConfigReady"
+	conditionTypeDaemonSetReady       = "DaemonSetReady"
+	conditionTypeVNCCertificatesReady = "VNCCertificatesReady"
+	conditionTypeAggregatesReady      = "AggregatesReady"
+	conditionTypeServicesReady        = "ServicesReady"
+	conditionTypeTraitsReady          = "TraitsReady"
 )
 
 // Event reasons the NovaCompute controller records.
@@ -112,6 +114,7 @@ var novaComputeSubConditionTypes = []string{
 	conditionTypeNodesReady,
 	conditionTypeConfigReady,
 	conditionTypeDaemonSetReady,
+	conditionTypeVNCCertificatesReady,
 	conditionTypeAggregatesReady,
 	conditionTypeServicesReady,
 	conditionTypeTraitsReady,
@@ -132,13 +135,15 @@ var novaComputeSkeleton = commonreconcile.Skeleton[*novav1alpha1.NovaCompute, no
 
 // NovaComputeRemoteChildKinds are the kinds a NovaCompute projects into its
 // namespace on the target cluster it names, and the kinds the deletion sweep
-// selects by ownership label: the DaemonSet, its ConfigMaps and the opt-in
-// VerticalPodAutoscaler. The contract Secret the pods mount is not listed:
-// the Nova publishes it, or the ControlPlane mirrors it, and the teardown reaps
-// the ControlPlane's mirrors on its own (see reapComputeClusterMirrors).
+// selects by ownership label: the DaemonSet, its ConfigMaps, the Secrets with the VNC
+// server certificates of its nodes and the opt-in VerticalPodAutoscaler. The contract
+// Secret the pods mount does not carry that label: the Nova publishes it, or the
+// ControlPlane mirrors it, and the teardown reaps the ControlPlane's mirrors on its own
+// (see reapComputeClusterMirrors).
 var NovaComputeRemoteChildKinds = []schema.GroupVersionKind{
 	appsv1.SchemeGroupVersion.WithKind("DaemonSet"),
 	corev1.SchemeGroupVersion.WithKind("ConfigMap"),
+	corev1.SchemeGroupVersion.WithKind("Secret"),
 	deployment.VPAGVK,
 }
 
@@ -215,6 +220,13 @@ type NovaComputeReconciler struct {
 	// children, so reconcileVPA reports VPAReady=False/VPANotInstalled for an
 	// opt-in on a cluster without the VPA.
 	vpaAvailable bool
+
+	// certManagerAvailable is set during SetupWithManager from the management
+	// cluster's RESTMapper and reports whether it serves the cert-manager
+	// Certificate kind. It answers commonmulticluster.ChildrenServeKind for a Nova
+	// that runs there, so the VNCCertificates step requests, lists and deletes
+	// Certificates only on a cluster that serves them.
+	certManagerAvailable bool
 }
 
 // novaComputePass carries what one step hands a later one within a single
@@ -231,7 +243,8 @@ type novaComputePass struct {
 	creds       computeapi.Credentials
 
 	// nova and novaChildren are the Nova and the client of its cluster, through
-	// which the Services step runs the Nova's host discovery Job.
+	// which the VNCCertificates step requests the certificates of the nodes and the
+	// Services step runs the Nova's host discovery Job.
 	nova         *novav1alpha1.Nova
 	novaChildren client.Client
 
@@ -263,14 +276,20 @@ type novaComputePass struct {
 	// exists.
 	daemonSetRendered bool
 
+	// vncCertificatesPoll is the VNCCertificates step's requeue while a node lacks
+	// its certificate. Ending the pass with it would keep the later steps from
+	// registering and draining the hosts, so the Traits step returns it.
+	vncCertificatesPoll ctrl.Result
+
 	// aggregatesEnsured is set when the Aggregates step completed, which the
 	// teardown waits for so the last pool of a Nova removes the aggregates it
 	// created.
 	aggregatesEnsured bool
 
 	// servicesPoll is the Services step's requeue, its poll of Nova. The step
-	// hands it to the Traits step, which runs after it and returns the shorter
-	// of the two, rather than ending the pipeline with it.
+	// hands it to the Traits step, which runs after it and returns the shortest
+	// of its own, this one and vncCertificatesPoll, rather than ending the
+	// pipeline with it.
 	servicesPoll ctrl.Result
 
 	// traitsSettled is set when the Traits step completed with no created
@@ -366,10 +385,13 @@ func (r *NovaComputeReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 // gates everything, the node set parameterises the config and the DaemonSet,
 // the pods have to exist before their services can register, and the
 // aggregates are ensured before the services are polled so a node never waits
-// on an aggregate its onboarding needs. The traits come last: they are kept on
+// on an aggregate its onboarding needs. The VNC server certificates come before
+// the aggregates, which end the pass while the Nova API does not answer: a
+// certificate does not depend on that API. The traits come last: they are kept on
 // the Pending and Active nodes the Services step settles. The Services step's
-// requeue is the pool's periodic poll of Nova rather than a wait, so the Traits
-// step runs after it and returns the shorter of the two requeues.
+// requeue is the pool's periodic poll of Nova rather than a wait, and the one of
+// the VNCCertificates step delays no host, so the Traits step runs after both and
+// returns the shortest of the three requeues.
 //
 // A step that sets its condition False for a reason that is not a wait on an
 // input returns a zero result, so the later steps still run: an empty
@@ -397,6 +419,9 @@ func (r *NovaComputeReconciler) pipelineSteps(children client.Client, cr *novav1
 		{Name: stepVPA, Fn: func(ctx context.Context) (ctrl.Result, error) {
 			return r.reconcileVPA(ctx, children, cr, pass)
 		}},
+		{Name: stepVNCCertificates, Fn: func(ctx context.Context) (ctrl.Result, error) {
+			return r.reconcileNovaComputeVNCCertificates(ctx, children, cr, pass)
+		}},
 		{Name: stepAggregates, Fn: func(ctx context.Context) (ctrl.Result, error) {
 			return r.reconcileNovaComputeAggregates(ctx, cr, pass)
 		}},
@@ -410,7 +435,7 @@ func (r *NovaComputeReconciler) pipelineSteps(children client.Client, cr *novav1
 		}},
 		{Name: stepTraits, Fn: func(ctx context.Context) (ctrl.Result, error) {
 			result, err := r.reconcileNovaComputeTraits(ctx, children, cr, pass)
-			return commonreconcile.ShortestRequeue(result, pass.servicesPoll), err
+			return commonreconcile.ShortestRequeue(result, pass.servicesPoll, pass.vncCertificatesPoll), err
 		}},
 	}
 }
@@ -422,11 +447,11 @@ func (r *NovaComputeReconciler) pipelineSteps(children client.Client, cr *novav1
 // its compute service deleted, and the aggregates are recomputed without this
 // CR, so the last pool of a Nova removes the ones it created (see
 // teardownSteps). The Traits step deletes the Placement traits the pool created
-// that no other pool declares or carries. The finalizers
-// stay until a pass that began with no node held completed the aggregates
-// step and left no created trait. An unreachable Nova or Placement API
-// therefore blocks the deletion; removing the drain finalizer by hand is the
-// escape.
+// that no other pool declares or carries, and the VNCCertificates step the
+// certificates of its nodes. The finalizers stay until a pass that began with no
+// node held completed the aggregates step, deleted the last certificate and left
+// no created trait. An unreachable Nova or Placement API therefore blocks the
+// deletion; removing the drain finalizer by hand is the escape.
 //
 // Once that is done, or at once when the Nova is gone or the target cluster
 // was abandoned, the compute-contract and hypervisor-operator auth mirrors are
@@ -493,9 +518,10 @@ func (r *NovaComputeReconciler) reconcileDelete(ctx context.Context, cr *novav1a
 // teardownSteps is the pipeline a terminating NovaCompute runs. While it holds
 // a node, that is the whole pipeline: the node's pod stays through the
 // DaemonSet until its instances are gone. Once it holds none, only the NovaRef,
-// Aggregates and Traits steps run. Nothing is left for a pod or a config to serve, and
-// a pass working from a cached copy of the CR that predates the release of its
-// finalizers must not recreate the children the sweep has already removed.
+// VNCCertificates, Aggregates and Traits steps run: the first resolves the Nova, and
+// the others delete what the pool created. Nothing is left for a pod or a config to
+// serve, and a pass working from a cached copy of the CR that predates the release of
+// its finalizers must not recreate the children the sweep has already removed.
 func (r *NovaComputeReconciler) teardownSteps(children client.Client, cr *novav1alpha1.NovaCompute,
 	pass *novaComputePass,
 ) []commonreconcile.Step {
@@ -504,7 +530,7 @@ func (r *NovaComputeReconciler) teardownSteps(children client.Client, cr *novav1
 		return steps
 	}
 	return slices.DeleteFunc(steps, func(step commonreconcile.Step) bool {
-		return step.Name != stepNovaRef && step.Name != stepAggregates && step.Name != stepTraits
+		return !slices.Contains([]string{stepNovaRef, stepVNCCertificates, stepAggregates, stepTraits}, step.Name)
 	})
 }
 

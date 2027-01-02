@@ -317,10 +317,16 @@ func TestPinNovaOverlays(t *testing.T) {
 	g := NewGomegaWithT(t)
 
 	g.Expect(metadataOverlay).To(Equal("[neutron]\nservice_metadata_proxy = true\n"))
-	g.Expect(novncproxyOverlay(listenertls.Rendering{})).To(Equal(
+	g.Expect(novncproxyOverlay(listenertls.Rendering{}, false)).To(Equal(
 		"[DEFAULT]\nweb = /usr/share/novnc\n\n[api_database]\nconnection =\n\n" +
 			"[database]\nmax_retries = 10\n\n" +
 			"[vnc]\nnovncproxy_host = 0.0.0.0\nnovncproxy_port = 6080\n"))
+	g.Expect(novncproxyOverlay(listenertls.Rendering{}, true)).To(HaveSuffix(
+		"[vnc]\nnovncproxy_host = 0.0.0.0\nnovncproxy_port = 6080\n" +
+			"auth_schemes = vencrypt\n" +
+			"vencrypt_client_key = /etc/c5c3/vnc-client-tls/tls.key\n" +
+			"vencrypt_client_cert = /etc/c5c3/vnc-client-tls/tls.crt\n" +
+			"vencrypt_ca_certs = /etc/c5c3/vnc-client-tls/ca.crt\n"))
 
 	g.Expect(schedulerOverlay(2)).To(Equal("[scheduler]\nworkers = 2\n"))
 	g.Expect(schedulerOverlay(5)).To(Equal("[scheduler]\nworkers = 5\n"))
@@ -341,7 +347,7 @@ func TestConsoleProxyReachesNoAPIDatabase(t *testing.T) {
 		Equal(dbConnectionPlaceholder), "the shared document carries the placeholder")
 	g.Expect(envNames(novaWorkloadEnv(validNova(), roleConsoleProxy))).NotTo(
 		ContainElement("OS_API_DATABASE__CONNECTION"), "the proxy gets no override for it")
-	g.Expect(novncproxyOverlay(listenertls.Rendering{})).To(ContainSubstring("[api_database]\nconnection =\n"),
+	g.Expect(novncproxyOverlay(listenertls.Rendering{}, false)).To(ContainSubstring("[api_database]\nconnection =\n"),
 		"so the overlay, which oslo.config reads after the shared document, blanks it")
 }
 
@@ -356,7 +362,7 @@ func TestConsoleProxyLimitsItsConnectionAttempts(t *testing.T) {
 
 	g.Expect(operatorDefaults(nova, cache.ResolveServers(&nova.Spec.Cache, nil), listenertls.Rendering{})["database"]).To(
 		HaveKeyWithValue("max_retries", "-1"), "the shared document lifts the limit")
-	g.Expect(parseOverlaySections(t, novncproxyOverlay(listenertls.Rendering{}))).To(
+	g.Expect(parseOverlaySections(t, novncproxyOverlay(listenertls.Rendering{}, false))).To(
 		HaveKeyWithValue("database", HaveKeyWithValue("max_retries", "10")),
 		"so the overlay, which oslo.config reads after the shared document, sets it again")
 }

@@ -146,6 +146,11 @@ func deleteConsoleProxy(ctx context.Context, children client.Client, nova *novav
 // It is the one process that opens the cell schema alone (it reads the console
 // tokens out of it) and needs no nova_api connection, which novaWorkloadEnv
 // reflects for roleConsoleProxy.
+//
+// With spec.consoleProxy.hypervisorTLS it is also the one that mounts the client
+// certificate for the hypervisors. The pod template carries no digest of that
+// Secret: Nova opens the files for each connection, so a renewed certificate needs no
+// rollout, which would close every open console.
 func buildConsoleProxyDeployment(nova *novav1alpha1.Nova, art configArtifacts,
 	digests workloadDigests,
 ) *appsv1.Deployment {

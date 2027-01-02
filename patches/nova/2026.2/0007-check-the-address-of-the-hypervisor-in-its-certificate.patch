@@ -1,0 +1,233 @@
+SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+SPDX-License-Identifier: Apache-2.0
+
+Check the address of the hypervisor in its VNC certificate
+
+With `[vnc] auth_schemes = vencrypt` the console proxy opens a TLS connection
+to the VNC server of a hypervisor. `RFBAuthSchemeVeNCrypt.security_handshake`
+(nova/console/rfb/authvencrypt.py) checks that [vnc] vencrypt_ca_certs signed
+the certificate and sets `check_hostname = False`. Every holder of a
+certificate of that CA can therefore stand in for every hypervisor and read a
+console. The CA that the c5c3-operator creates for this hop signs one
+certificate per hypervisor, so a key stolen from one host would do for all of
+them.
+
+The patch sets `check_hostname = True` and passes the peer address of the
+socket as `server_hostname`. The method gets the socket and nothing else. Its
+peer address is the one the proxy dialled, `[vnc] server_proxyclient_address`
+of the compute node, and the nova-operator issues the certificate of a node for
+it. A certificate without that address raises `SSLCertVerificationError`, a
+subclass of the `ssl.SSLError` the method already turns into
+`RFBAuthHandshakeFailed`. A deployment that names a host instead of an address
+in `server_proxyclient_address` needs the address in the certificate too.
+
+Tests: nova/tests/unit/console/rfb/test_authvencrypt.py gets four tests that
+run the handshake with a TLS server in memory: a certificate with the address
+of the peer and one with another address, for IPv4 and for IPv6. The three
+tests that compare the calls on the socket and on the SSL context now expect
+`getpeername` and `server_hostname`.
+
+Proof: test_console_proxy_verifies_the_hypervisor in
+tests/container-images/verify_nova.sh (Test 33) connects to a TLS server on
+the loopback device in the built image, whose certificate names 127.0.0.1 or
+127.0.0.2.
+
+Applies to nova 34.1.0 (2026.2).
+
+Upstream status: not yet proposed.
+
+diff --git a/nova/console/rfb/authvencrypt.py b/nova/console/rfb/authvencrypt.py
+index f91f823..29eeb73 100644
+--- a/nova/console/rfb/authvencrypt.py
++++ b/nova/console/rfb/authvencrypt.py
+@@ -149,10 +149,13 @@ class RFBAuthSchemeVeNCrypt(auth.RFBAuthScheme):
+                 certfile=client_cert)
+             ssl_ctx.load_verify_locations(cafile=CONF.vnc.vencrypt_ca_certs)
+             ssl_ctx.verify_mode = ssl.CERT_REQUIRED
+-            ssl_ctx.check_hostname = False
++            ssl_ctx.check_hostname = True
++            # The peer address of the socket is the address the proxy dialled,
++            # [vnc] server_proxyclient_address of the compute node.
+             wrapped_sock = ssl_ctx.wrap_socket(
+                 compute_sock,
+-                server_side=False)
++                server_side=False,
++                server_hostname=compute_sock.getpeername()[0])
+ 
+             LOG.info("VeNCrypt security handshake accepted")
+             return wrapped_sock
+diff --git a/nova/tests/unit/console/rfb/test_authvencrypt.py b/nova/tests/unit/console/rfb/test_authvencrypt.py
+index f4a8439..ff87bd0 100644
+--- a/nova/tests/unit/console/rfb/test_authvencrypt.py
++++ b/nova/tests/unit/console/rfb/test_authvencrypt.py
+@@ -12,10 +12,19 @@
+ # License for the specific language governing permissions and limitations
+ # under the License.
+ 
++import datetime
++import ipaddress
++import os
+ import ssl
+ import struct
+ from unittest import mock
+ 
++from cryptography.hazmat.primitives.asymmetric import ec
++from cryptography.hazmat.primitives import hashes
++from cryptography.hazmat.primitives import serialization
++from cryptography import x509
++from cryptography.x509 import oid
++import fixtures
+ 
+ from nova.console.rfb import auth
+ from nova.console.rfb import authvencrypt
+@@ -32,6 +41,7 @@ class RFBAuthSchemeVeNCryptTestCase(test.NoDBTestCase):
+         self.compute_sock = mock.MagicMock()
+ 
+         self.compute_sock.recv.side_effect = []
++        self.compute_sock.getpeername.return_value = ("192.0.2.10", 5900)
+ 
+         self.expected_calls = []
+ 
+@@ -69,13 +79,15 @@ class RFBAuthSchemeVeNCryptTestCase(test.NoDBTestCase):
+         self._expect_send(struct.pack('!I', subtypes_raw[0]))
+ 
+         self._expect_recv(1, "\x01")
++        self.expected_calls.append(mock.call.getpeername())
+ 
+         self.assertEqual("wrapped", self.scheme.security_handshake(
+             self.compute_sock))
+ 
+         mock_ssl_context.wrap_socket.assert_called_once_with(
+             self.compute_sock,
+-            server_side=False)
++            server_side=False,
++            server_hostname="192.0.2.10")
+         mock_ssl_context.load_cert_chain.assert_called_once_with(
+             keyfile='/certs/keyfile',
+             certfile='/certs/cert.pem')
+@@ -105,12 +117,14 @@ class RFBAuthSchemeVeNCryptTestCase(test.NoDBTestCase):
+         self._expect_send(struct.pack('!I', subtypes_raw[0]))
+ 
+         self._expect_recv(1, "\x01")
++        self.expected_calls.append(mock.call.getpeername())
+ 
+         self.assertEqual("wrapped", self.scheme.security_handshake(
+             self.compute_sock))
+         mock_ssl_context.wrap_socket.assert_called_once_with(
+             self.compute_sock,
+-            server_side=False)
++            server_side=False,
++            server_hostname="192.0.2.10")
+         mock_ssl_context.load_cert_chain.assert_called_once_with(
+             keyfile=None,
+             certfile=None)
+@@ -196,6 +210,7 @@ class RFBAuthSchemeVeNCryptTestCase(test.NoDBTestCase):
+         self._expect_send(struct.pack('!I', subtypes_raw[0]))
+ 
+         self._expect_recv(1, "\x01")
++        self.expected_calls.append(mock.call.getpeername())
+ 
+         mock_ssl_context.wrap_socket.side_effect = ssl.SSLError("cheese")
+ 
+@@ -203,7 +218,8 @@ class RFBAuthSchemeVeNCryptTestCase(test.NoDBTestCase):
+ 
+         mock_ssl_context.wrap_socket.assert_called_once_with(
+             self.compute_sock,
+-            server_side=False)
++            server_side=False,
++            server_hostname="192.0.2.10")
+         mock_ssl_context.load_cert_chain.assert_called_once_with(
+             keyfile=None,
+             certfile=None)
+@@ -211,6 +227,91 @@ class RFBAuthSchemeVeNCryptTestCase(test.NoDBTestCase):
+             cafile='/certs/ca.pem')
+         self.assertEqual(ssl.CERT_REQUIRED, mock_ssl_context.verify_mode)
+ 
++    def _write_self_signed_cert(self, address):
++        """Write a certificate for address and its key to one PEM file."""
++        key = ec.generate_private_key(ec.SECP256R1())
++        name = x509.Name(
++            [x509.NameAttribute(oid.NameOID.COMMON_NAME, "hypervisor")])
++        now = datetime.datetime.now(datetime.timezone.utc)
++        cert = x509.CertificateBuilder(
++        ).subject_name(name).issuer_name(name).public_key(
++            key.public_key()
++        ).serial_number(x509.random_serial_number()).not_valid_before(
++            now - datetime.timedelta(hours=1)
++        ).not_valid_after(now + datetime.timedelta(hours=1)).add_extension(
++            x509.SubjectAlternativeName(
++                [x509.IPAddress(ipaddress.ip_address(address))]),
++            critical=False,
++        ).sign(key, hashes.SHA256())
++        path = os.path.join(
++            self.useFixture(fixtures.TempDir()).path, "cert.pem")
++        with open(path, "wb") as f:
++            f.write(key.private_bytes(
++                serialization.Encoding.PEM,
++                serialization.PrivateFormat.PKCS8,
++                serialization.NoEncryption()))
++            f.write(cert.public_bytes(serialization.Encoding.PEM))
++        return path
++
++    def _handshake_with_server(self, cert_address, peername):
++        """Run the handshake with a TLS server in memory.
++
++        The certificate of the server is valid for cert_address, and the
++        socket is connected to peername. Returns the client side.
++        """
++        pem = self._write_self_signed_cert(cert_address)
++        self.flags(vencrypt_client_key=pem, vencrypt_client_cert=pem,
++                   vencrypt_ca_certs=pem, group="vnc")
++        server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
++        server_ctx.load_cert_chain(pem)
++        server_ctx.load_verify_locations(cafile=pem)
++        server_ctx.verify_mode = ssl.CERT_REQUIRED
++
++        def wrap_socket(ctx, sock, server_side, server_hostname):
++            to_client, to_server = ssl.MemoryBIO(), ssl.MemoryBIO()
++            client = ctx.wrap_bio(
++                to_client, to_server, server_side, server_hostname)
++            server = server_ctx.wrap_bio(
++                to_server, to_client, server_side=True)
++            for side in (client, server, client, server):
++                try:
++                    side.do_handshake()
++                except ssl.SSLWantReadError:
++                    pass
++            return client
++
++        self.compute_sock.getpeername.return_value = peername
++        self.compute_sock.recv.side_effect = [
++            b"\x00", b"\x02", b"\x00", b"\x01",
++            struct.pack('!I', authvencrypt.AuthVeNCryptSubtype.X509NONE),
++            b"\x01"]
++        with mock.patch.object(ssl.SSLContext, "wrap_socket", new=wrap_socket):
++            return self.scheme.security_handshake(self.compute_sock)
++
++    def test_security_handshake_address_ipv4(self):
++        client = self._handshake_with_server(
++            "192.0.2.10", ("192.0.2.10", 5900))
++        self.assertEqual((("IP Address", "192.0.2.10"),),
++                         client.getpeercert()["subjectAltName"])
++
++    def test_security_handshake_address_ipv6(self):
++        client = self._handshake_with_server(
++            "2001:db8::10", ("2001:db8::10", 5900, 0, 0))
++        self.assertEqual((("IP Address", "2001:DB8:0:0:0:0:0:10"),),
++                         client.getpeercert()["subjectAltName"])
++
++    def test_security_handshake_fails_on_other_address_ipv4(self):
++        exc = self.assertRaises(
++            exception.RFBAuthHandshakeFailed, self._handshake_with_server,
++            "192.0.2.11", ("192.0.2.10", 5900))
++        self.assertIn("IP address mismatch", str(exc))
++
++    def test_security_handshake_fails_on_other_address_ipv6(self):
++        exc = self.assertRaises(
++            exception.RFBAuthHandshakeFailed, self._handshake_with_server,
++            "2001:db8::11", ("2001:db8::10", 5900, 0, 0))
++        self.assertIn("IP address mismatch", str(exc))
++
+     def test_types(self):
+         scheme = authvencrypt.RFBAuthSchemeVeNCrypt()
+ 

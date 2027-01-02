@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
@@ -1242,4 +1243,67 @@ func TestIntegration_CRD_ListenerTLSRules(t *testing.T) {
 	ns := newNamespace(t, ctx, c, "listener-tls-")
 
 	commontestutil.ExpectListenerTLSRules(t, ctx, c, integrationNova("nova", ns))
+}
+
+// The schema answers for spec.consoleProxy.hypervisorTLS, and no webhook rule
+// repeats it.
+func TestIntegration_CRD_HypervisorTLSSchema(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	c, ctx, _ := setupEnvTestNoWebhook(t)
+	ns := newNamespace(t, ctx, c, "hypervisor-tls-")
+
+	for _, tc := range []struct {
+		name  string
+		block map[string]any
+		want  map[string]any
+		err   string
+	}{
+		{
+			name:  "full-reference",
+			block: map[string]any{"issuerRef": map[string]any{"name": "console-ca", "kind": "Issuer"}},
+			want:  map[string]any{"issuerRef": map[string]any{"name": "console-ca", "kind": "Issuer"}},
+		},
+		{
+			name:  "omitted-kind",
+			block: map[string]any{"issuerRef": map[string]any{"name": "console-ca"}},
+			want:  map[string]any{"issuerRef": map[string]any{"name": "console-ca", "kind": "ClusterIssuer"}},
+		},
+		{name: "no-reference", block: map[string]any{}, err: "spec.consoleProxy.hypervisorTLS.issuerRef: Required value"},
+		{
+			name:  "no-name",
+			block: map[string]any{"issuerRef": map[string]any{"kind": "Issuer"}},
+			err:   "spec.consoleProxy.hypervisorTLS.issuerRef.name: Required value",
+		},
+		{
+			name:  "empty-name",
+			block: map[string]any{"issuerRef": map[string]any{"name": "", "kind": "Issuer"}},
+			err:   "should be at least 1 chars long",
+		},
+		{
+			name:  "unknown-kind",
+			block: map[string]any{"issuerRef": map[string]any{"name": "console-ca", "kind": "Vault"}},
+			err:   "Unsupported value: \"Vault\"",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			content, err := runtime.DefaultUnstructuredConverter.ToUnstructured(integrationNova(tc.name, ns))
+			g.Expect(err).NotTo(HaveOccurred())
+			nova := &unstructured.Unstructured{Object: content}
+			nova.SetAPIVersion(GroupVersion.String())
+			nova.SetKind("Nova")
+			fields := []string{"spec", "consoleProxy", "hypervisorTLS"}
+			g.Expect(unstructured.SetNestedMap(nova.Object, tc.block, fields...)).To(Succeed())
+
+			err = c.Create(ctx, nova)
+			if tc.err != "" {
+				g.Expect(err).To(MatchError(ContainSubstring(tc.err)))
+				return
+			}
+			g.Expect(err).NotTo(HaveOccurred())
+			stored, _, err := unstructured.NestedMap(nova.Object, fields...)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(stored).To(Equal(tc.want))
+		})
+	}
 }

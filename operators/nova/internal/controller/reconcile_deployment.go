@@ -615,7 +615,8 @@ func roleOverlayDir(role workloadRole) string {
 // novaWorkloadVolumes returns the volumes and the matching container mounts of
 // one Nova workload: the config files its role reads, the writable state
 // directory [DEFAULT] state_path names, a writable /tmp, and the TLS
-// projections of novaTLSVolumesAndMounts.
+// projections of novaTLSVolumesAndMounts. The console proxy also mounts its client
+// certificate while spec.consoleProxy.hypervisorTLS is set.
 //
 // The config ConfigMap is one object for the whole CR, and every pod mounts it,
 // so the projection is what keeps the roles apart. oslo.config reads every file
@@ -669,6 +670,11 @@ func novaWorkloadVolumes(nova *novav1alpha1.Nova, art configArtifacts,
 	tlsVolumes, tlsMounts := novaTLSVolumesAndMounts(nova)
 	volumes = append(volumes, tlsVolumes...)
 	mounts = append(mounts, tlsMounts...)
+	if role == roleConsoleProxy && nova.Spec.HypervisorTLSIssuer() != nil {
+		volume, mount := vncClientTLSVolumeAndMount(nova)
+		volumes = append(volumes, volume)
+		mounts = append(mounts, mount)
+	}
 	return volumes, mounts
 }
 

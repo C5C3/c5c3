@@ -610,3 +610,23 @@ spec:
             ($error != null): true
             (contains($error, 'tls_enabled is managed via spec.cache.tls')): true
             (contains($error, 'it follows the TLS of the Memcached')): true
+  # An empty spec.consoleProxy.hypervisorTLS.issuerRef.name must be rejected
+  # (MinLength marker).
+  - try:
+    - apply:
+        file: 56-hypervisor-tls-without-issuer-name.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.consoleProxy.hypervisorTLS.issuerRef.name')): true
+            (contains($error, 'should be at least 1 chars long')): true
+  # spec.extraConfig setting [vnc] auth_schemes must be rejected by the
+  # validating webhook: spec.consoleProxy.hypervisorTLS switches it.
+  - try:
+    - apply:
+        file: 57-extraconfig-rejected-vnc-auth.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'auth_schemes is managed via spec.consoleProxy.hypervisorTLS')): true
+            (contains($error, 'lets the proxy open a console in clear text')): true

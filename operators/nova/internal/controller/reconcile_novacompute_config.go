@@ -279,7 +279,8 @@ func novaComputePoolDefaults(cr *novav1alpha1.NovaCompute) map[string]map[string
 			"lock_path": novaLockPath,
 		},
 		// The pod shares the node's network, so a wildcard would open every
-		// instance's console, unauthenticated, on every interface of the node.
+		// instance's console on every interface of the node. Without VNC over TLS
+		// on the host, a console asks its client for nothing.
 		// $my_ip is the node address the pod's environment sets, the one the
 		// console proxy dials through server_proxyclient_address.
 		"vnc": {

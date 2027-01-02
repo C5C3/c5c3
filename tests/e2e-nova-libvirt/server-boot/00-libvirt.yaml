@@ -7,15 +7,21 @@
 # images/libvirt/image.nix, but the lab's manifests under
 # deploy/overlays/metal-stack/hypervisor/ are not reused: they fail the pod on a
 # node without /dev/kvm, wait for the TLS files kvm-node-agent writes, and move
-# libvirtd into a host systemd scope. None of that holds on kind.
+# libvirtd into a host systemd scope. None of that holds on kind, where
+# install-vnc-certificate.sh beside this file writes the VNC files in the
+# agent's place, once the pool has them.
 #
 # libvirtd.conf opens the local socket only, without authentication: the one
 # client is nova-compute, which runs as root and reaches the socket through the
 # node's /run/libvirt.
 #
-# qemu.conf is the lab's file without its two TLS lines. QEMU runs as root
-# because nova-compute creates the instance disk as uid 0, and
-# dynamic_ownership = 0 keeps libvirt from changing the owner of that disk.
+# qemu.conf is the lab's file without the two lines for the TLS of a migration.
+# QEMU runs as root because nova-compute creates the instance disk as uid 0, and
+# dynamic_ownership = 0 keeps libvirt from changing the owner of that disk. The
+# three vnc_tls lines make every VNC display offer TLS alone and demand a client
+# certificate of the console CA, as on the lab. libvirtd refuses to start without
+# the directory they name, hence the hostPath, and QEMU refuses to start a guest
+# without the three files in it.
 # stdio_handler = "file" makes libvirtd write QEMU's log files itself, because
 # the pod runs no virtlogd.
 #
@@ -87,6 +93,9 @@ data:
     dynamic_ownership = 0
     security_driver = "none"
     stdio_handler = "file"
+    vnc_tls = 1
+    vnc_tls_x509_verify = 1
+    vnc_tls_x509_cert_dir = "/etc/pki/libvirt-vnc"
 ---
 apiVersion: apps/v1
 kind: DaemonSet
@@ -141,6 +150,8 @@ spec:
               mountPath: /var/lib/libvirt
             - name: etc-libvirt-qemu
               mountPath: /etc/libvirt/qemu
+            - name: libvirt-vnc
+              mountPath: /etc/pki/libvirt-vnc
             - name: var-lib-nova
               mountPath: /var/lib/nova
               mountPropagation: HostToContainer
@@ -163,6 +174,10 @@ spec:
         - name: etc-libvirt-qemu
           hostPath:
             path: /etc/libvirt/qemu
+            type: DirectoryOrCreate
+        - name: libvirt-vnc
+          hostPath:
+            path: /etc/pki/libvirt-vnc
             type: DirectoryOrCreate
         - name: var-lib-nova
           hostPath:

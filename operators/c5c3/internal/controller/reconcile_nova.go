@@ -365,8 +365,9 @@ func (r *ControlPlaneReconciler) mirrorNovaComputeConfig(
 // handed over; on a managed bus the URL carries a broker user the pass creates for
 // the compute clusters), ensures the two DB-credential chains the nova_api and cell
 // schemas take,
-// generates the metadata shared secret, projects the Nova CR (databases and
-// cache DeepCopied from the resolved backing services, the Keystone endpoint
+// generates the metadata shared secret, creates the CA of the connection between the
+// console proxy and the hypervisors (see reconcileConsoleCA), projects the Nova CR
+// (databases and cache DeepCopied from the resolved backing services, the Keystone endpoint
 // derived top-down through novaKeystoneEndpoint), delivers the compute contract
 // to every mirror target, provisions the hypervisor operator's account and
 // delivers its auth Secret to the same targets while
@@ -377,6 +378,10 @@ func (r *ControlPlaneReconciler) mirrorNovaComputeConfig(
 // folds both children's readiness into NovaReady.
 func (r *ControlPlaneReconciler) reconcileNova(ctx context.Context, cp *c5c3v1alpha1.ControlPlane) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
+
+	// The steps below set NovaReady, so what the last pass left is kept for
+	// reapConsoleCA.
+	converged := conditions.IsTrueAt(cp.Status.Conditions, conditionTypeNovaReady, cp.Generation)
 
 	// spec.services.nova is optional. When unset, this ControlPlane manages no
 	// compute service and reports NovaReady as not-managed so the aggregate Ready
@@ -522,6 +527,12 @@ func (r *ControlPlaneReconciler) reconcileNova(ctx context.Context, cp *c5c3v1al
 	// materialise: the child gates on that itself.
 	if metaRes, halt, err := r.reconcileNovaMetadataSecret(ctx, cp); halt {
 		return metaRes, err
+	}
+
+	// Create the CA the Nova requests the certificates of its console proxy and its
+	// hypervisors from, unless the setting is off.
+	if caRes, halt, err := r.reconcileConsoleCA(ctx, cp); halt {
+		return caRes, err
 	}
 
 	// Resolve the Nova image. spec.services.nova.image overrides the
@@ -730,7 +741,8 @@ func (r *ControlPlaneReconciler) reconcileNova(ctx context.Context, cp *c5c3v1al
 	// switch and the listener absent on the wire, so the nova defaulting webhook
 	// enables the proxy, the standalone default. Both enabled shapes carry the
 	// sized Deployment, which under the Standard profile is the one replica that
-	// webhook would materialize, so the stored child is the same either way.
+	// webhook would materialize, so the stored child is the same either way. Both
+	// name the issuer of the console CA unless the mode is disabled.
 	nv.Spec.ConsoleProxy = novav1alpha1.NovaConsoleProxySpec{}
 	proxy := cp.Spec.Services.Nova.ConsoleProxy
 	if proxy != nil && proxy.Enabled != nil && !*proxy.Enabled {
@@ -743,6 +755,9 @@ func (r *ControlPlaneReconciler) reconcileNova(ctx context.Context, cp *c5c3v1al
 		if proxy != nil {
 			nv.Spec.ConsoleProxy.Enabled = ptr.To(true)
 			nv.Spec.ConsoleProxy.Gateway = proxy.Gateway.DeepCopy()
+		}
+		if cp.Spec.Services.Nova.HypervisorTLSEnabled() {
+			nv.Spec.ConsoleProxy.HypervisorTLS = &novav1alpha1.NovaHypervisorTLSSpec{IssuerRef: consoleCAIssuerRef(cp)}
 		}
 	}
 
@@ -816,6 +831,11 @@ func (r *ControlPlaneReconciler) reconcileNova(ctx context.Context, cp *c5c3v1al
 		return reapRes, rerr
 	}
 
+	// And the console CA, once the connection to the hypervisors uses no TLS.
+	if reapRes, halt, rerr := r.reapConsoleCA(ctx, cp, nv, converged); halt {
+		return reapRes, rerr
+	}
+
 	// The generated metadata shared secret waits for the same verdict once the
 	// ControlPlane names a Secret of its own. The apply above re-pointed the CR,
 	// but the live metadata Deployment sources its env from the generated Secret
@@ -884,8 +904,8 @@ func (r *ControlPlaneReconciler) reconcileNova(ctx context.Context, cp *c5c3v1al
 }
 
 // deleteOrphanedNova removes a previously-projected Nova child, the two
-// DB-credential chains, the generated metadata shared secret, the three messaging
-// Secrets, the external bus URL, the endpoint CA Secret, the KeystoneService
+// DB-credential chains, the generated metadata shared secret, the console CA, the three
+// messaging Secrets, the external bus URL, the endpoint CA Secret, the KeystoneService
 // registration, the hypervisor operator's registration and auth Secret that follow
 // it, and the broker user of the compute clusters on a managed bus, when
 // spec.services.nova is unset AND the ControlPlane has opted in to deletion via
@@ -977,6 +997,11 @@ func (r *ControlPlaneReconciler) deleteOrphanedNova(ctx context.Context, cp *c5c
 		}); err != nil {
 			return err
 		}
+	}
+
+	// The console CA goes after the Nova that requested certificates from it.
+	if err := r.deleteConsoleCA(ctx, cp, certificateAuthorityPlace{client: r.Client, namespace: novaNS}); err != nil {
+		return fmt.Errorf("deleting the console CA: %w", err)
 	}
 
 	// The broker user of the compute clusters. A brownfield bus never had one.

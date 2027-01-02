@@ -1,20 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1808" height="2080" viewBox="0 0 1808 2080" font-family="'IBM Plex Sans', Arial, Helvetica, sans-serif" role="img" aria-label="Control-plane cluster and compute cluster">
+<svg xmlns="http://www.w3.org/2000/svg" width="1808" height="2236" viewBox="0 0 1808 2236" font-family="'IBM Plex Sans', Arial, Helvetica, sans-serif" role="img" aria-label="Control-plane cluster and compute cluster">
 <title>Control-plane cluster and compute cluster</title>
-<rect width="1808" height="2080" fill="#F6F5F1"/>
-<rect x="41.5" y="41.5" width="813" height="1890" rx="18.5" fill="#FDFCF9" stroke="#3A4452" stroke-width="3"/>
+<rect width="1808" height="2236" fill="#F6F5F1"/>
+<rect x="41.5" y="41.5" width="813" height="2020" rx="18.5" fill="#FDFCF9" stroke="#3A4452" stroke-width="3"/>
 <rect x="68" y="62" width="76" height="36" rx="18" fill="#3A4452"/>
 <text x="106" y="88.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">K8s</text>
 <text x="158" y="90.8" font-size="30" font-weight="700" fill="#17202B">Control-plane cluster</text>
 <text x="158" y="123.2" font-size="20" font-weight="400" fill="#55606E">the management cluster, with the Nova children on it</text>
-<rect x="953.5" y="41.5" width="813" height="1890" rx="18.5" fill="#FDFCF9" stroke="#3A4452" stroke-width="3"/>
+<rect x="953.5" y="41.5" width="813" height="2020" rx="18.5" fill="#FDFCF9" stroke="#3A4452" stroke-width="3"/>
 <rect x="980" y="62" width="76" height="36" rx="18" fill="#3A4452"/>
 <text x="1018" y="88.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">K8s</text>
 <text x="1070" y="90.8" font-size="30" font-weight="700" fill="#17202B">Compute cluster {cluster}</text>
-<rect x="64" y="230" width="768" height="1678" rx="12" fill="#F6F5F1" stroke="#7D8794" stroke-width="2"/>
+<rect x="64" y="230" width="768" height="1808" rx="12" fill="#F6F5F1" stroke="#7D8794" stroke-width="2"/>
 <rect x="82" y="247" width="52" height="30" rx="15" fill="#7D8794"/>
 <text x="108" y="269.2" font-size="20" font-weight="700" fill="#FBFAF7" text-anchor="middle">ns</text>
 <text x="148" y="270.64" font-size="24" font-weight="700" fill="#2B3440">{ns}</text>
-<rect x="976" y="330" width="768" height="1578" rx="12" fill="#F6F5F1" stroke="#7D8794" stroke-width="2"/>
+<rect x="976" y="330" width="768" height="1708" rx="12" fill="#F6F5F1" stroke="#7D8794" stroke-width="2"/>
 <rect x="994" y="347" width="52" height="30" rx="15" fill="#7D8794"/>
 <text x="1020" y="369.2" font-size="20" font-weight="700" fill="#FBFAF7" text-anchor="middle">ns</text>
 <text x="1060" y="370.64" font-size="24" font-weight="700" fill="#2B3440">{ns}</text>
@@ -160,7 +160,24 @@
 <polyline points="1680,1674 1716,1674 1716,1820 530.5,1820" fill="none" stroke="#2457C5" stroke-width="3"/>
 <polygon points="520,1820 535,1812.8 535,1827.2" fill="#2457C5"/>
 <text x="1200" y="1811.2" font-size="20" font-weight="400" fill="#2B3440">ssl, node ports, never the relay</text>
-<text x="40" y="1981.2" font-size="20" font-weight="400" fill="#55606E">{cp}: the ControlPlane. {ns}: the Nova namespace, by default also the namespace of the OVN central. {cluster}: the target cluster the pool, the chassis and the agent name.</text>
-<text x="40" y="2007.2" font-size="20" font-weight="400" fill="#55606E">{central}, {chassis}, {agent}, {pool}: the OVNCentral, the OVNChassis, the NeutronMetadataAgent and the NovaCompute.</text>
-<text x="40" y="2033.2" font-size="20" font-weight="400" fill="#55606E">The operators reach the compute cluster through its Kubernetes API. The console proxy's connection to a hypervisor is not drawn.</text>
+<path d="M88 1936 H322 L338 1952 V1984 H88 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
+<polyline points="322,1936 322,1952 338,1952" fill="none" stroke="#B0387F" stroke-width="2"/>
+<text x="213" y="1968.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">{pool}-vnc-{node}</text>
+<text x="88" y="2011.2" font-size="20" font-weight="400" fill="#55606E">issued by cert-manager, one per hypervisor node</text>
+<path d="M1000 1936 H1194 L1210 1952 V1984 H1000 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
+<polyline points="1194,1936 1194,1952 1210,1952" fill="none" stroke="#B0387F" stroke-width="2"/>
+<text x="1105" y="1968.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">tls-vnc-{node}</text>
+<text x="1000" y="2011.2" font-size="20" font-weight="400" fill="#55606E">label nova.openstack.c5c3.io/vnc-certificate-pool</text>
+<polyline points="338,1960 989.5,1960" fill="none" stroke="#B0387F" stroke-width="3"/>
+<polygon points="1000,1960 985,1967.2 985,1952.8" fill="#B0387F"/>
+<text x="354" y="1949.2" font-size="20" font-weight="400" fill="#8A2B63">copied by the nova-operator</text>
+<rect x="1470" y="1943" width="220" height="34" rx="17" fill="#FDFCF9" stroke="#7D8794" stroke-width="2"/>
+<text x="1580" y="1968.64" font-size="24" font-weight="600" fill="#2B3440" text-anchor="middle">kvm-node-agent</text>
+<text x="1470" y="2004.2" font-size="20" font-weight="400" fill="#55606E">installs it on the host</text>
+<polyline points="1210,1960 1459.5,1960" fill="none" stroke="#B0387F" stroke-width="3"/>
+<polygon points="1470,1960 1455,1967.2 1455,1952.8" fill="#B0387F"/>
+<text x="40" y="2111.2" font-size="20" font-weight="400" fill="#55606E">{cp}: the ControlPlane. {ns}: the Nova namespace, by default also the namespace of the OVN central. {cluster}: the target cluster the pool, the chassis and the agent name.</text>
+<text x="40" y="2137.2" font-size="20" font-weight="400" fill="#55606E">{central}, {chassis}, {agent}, {pool}: the OVNCentral, the OVNChassis, the NeutronMetadataAgent and the NovaCompute. {node}: a hypervisor node.</text>
+<text x="40" y="2163.2" font-size="20" font-weight="400" fill="#55606E">The operators reach the compute cluster through its Kubernetes API. The console proxy's connection to a hypervisor is not drawn.</text>
+<text x="40" y="2189.2" font-size="20" font-weight="400" fill="#55606E">kvm-node-agent runs in a namespace of its own and reads tls-vnc-{node} from {ns}, which its variable VNC_TLS_NAMESPACE names.</text>
 </svg>

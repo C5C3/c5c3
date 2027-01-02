@@ -22,10 +22,13 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	esov1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	. "github.com/onsi/gomega"
@@ -50,6 +53,7 @@ import (
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commontestutil "github.com/c5c3/cobaltcore/internal/common/testutil"
+	commonenvtest "github.com/c5c3/cobaltcore/internal/common/testutil/envtest"
 	"github.com/c5c3/cobaltcore/internal/common/testutil/simulators"
 	"github.com/c5c3/cobaltcore/internal/common/testutil/timing"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
@@ -164,9 +168,11 @@ func registerNovaController(mgr ctrl.Manager, mcMgr mcmanager.Manager,
 // registerNovaComputeController wires the NovaCompute reconciler onto mgr
 // through its production watch chain, with resolver as the target-cluster
 // resolver and api standing in for Keystone and the Nova API. Nodes and pods
-// are read through the manager's API reader, as in main.go.
+// are read through the manager's API reader, as in main.go. Each of
+// reconcilerOpts is applied as in registerNovaController.
 func registerNovaComputeController(mgr ctrl.Manager, mcMgr mcmanager.Manager,
 	resolver commonmulticluster.ClusterResolver, api *computeapitest.Fake,
+	reconcilerOpts ...func(*NovaComputeReconciler),
 ) error {
 	opts := bootstrap.TypedControllerOptions[mcreconcile.Request](1)
 	opts.SkipNameValidation = ptr.To(true)
@@ -178,6 +184,9 @@ func registerNovaComputeController(mgr ctrl.Manager, mcMgr mcmanager.Manager,
 		APIReader:  mgr.GetAPIReader(),
 		Resolver:   resolver,
 		HTTPClient: api,
+	}
+	for _, opt := range reconcilerOpts {
+		opt(pool)
 	}
 	return pool.setupWithOptions(mcMgr, opts)
 }
@@ -1286,12 +1295,21 @@ func TestIntegrationNova_UpgradeCycle_ExpandMigrateContract(t *testing.T) {
 	}, eventuallyLongTimeout, pollInterval).Should(Succeed())
 }
 
-// TestIntegrationNovaCompute_ReachesReady drives one node pool to Ready against
-// a real API server. No Nova controller runs here: the Nova's status is written
-// by hand, the way the Nova reconciler would publish it, so the suite exercises
-// the pool alone. envtest runs no DaemonSet controller, so the rollout is
-// completed by the test, and the fake Nova already knows the node's service.
-func TestIntegrationNovaCompute_ReachesReady(t *testing.T) {
+// integrationPool is a NovaCompute that is not created yet, together with what it joins.
+type integrationPool struct {
+	c        client.Client
+	ctx      context.Context
+	api      *computeapitest.Fake
+	nova     *novav1alpha1.Nova
+	pool     *novav1alpha1.NovaCompute
+	nodeName string
+}
+
+// prepareIntegrationPool starts the NovaCompute controller in a namespace with a Nova a
+// pool can join, one node it selects, and the objects it reads. mutate, if set, changes
+// that Nova before it is created.
+func prepareIntegrationPool(t *testing.T, mutate func(*novav1alpha1.Nova)) integrationPool {
+	t.Helper()
 	testutil.SkipIfEnvTestUnavailable(t)
 
 	api := computeapitest.New()
@@ -1313,12 +1331,11 @@ func TestIntegrationNovaCompute_ReachesReady(t *testing.T) {
 	// namespace to keep them apart from any other test's.
 	nodeName := "compute-" + ns
 	poolLabel := map[string]string{"openstack.c5c3.io/nova-compute-pool": ns}
-	// The service registers before Nova maps its host, so the pool runs the
-	// host discovery first.
-	api.AddService(nodeName, "enabled", "up")
-	api.SetHostMapped(nodeName, false)
 
 	nova := integrationNovaCR(integrationNovaName, ns, nil)
+	if mutate != nil {
+		mutate(nova)
+	}
 	g.Expect(c.Create(ctx, nova)).To(Succeed())
 	nova.Status.InstalledRelease = integrationInitialRelease
 	nova.Status.ComputeConfigSecretRef = &corev1.LocalObjectReference{Name: computeConfigSecretName(nova)}
@@ -1361,6 +1378,24 @@ func TestIntegrationNovaCompute_ReachesReady(t *testing.T) {
 			NodeSelector: poolLabel,
 		},
 	}
+	return integrationPool{c: c, ctx: ctx, api: api, nova: nova, pool: pool, nodeName: nodeName}
+}
+
+// TestIntegrationNovaCompute_ReachesReady drives one node pool to Ready against
+// a real API server. No Nova controller runs here: the Nova's status is written
+// by hand, the way the Nova reconciler would publish it, so the suite exercises
+// the pool alone. envtest runs no DaemonSet controller, so the rollout is
+// completed by the test, and the fake Nova already knows the node's service.
+func TestIntegrationNovaCompute_ReachesReady(t *testing.T) {
+	it := prepareIntegrationPool(t, nil)
+	c, ctx, api, nova, pool, nodeName := it.c, it.ctx, it.api, it.nova, it.pool, it.nodeName
+	g := NewGomegaWithT(t)
+	ns := pool.Namespace
+
+	// The service registers before Nova maps its host, so the pool runs the
+	// host discovery first.
+	api.AddService(nodeName, "enabled", "up")
+	api.SetHostMapped(nodeName, false)
 	g.Expect(c.Create(ctx, pool)).To(Succeed())
 
 	poolKey := client.ObjectKeyFromObject(pool)
@@ -1446,6 +1481,144 @@ func TestIntegrationNovaCompute_ReachesReady(t *testing.T) {
 		g.Eventually(annotation, 10*time.Second, pollInterval).ShouldNot(Or(BeEmpty(), Equal(last)),
 			"rotation %d: the Secret wakes the pool", i)
 	}
+}
+
+// TestIntegrationNovaCompute_DeliversVNCCertificates drives the certificate of one
+// hypervisor to the Secret its agent reads. envtest runs neither cert-manager nor a
+// kubelet, so the test writes the pod, the issued Secret and the status of the
+// Certificate.
+func TestIntegrationNovaCompute_DeliversVNCCertificates(t *testing.T) {
+	it := prepareIntegrationPool(t, func(nova *novav1alpha1.Nova) {
+		nova.Spec.ConsoleProxy.HypervisorTLS = hypervisorTLSNova().Spec.ConsoleProxy.HypervisorTLS
+	})
+	c, ctx, nova, pool, nodeName := it.c, it.ctx, it.nova, it.pool, it.nodeName
+	g := NewGomegaWithT(t)
+	it.api.AddService(nodeName, "enabled", "up")
+
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "pool-it-pod", Namespace: pool.Namespace, Labels: novaComputeSelectorLabels(pool)},
+		Spec: corev1.PodSpec{
+			NodeName:   nodeName,
+			Containers: []corev1.Container{{Name: "nova-compute", Image: "ghcr.io/c5c3/nova-compute:it"}},
+		},
+	}
+	g.Expect(c.Create(ctx, pod)).To(Succeed())
+	pod.Status.Phase = corev1.PodRunning
+	pod.Status.HostIP = "192.0.2.7"
+	pod.Status.HostIPs = []corev1.HostIP{{IP: "192.0.2.7"}, {IP: "2001:db8::7"}}
+	g.Expect(c.Status().Update(ctx, pod)).To(Succeed())
+	g.Expect(c.Create(ctx, pool)).To(Succeed())
+
+	reason := func() string {
+		got := &novav1alpha1.NovaCompute{}
+		if err := c.Get(ctx, client.ObjectKeyFromObject(pool), got); err != nil {
+			return err.Error()
+		}
+		if cond := meta.FindStatusCondition(got.Status.Conditions, conditionTypeVNCCertificatesReady); cond != nil {
+			return cond.Reason
+		}
+		return ""
+	}
+	certKey := client.ObjectKey{Namespace: pool.Namespace, Name: "pool-it-vnc-" + nodeName}
+	cert := &certmanagerv1.Certificate{}
+	eventuallyExists(t, ctx, c, certKey, cert, "the VNC server Certificate", eventuallyTimeout)
+	g.Expect(metav1.IsControlledBy(cert, nova)).To(BeTrue())
+	g.Expect(cert.Spec.IPAddresses).To(Equal([]string{"192.0.2.7", "2001:db8::7"}))
+	g.Eventually(reason, eventuallyTimeout, pollInterval).Should(Equal(conditionReasonCertificatePending))
+
+	ca := newTestCA(t, "console", nil)
+	issued := ca.issue(t, nodeName, time.Hour)
+	issued.Name, issued.Namespace = certKey.Name, certKey.Namespace
+	issued.Annotations[certmanagerv1.CertificateNameKey] = certKey.Name
+	issued.Labels = cert.Spec.SecretTemplate.Labels
+	g.Expect(c.Create(ctx, issued)).To(Succeed())
+	g.Expect(simulators.SimulateCertificateReady(ctx, c, certKey)).To(Succeed())
+
+	copied := &corev1.Secret{}
+	copyKey := client.ObjectKey{Namespace: pool.Namespace, Name: "tls-vnc-" + nodeName}
+	eventuallyExists(t, ctx, c, copyKey, copied, "the copy for the agent", eventuallyLongTimeout)
+	g.Expect(copied.Data).To(Equal(issued.Data))
+	g.Eventually(reason, eventuallyTimeout, pollInterval).Should(Equal(conditionReasonCertificatesDelivered))
+
+	// eventuallyTimeout is shorter than RequeueComputeServicePolling, so only the watch on
+	// the owned Secrets brings the copy back in time.
+	t.Run("a deleted copy comes back", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		former := copied.UID
+		g.Expect(c.Delete(ctx, copied)).To(Succeed())
+		g.Eventually(func(ig Gomega) {
+			again := &corev1.Secret{}
+			ig.Expect(c.Get(ctx, copyKey, again)).To(Succeed())
+			ig.Expect(again.UID).NotTo(Equal(former))
+		}, eventuallyTimeout, pollInterval).Should(Succeed())
+	})
+
+	// Nothing wakes the pool for a renewal: its poll of Nova does, and here a change of
+	// its spec.
+	t.Run("a reissued certificate reaches the copy", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		issued.Data = ca.issue(t, nodeName, 2*time.Hour).Data
+		g.Expect(c.Update(ctx, issued)).To(Succeed())
+		got := &novav1alpha1.NovaCompute{}
+		g.Expect(c.Get(ctx, client.ObjectKeyFromObject(pool), got)).To(Succeed())
+		patch := client.MergeFrom(got.DeepCopy())
+		got.Spec.NodeSelector = map[string]string{"openstack.c5c3.io/nova-compute-pool": pool.Namespace, zoneLabel: "az-it"}
+		g.Expect(c.Patch(ctx, got, patch)).To(Succeed())
+		g.Eventually(func() map[string][]byte {
+			current := &corev1.Secret{}
+			if err := c.Get(ctx, copyKey, current); err != nil {
+				return nil
+			}
+			return current.Data
+		}, eventuallyTimeout, pollInterval).Should(Equal(issued.Data))
+	})
+}
+
+// TestIntegrationNovaCompute_StartsWithoutCertManager runs the pool controller on a
+// cluster without cert-manager, which a Nova without spec.consoleProxy.hypervisorTLS
+// does not need.
+func TestIntegrationNovaCompute_StartsWithoutCertManager(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+
+	crdDir, webhookDir := multiclusterNovaPaths(t)
+	crdDirs := slices.DeleteFunc(append([]string{crdDir}, commonenvtest.CommonFakeCRDDirs()...), func(dir string) bool {
+		return filepath.Base(dir) == "cert-manager"
+	})
+	g.Expect(crdDirs).To(HaveLen(len(commonenvtest.CommonFakeCRDDirs())), "one directory holds the cert-manager CRDs")
+
+	var compute *NovaComputeReconciler
+	c, ctx, _ := commonenvtest.StartManagedEnvTest(t, commonenvtest.ManagedEnvTestConfig{
+		Name: "Nova without cert-manager",
+		Scheme: commonenvtest.BuildScheme(append(commonenvtest.CommonExternalSchemes(),
+			novav1alpha1.AddToScheme)...),
+		CRDDirectoryPaths: crdDirs,
+		WebhookDir:        webhookDir,
+		RegisterWebhooks:  registerNovaWebhooks,
+		RegisterController: func(mgr ctrl.Manager) error {
+			mcMgr, err := mcmanager.WithMultiCluster(mgr, nil)
+			if err != nil {
+				return err
+			}
+			return registerNovaComputeController(mgr, mcMgr, nil, computeapitest.New(),
+				func(r *NovaComputeReconciler) { compute = r })
+		},
+	})
+	g.Expect(compute.certManagerAvailable).To(BeFalse())
+
+	pool := &novav1alpha1.NovaCompute{
+		ObjectMeta: metav1.ObjectMeta{Name: "pool-it", Namespace: createTestNamespace(t, ctx, c)},
+		Spec: novav1alpha1.NovaComputeSpec{
+			NovaRef:      novav1alpha1.NovaRef{Name: integrationNovaName},
+			NodeSelector: map[string]string{"openstack.c5c3.io/nova-compute-pool": "it"},
+		},
+	}
+	g.Expect(c.Create(ctx, pool)).To(Succeed())
+	g.Eventually(func(ig Gomega) {
+		got := &novav1alpha1.NovaCompute{}
+		ig.Expect(c.Get(ctx, client.ObjectKeyFromObject(pool), got)).To(Succeed())
+		ig.Expect(got.Status.ObservedGeneration).To(Equal(got.Generation))
+	}, eventuallyTimeout, pollInterval).Should(Succeed(), "the controller reconciles the pool")
 }
 
 func TestIntegration_DatabaseTLS_FollowsTheMariaDB(t *testing.T) {

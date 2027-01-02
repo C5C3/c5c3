@@ -601,6 +601,7 @@ func TestSubConditionTypes_PinsTheAggregatedVocabulary(t *testing.T) {
 		"DatabaseReady",
 		"DatabaseTLSReady",
 		"CacheTLSReady",
+		"HypervisorTLSReady",
 		"ConductorReady",
 		"SchedulerReady",
 		"MetadataReady",

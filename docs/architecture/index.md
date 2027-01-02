@@ -135,7 +135,11 @@ same cluster or on a compute cluster
 ([Connect a Compute Cluster](../guides/nova/connect-a-compute-cluster.md)).
 By default, the connections to the MariaDB, Memcached, and RabbitMQ it creates
 use TLS with certificates of the
-[certificate authority of the ControlPlane](../reference/c5c3/controlplane-crd.md#certificateauthorityspec). See
+[certificate authority of the ControlPlane](../reference/c5c3/controlplane-crd.md#certificateauthorityspec).
+The console proxy of Nova reaches the VNC servers on the hypervisors over TLS too, with
+certificates of a
+[second CA](../reference/c5c3/controlplane-crd.md#hypervisortlsspec) that signs for that
+connection alone. See
 [ControlPlane Reconciler Architecture](../reference/c5c3/controlplane-reconciler.md).
 
 ## Secret flow

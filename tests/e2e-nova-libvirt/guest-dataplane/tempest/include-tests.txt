@@ -18,3 +18,9 @@ tempest.scenario.test_server_basic_ops.TestServerBasicOps.test_server_basic_ops
 tempest.scenario.test_server_advanced_ops.TestServerAdvancedOps.test_server_sequence_suspend_resume
 tempest.scenario.test_server_volume_attachment.TestServerVolumeAttachmentScenario.test_server_detach_rules
 tempest.scenario.test_server_volume_attachment.TestServerVolumeAttachScenarioOldVersion.test_old_versions_reject
+
+# The noVNC test, which reads the greeting of the guest's VNC display through
+# the console proxy. The fake driver of the nova Tempest suites has no display,
+# so those suites leave it out. The pattern also selects test_novnc_bad_token,
+# which the verdict of the suite does not ask for.
+tempest.api.compute.servers.test_novnc.NoVNCConsoleTestJSON.test_novnc

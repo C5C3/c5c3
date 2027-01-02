@@ -30,9 +30,10 @@ import (
 )
 
 const (
-	// The lifetime and the key of the internal CA are those of the database CA in
-	// deploy/bases/tls/db-ca-issuer.yaml: three years, renewed 30 days ahead.
-	internalCADuration    = "26280h"
+	// The lifetime and the key of the internal CA and of the console CA are those of the
+	// database CA in deploy/bases/tls/db-ca-issuer.yaml: three years. The internal CA is
+	// renewed 30 days ahead like that one, the console CA earlier (consoleCARenewBefore).
+	caDuration            = "26280h"
 	internalCARenewBefore = "720h"
 
 	// The annotations cert-manager writes on a Secret it issues: the Certificate it
@@ -221,29 +222,29 @@ func applyBootstrapIssuerSpec(u *unstructured.Unstructured) {
 	_ = unstructured.SetNestedMap(u.Object, map[string]any{"selfSigned": map[string]any{}}, "spec")
 }
 
-// applyInternalCAIssuerSpec makes u an issuer that signs with the key pair of the
-// internal CA in the Secret of the same namespace.
-func applyInternalCAIssuerSpec(u *unstructured.Unstructured, secretName string) {
+// applyCAIssuerSpec makes u an issuer that signs with the key pair of a CA of
+// the ControlPlane, in the Secret secretName of the same namespace.
+func applyCAIssuerSpec(u *unstructured.Unstructured, secretName string) {
 	_ = unstructured.SetNestedMap(u.Object, map[string]any{"ca": map[string]any{"secretName": secretName}}, "spec")
 }
 
-// applyInternalCACertificateSpec sets the desired spec of the Certificate of the
-// internal CA. The private key is kept across renewals, so a renewed CA
-// certificate verifies every certificate the previous one signed.
-func applyInternalCACertificateSpec(u *unstructured.Unstructured, cp *c5c3v1alpha1.ControlPlane) {
-	name := internalCAName(cp)
+// applyCACertificateSpec sets the desired spec of the Certificate of a CA of
+// the ControlPlane, which the Issuer bootstrap signs into the Secret name. The private
+// key is kept across renewals, so a renewed CA certificate verifies every certificate
+// the previous one signed.
+func applyCACertificateSpec(u *unstructured.Unstructured, name, bootstrap, renewBefore string) {
 	_ = unstructured.SetNestedField(u.Object, name, "spec", "secretName")
 	_ = unstructured.SetNestedField(u.Object, cutCommonName(name), "spec", "commonName")
 	_ = unstructured.SetNestedField(u.Object, true, "spec", "isCA")
-	_ = unstructured.SetNestedField(u.Object, internalCADuration, "spec", "duration")
-	_ = unstructured.SetNestedField(u.Object, internalCARenewBefore, "spec", "renewBefore")
+	_ = unstructured.SetNestedField(u.Object, caDuration, "spec", "duration")
+	_ = unstructured.SetNestedField(u.Object, renewBefore, "spec", "renewBefore")
 	_ = unstructured.SetNestedMap(u.Object, map[string]any{
 		"algorithm":      "ECDSA",
 		"size":           int64(256),
 		"rotationPolicy": "Never",
 	}, "spec", "privateKey")
 	_ = unstructured.SetNestedMap(u.Object, map[string]any{
-		"name": internalCABootstrapIssuerName(cp),
+		"name": bootstrap,
 		"kind": commonv1.IssuerKind,
 	}, "spec", "issuerRef")
 }
@@ -260,21 +261,31 @@ func applyCAProbeCertificateSpec(u *unstructured.Unstructured, cp *c5c3v1alpha1.
 	_ = unstructured.SetNestedMap(u.Object, map[string]any{"name": issuer.Name, "kind": issuer.Kind}, "spec", "issuerRef")
 }
 
+// ensureCA creates a CA in place: the self-signed Issuer bootstrap, the CA Certificate
+// it signs, and the Issuer that signs with the key pair of that Certificate. The
+// Certificate, its Secret and the last Issuer share name.
+func (r *ControlPlaneReconciler) ensureCA(
+	ctx context.Context, cp *c5c3v1alpha1.ControlPlane, place certificateAuthorityPlace, name, bootstrap, renewBefore string,
+) error {
+	if err := r.ensureCertManagerObject(ctx, place.client, cp,
+		certManagerObject(issuerGVK, place.namespace, bootstrap), applyBootstrapIssuerSpec); err != nil {
+		return err
+	}
+	if err := r.ensureCertManagerObject(ctx, place.client, cp, certManagerObject(certificateGVK, place.namespace, name),
+		func(u *unstructured.Unstructured) { applyCACertificateSpec(u, name, bootstrap, renewBefore) }); err != nil {
+		return err
+	}
+	return r.ensureCertManagerObject(ctx, place.client, cp, certManagerObject(issuerGVK, place.namespace, name),
+		func(u *unstructured.Unstructured) { applyCAIssuerSpec(u, name) })
+}
+
 // ensureInternalCA creates the internal CA in cp's own namespace on the management
-// cluster and returns its issued Secret: a self-signed bootstrap Issuer, the CA
-// Certificate it signs, and the Issuer the certificates of cp are requested from.
+// cluster and returns its issued Secret. The certificates of cp are requested from its
+// Issuer.
 func (r *ControlPlaneReconciler) ensureInternalCA(ctx context.Context, cp *c5c3v1alpha1.ControlPlane) (*corev1.Secret, error) {
 	name := internalCAName(cp)
-	if err := r.ensureCertManagerObject(ctx, r.Client, cp,
-		certManagerObject(issuerGVK, cp.Namespace, internalCABootstrapIssuerName(cp)), applyBootstrapIssuerSpec); err != nil {
-		return nil, err
-	}
-	if err := r.ensureCertManagerObject(ctx, r.Client, cp, certManagerObject(certificateGVK, cp.Namespace, name),
-		func(u *unstructured.Unstructured) { applyInternalCACertificateSpec(u, cp) }); err != nil {
-		return nil, err
-	}
-	if err := r.ensureCertManagerObject(ctx, r.Client, cp, certManagerObject(issuerGVK, cp.Namespace, name),
-		func(u *unstructured.Unstructured) { applyInternalCAIssuerSpec(u, name) }); err != nil {
+	if err := r.ensureCA(ctx, cp, certificateAuthorityPlace{client: r.Client, namespace: cp.Namespace},
+		name, internalCABootstrapIssuerName(cp), internalCARenewBefore); err != nil {
 		return nil, err
 	}
 
@@ -404,7 +415,7 @@ func (r *ControlPlaneReconciler) deleteInternalCA(
 			return err
 		}
 	}
-	return r.deleteCertificateWithSecret(ctx, cp, name)
+	return r.deleteCertificateWithSecret(ctx, cp, places[0], name)
 }
 
 // deleteCACopy deletes what distributeTrustBundle adds to a place beside the bundle:
@@ -421,16 +432,24 @@ func (r *ControlPlaneReconciler) deleteCACopy(
 	)
 }
 
-// deleteCertificateWithSecret deletes the Certificate name in cp's own namespace
-// and then the Secret it was issued into. cert-manager writes no owner reference
-// on that Secret, so nothing else collects it. A Secret of that name without the
-// annotation cert-manager marks its Certificate with is somebody else's and stays.
-func (r *ControlPlaneReconciler) deleteCertificateWithSecret(ctx context.Context, cp *c5c3v1alpha1.ControlPlane, name string) error {
-	if err := r.deleteOwnedIn(ctx, r.Client, cp, certManagerObject(certificateGVK, cp.Namespace, name)); err != nil {
+// deleteCertificateWithSecret deletes the Certificate name in place and then the
+// Secret it was issued into. cert-manager writes no owner reference on that Secret, so
+// nothing else collects it. A Secret of that name without the annotation cert-manager
+// marks its Certificate with is somebody else's and stays, and so does the Secret of a
+// Certificate that cp does not own.
+func (r *ControlPlaneReconciler) deleteCertificateWithSecret(
+	ctx context.Context, cp *c5c3v1alpha1.ControlPlane, place certificateAuthorityPlace, name string,
+) error {
+	foreign := false
+	if err := r.deleteIn(ctx, place.client, certManagerObject(certificateGVK, place.namespace, name),
+		func(live client.Object) bool {
+			foreign = !isControlPlaneChild(live, cp)
+			return !foreign
+		}); err != nil || foreign {
 		return err
 	}
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cp.Namespace}}
-	return r.deleteIn(ctx, r.Client, secret, func(live client.Object) bool {
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: place.namespace}}
+	return r.deleteIn(ctx, place.client, secret, func(live client.Object) bool {
 		return live.GetAnnotations()[certificateNameAnnotation] == name
 	})
 }
@@ -535,7 +554,7 @@ func (r *ControlPlaneReconciler) distributeTrustBundle(
 			return fmt.Errorf("copying the CA Secret %q to %s: %w", caName, place, err)
 		}
 		if err := r.ensureCertManagerObject(ctx, place.client, cp, certManagerObject(issuerGVK, place.namespace, caName),
-			func(u *unstructured.Unstructured) { applyInternalCAIssuerSpec(u, caName) }); err != nil {
+			func(u *unstructured.Unstructured) { applyCAIssuerSpec(u, caName) }); err != nil {
 			return fmt.Errorf("creating the Issuer of the CA in %s: %w", place, err)
 		}
 	}
@@ -678,7 +697,7 @@ func (r *ControlPlaneReconciler) provideCertificateAuthority(
 		if issuer != nil {
 			err = r.deleteInternalCA(ctx, cp, places)
 		} else {
-			err = r.deleteCertificateWithSecret(ctx, cp, caProbeCertificateName(cp))
+			err = r.deleteCertificateWithSecret(ctx, cp, places[0], caProbeCertificateName(cp))
 		}
 		if err != nil {
 			return nil, err

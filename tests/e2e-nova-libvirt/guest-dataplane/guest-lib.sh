@@ -467,6 +467,9 @@ gl_dump() {
     echo "=== $kind ==="
     kubectl get "$kind" -n "$NAMESPACE" -o yaml 2>&1 || true
   done
+  echo "=== VNC certificates ==="
+  kubectl get certificates.cert-manager.io,issuers.cert-manager.io -n "$NAMESPACE" -o wide 2>&1 |
+    grep -E 'NAME|nova-pool|pool-libvirt' || true
   for pod in $(kubectl get pod -n "$NAMESPACE" -o name \
     -l app.kubernetes.io/name=libvirt-e2e 2>/dev/null || true); do
     echo "=== $pod ==="
@@ -569,7 +572,7 @@ for test in ids:
         print(f"FAIL: Tempest failed {test}: {message}")
         rc = 1
 if rc == 0:
-    print(f"OK: Tempest passed the {len(ids)} scenario tests, none skipped")
+    print(f"OK: Tempest passed the {len(ids)} tests, none skipped")
 sys.exit(rc)
 PY
 }

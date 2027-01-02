@@ -15,6 +15,8 @@ dependencies:
 annotations:
   artifacthub.io/prerelease: "true"
   artifacthub.io/changes: |
+    - kind: added
+      description: "spec.consoleProxy.hypervisorTLS names a cert-manager Issuer and makes the console proxy connect to the hypervisors over mutual TLS only. The Nova requests the client certificate of the proxy, and each NovaCompute writes the server certificate of every node into the Secret tls-vnc-<node> for the kvm-node-agent. A console opens only on a guest that was started on a host with vnc_tls = 1. extraConfig refuses auth_schemes, vencrypt_client_key, vencrypt_client_cert and vencrypt_ca_certs of [vnc]. A Nova without the block keeps the connection without TLS. Read docs/guides/day-2-operations.md first"
     - kind: changed
       description: "spec.cache.clusterRef without a tls block takes TLS from the Memcached and no longer connects in clear text. A Memcached without spec.security.tls stops the resource with reason CacheServesNoTLS until it serves TLS or spec.cache.tls.mode is disabled. A clusterRef without a Memcached stops the resource with reason WaitingForCache, and a backend that cannot speak TLS with reason CacheBackendWithoutTLS. extraConfig refuses tls_enabled and tls_cafile of [cache] and use_oslo_cache of [keystone_authtoken] in a new value and no longer renders a stored one while the connection uses TLS. Read docs/guides/day-2-operations.md first"
     - kind: added

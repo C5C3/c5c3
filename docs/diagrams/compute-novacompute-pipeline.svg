@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1808" height="1170" viewBox="0 0 1808 1170" font-family="'IBM Plex Sans', Arial, Helvetica, sans-serif" role="img" aria-label="Pipeline of the NovaCompute controller">
+<svg xmlns="http://www.w3.org/2000/svg" width="1808" height="1284" viewBox="0 0 1808 1284" font-family="'IBM Plex Sans', Arial, Helvetica, sans-serif" role="img" aria-label="Pipeline of the NovaCompute controller">
 <title>Pipeline of the NovaCompute controller</title>
-<rect width="1808" height="1170" fill="#F6F5F1"/>
-<rect x="100" y="40" width="1290" height="856" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
+<rect width="1808" height="1284" fill="#F6F5F1"/>
+<rect x="100" y="40" width="1290" height="970" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
 <text x="119" y="79.36" font-size="26" font-weight="700" fill="#2B3440">Pipeline</text>
 <text x="119" y="111.2" font-size="20" font-weight="400" fill="#55606E">one entry after another; the first that returns a requeue or an error ends the pass</text>
 <circle cx="50" cy="178" r="10" fill="#17202B"/>
@@ -30,34 +30,41 @@
 <rect x="240" y="518" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
 <text x="375" y="554.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">ComputeVPA</text>
 <text x="530" y="553.2" font-size="20" font-weight="400" fill="#55606E">sets VPAReady</text>
-<polyline points="375,574 375,599.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="375,610 367.8,595 382.2,595" fill="#3A4452"/>
-<rect x="240" y="610" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="375" y="646.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Aggregates</text>
-<text x="530" y="645.2" font-size="20" font-weight="400" fill="#55606E">sets AggregatesReady</text>
-<polyline points="375,666 375,702.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="375,713 367.8,698 382.2,698" fill="#3A4452"/>
-<rect x="240" y="713" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="375" y="749.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Services</text>
-<text x="530" y="722.2" font-size="20" font-weight="400" fill="#55606E">sets ServicesReady</text>
-<text x="530" y="748.2" font-size="20" font-weight="400" fill="#55606E">hands its poll of Nova to Traits</text>
-<text x="530" y="774.2" font-size="20" font-weight="400" fill="#55606E">never ends the pass</text>
-<polyline points="375,769 375,805.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="375,816 367.8,801 382.2,801" fill="#3A4452"/>
-<rect x="240" y="816" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="375" y="852.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Traits</text>
-<text x="530" y="838.2" font-size="20" font-weight="400" fill="#55606E">sets TraitsReady</text>
-<text x="530" y="864.2" font-size="20" font-weight="400" fill="#55606E">returns the shorter of its requeue and the poll</text>
-<rect x="1330" y="936" width="220" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="1440" y="972.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">updateStatus</text>
-<text x="1330" y="1021.2" font-size="20" font-weight="400" fill="#55606E">aggregates Ready from the sub-conditions</text>
-<text x="1330" y="1047.2" font-size="20" font-weight="400" fill="#55606E">writes the status only when it changed</text>
-<polyline points="375,872 375,964 1319.5,964" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="1330,964 1315,971.2 1315,956.8" fill="#3A4452"/>
-<text x="820" y="947.2" font-size="20" font-weight="400" fill="#2B3440">every entry returned zero</text>
-<polyline points="1390,178 1440,178 1440,925.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="1440,936 1432.8,921 1447.2,921" fill="#3A4452"/>
+<polyline points="375,574 375,610.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,621 367.8,606 382.2,606" fill="#3A4452"/>
+<rect x="240" y="621" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="375" y="657.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">VNCCertificates</text>
+<text x="530" y="630.2" font-size="20" font-weight="400" fill="#55606E">sets VNCCertificatesReady</text>
+<text x="530" y="656.2" font-size="20" font-weight="400" fill="#55606E">hands its poll for a certificate to Traits</text>
+<text x="530" y="682.2" font-size="20" font-weight="400" fill="#55606E">its poll never ends the pass</text>
+<polyline points="375,677 375,713.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,724 367.8,709 382.2,709" fill="#3A4452"/>
+<rect x="240" y="724" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="375" y="760.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Aggregates</text>
+<text x="530" y="759.2" font-size="20" font-weight="400" fill="#55606E">sets AggregatesReady</text>
+<polyline points="375,780 375,816.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,827 367.8,812 382.2,812" fill="#3A4452"/>
+<rect x="240" y="827" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="375" y="863.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Services</text>
+<text x="530" y="836.2" font-size="20" font-weight="400" fill="#55606E">sets ServicesReady</text>
+<text x="530" y="862.2" font-size="20" font-weight="400" fill="#55606E">hands its poll of Nova to Traits</text>
+<text x="530" y="888.2" font-size="20" font-weight="400" fill="#55606E">never ends the pass</text>
+<polyline points="375,883 375,919.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,930 367.8,915 382.2,915" fill="#3A4452"/>
+<rect x="240" y="930" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="375" y="966.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Traits</text>
+<text x="530" y="952.2" font-size="20" font-weight="400" fill="#55606E">sets TraitsReady</text>
+<text x="530" y="978.2" font-size="20" font-weight="400" fill="#55606E">returns the shortest of its requeue and the two polls</text>
+<rect x="1330" y="1050" width="220" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="1440" y="1086.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">updateStatus</text>
+<text x="1330" y="1135.2" font-size="20" font-weight="400" fill="#55606E">aggregates Ready from the sub-conditions</text>
+<text x="1330" y="1161.2" font-size="20" font-weight="400" fill="#55606E">writes the status only when it changed</text>
+<polyline points="375,986 375,1078 1319.5,1078" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="1330,1078 1315,1085.2 1315,1070.8" fill="#3A4452"/>
+<text x="820" y="1061.2" font-size="20" font-weight="400" fill="#2B3440">every entry returned zero</text>
+<polyline points="1390,178 1440,178 1440,1039.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="1440,1050 1432.8,1035 1447.2,1035" fill="#3A4452"/>
 <text x="1456" y="237.2" font-size="20" font-weight="400" fill="#2B3440">first requeue or error</text>
-<text x="40" y="1097.2" font-size="20" font-weight="400" fill="#55606E">A step label is the sub_reconciler value of the operator's metrics.</text>
-<text x="40" y="1123.2" font-size="20" font-weight="400" fill="#55606E">There is no parallel group: every step runs in order.</text>
+<text x="40" y="1211.2" font-size="20" font-weight="400" fill="#55606E">A step label is the sub_reconciler value of the operator's metrics.</text>
+<text x="40" y="1237.2" font-size="20" font-weight="400" fill="#55606E">There is no parallel group: every step runs in order.</text>
 </svg>

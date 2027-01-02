@@ -15,8 +15,9 @@
 # for TLS on the node's address, and libvirtd.sh moves it into a host scope
 # and hands its host PID to the two host units. It mounts the host's systemd
 # runtime directory (its private socket and /run/systemd/system) and D-Bus
-# socket for that, and the host's /etc/pki/{CA,libvirt,qemu}, where
-# kvm-node-agent writes the TLS files, read-only.
+# socket for that, and the host's /etc/pki/{CA,libvirt,qemu,libvirt-vnc}, where
+# kvm-node-agent writes the TLS files, read-only. QEMU opens the files of its
+# VNC display through the same mount.
 #
 # OnDelete: a rollout would restart libvirtd under running migrations. No
 # liveness probe either: a restart on a slow answer would interrupt them. The
@@ -147,6 +148,9 @@ spec:
             - name: pki-qemu
               mountPath: /etc/pki/qemu
               readOnly: true
+            - name: pki-libvirt-vnc
+              mountPath: /etc/pki/libvirt-vnc
+              readOnly: true
             - name: dev
               mountPath: /dev
             - name: sys-fs-cgroup
@@ -217,6 +221,10 @@ spec:
         - name: pki-qemu
           hostPath:
             path: /etc/pki/qemu
+            type: DirectoryOrCreate
+        - name: pki-libvirt-vnc
+          hostPath:
+            path: /etc/pki/libvirt-vnc
             type: DirectoryOrCreate
         - name: dev
           hostPath:

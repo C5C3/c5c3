@@ -165,10 +165,9 @@ does not skip `server-boot`.
 #### server-boot
 
 `server-boot` brings up the stack of `compute-node-pool` from that suite's own
-fixtures `00` to `11`, which it applies by path, and runs the boot and delete
-Jobs `15` and `16` the same way. Its three files of its own are
-`00-libvirt.yaml`, `01-novacompute-libvirt.yaml` and `chainsaw-test.yaml`.
-libvirtd runs in the DaemonSet `libvirt-e2e` from `ghcr.io/c5c3/libvirt:latest`,
+fixtures `00` to `11` and `21`, which it applies by path, and runs the boot and
+delete Jobs `15` and `16` the same way. Its own fixtures are `00-libvirt.yaml`
+and `01-novacompute-libvirt.yaml`. libvirtd runs in the DaemonSet `libvirt-e2e` from `ghcr.io/c5c3/libvirt:latest`,
 privileged, in the node's network namespace, with the node's `/run/libvirt`
 and `/var/lib/nova` shared with the pool's pod. The pool `pool-libvirt` sets
 `virtType: qemu` and no `spec.extraConfig`, so nova-compute runs
@@ -188,6 +187,15 @@ They run it again in the cleanup that deletes the DaemonSet.
 QEMU sees the NFS share nova-compute mounts below it when it attaches a
 volume.
 
+The `qemu.conf` of the DaemonSet turns on TLS for the VNC displays, with the
+three lines the lab uses. kind runs no kvm-node-agent, so
+`server-boot/install-vnc-certificate.sh` installs the certificate of the node
+in the agent's place: it waits for the Secret `tls-vnc-<node>`, writes its three
+entries to `/etc/pki/libvirt-vnc` on the node through the `libvirt-e2e` pod, and
+runs `virsh domdisplay-reload` for every running domain. Both suites run it once
+the pool is `Ready` and before the first server boots, because QEMU does not
+start a guest without the files.
+
 The server `s1` boots from the 1 MiB zero image the stack seeds and carries no
 NIC. With no operating system on the disk the guest never gets past its
 firmware, but the domain runs, and the suite checks three things once Nova
@@ -203,6 +211,29 @@ reports `ACTIVE`:
   a backing file under `/var/lib/nova/instances/_base/`, so nova-compute
   fetched the image from Glance and built the disk with its own tooling.
 
+The suite then asks the VNC display of `s1` who may open its console.
+`server-boot/vnc_tls_probe.py` runs in the nova-compute pod and dials the
+display at the address of the node, as the console proxy would. A console counts
+as open once the display has sent `ServerInit`: with TLS 1.3 the handshake can
+succeed before the display has judged the client's certificate. The probe prints
+one line per case, and all five have to say `OK`:
+
+| Case | Client | Result |
+| --- | --- | --- |
+| `offer` | reads the security types on offer | VeNCrypt (19) and no other |
+| `none` | asks for the security type None (1) | the display closes the connection |
+| `no-certificate` | TLS without a certificate | the display closes the connection |
+| `other-ca` | TLS with a client certificate of a CA the suite made | the display closes the connection |
+| `proxy` | TLS with the certificate of `nova-pool-vncproxy-client` | the console opens, and the server certificate is valid for the address of the node |
+
+Next it deletes the Secret `pool-libvirt-vnc-<node>`, so cert-manager issues a
+new certificate, waits until `tls-vnc-<node>` holds it, runs
+`install-vnc-certificate.sh` again and repeats the probe. The display then
+serves the new serial number, from a QEMU process with the same PID.
+`tests/unit/ci/nova_libvirt_vnc_certificate.bats` and
+`nova_libvirt_vnc_probe.bats` test both scripts, the second against a display
+that breaks one rule at a time.
+
 Deleting the server leaves `virsh list --all --uuid` empty and removes the
 instance directory.
 
@@ -211,8 +242,9 @@ instance directory.
 `guest-dataplane` boots two cirros 0.6.3 guests, each with a NIC on one tenant
 network, attaches a Cinder volume to one of them and judges the guest's data
 plane from probes that run inside it. It brings up the same stack as
-`server-boot`, from the same fixtures, and runs the same `libvirt-e2e`
-DaemonSet and pool. Its own fixtures add:
+`server-boot`, from the same fixtures, runs the same `libvirt-e2e` DaemonSet and
+pool, and installs the VNC certificate of the node with the same script. Its own
+fixtures add:
 
 - `spec.nova` on the Neutron, patched in after `04-neutron-cr.yaml`, so the
   guests' ports go through the real `network-vif-plugged` path. The pool sets
@@ -281,9 +313,9 @@ function of the library and the message it fails with, against a stub
    counter of the last `ok` disk line or of the next one. The suite reads that
    last line once the server is stopped, because the guest writes on during
    the stop, from the console log file on the node.
-7. Tempest. With the guests deleted, `hack/ci-run-tempest.sh` runs the four
-   tests of `tempest/include-tests.txt` with one worker, and all four have to
-   pass, none skipped.
+7. Tempest. With the guests deleted, `hack/ci-run-tempest.sh` runs the tests of
+   `tempest/include-tests.txt` with one worker: four scenarios and the noVNC
+   console test. All five have to pass, none skipped.
 
 After F1 and after F2, every `net` and `disk` line after the last one read
 before the kill says `ok` without a gap, and three or more of each follow
@@ -292,9 +324,13 @@ verdicts for both faults (see
 [Lab fault runs](../infrastructure/infrastructure-manifests.md#lab-fault-runs)).
 Each PodChaos carries the label
 `chaos.c5c3.io/suite: nova-libvirt-guest-dataplane`, and the step deletes it
-before it ends. The four Tempest tests are the `tempest.scenario` tests that
+before it ends. The four Tempest scenarios are the `tempest.scenario` tests that
 never log into the guest (see
 [Tempest Test Infrastructure](./tempest-test-infrastructure.md#include-tests-txt)).
+The console test, `test_novnc.NoVNCConsoleTestJSON.test_novnc`, opens the
+console of a guest the way a browser does: it loads the page of
+`nova-pool-novncproxy`, upgrades to a WebSocket and reads the RFB version, which
+the proxy passes on once it has opened the guest's VNC display over TLS.
 
 #### Running the libvirt suites
 
@@ -842,23 +878,24 @@ for the gate the pod waits on.
 | # | Step Name | Type | Details |
 | --- | --- | --- | --- |
 | 1 | Label the node | `script` | `openstack.c5c3.io/chassis=true`, `topology.kubernetes.io/zone=nova-pool-az1` and `openstack.c5c3.io/nova-compute-pool=a`, and the ConfigMap `nova-pool-verify` naming the node. The step cleanup removes all three labels |
-| 2 | Bring up the stack and the chassis | `script` (25m) | The vhost, `keystone-nova-pool`, the catalog Job, the four sibling CRs, the image seed, `nova-pool` up to `Ready`, and `nova-pool-chassis` up to `Ready`. The step cleanup tears the stack down |
-| 3 | Apply pool-a | `script`, `assert`, `script` | `17-state-dir-owner-job.yaml` hands `/var/lib/nova` on the node to `42424:42424` before the pool is applied. `Ready=True/AllReady`; `AggregatesReady` reads `True` under `NodesOutsideZoneAggregate` and its message names the node as `<node> (nova-pool-az1)`, because no hypervisor operator adds the host to the zone aggregate; `status.nodes[0]` is `Active` in `nova-pool-az1` with the service `enabled`/`up`; `installedImage` is `ghcr.io/c5c3/nova-compute:2026.1`; the pod runs that image privileged as uid 0 and its `wait-for-chassis` init container exited 0; `create-instances-dir` exited 0 and `/var/lib/nova/instances` is a `root:root` 0755 directory, which root creates below another user's directory only with `DAC_OVERRIDE`; `seed-compute-id` exited 0; the Job `nova-pool-discover-hosts` completed and its log shows it created the node's host mapping; the verify Job (`registered`) finds the service and both aggregates with the marker `c5c3.io:nova=openstack/nova-pool`. The step cleanup deletes the pools, strips the drain finalizer from a survivor and hands `/var/lib/nova` back to `root:root` |
-| 4 | A second pool on the same node | `script`, `assert` | `pool-b` selects the chassis label: `NodesReady=False/NodeConflict`, `status.nodes[0]` in `Conflict` with `pool-a`, no pod scheduled while the DaemonSet template gives `nova-compute` and its three init containers the operator's resource default (`150m` CPU request and no CPU limit, `768Mi` memory request and limit), and `pool-a` still Active. `pool-b` is then deleted, so `pool-a` is the last pool of the Nova |
+| 2 | Bring up the stack and the chassis | `script` (25m) | The vhost, `keystone-nova-pool`, the catalog Job, the four sibling CRs, the image seed, the console CA of `21-console-ca.yaml`, `nova-pool` up to `Ready`, and `nova-pool-chassis` up to `Ready`. The step cleanup tears the stack down. It deletes the Secrets cert-manager issued by name and by label, because they have no owner |
+| 3 | Apply pool-a | `script`, `assert`, `script` | `17-state-dir-owner-job.yaml` hands `/var/lib/nova` on the node to `42424:42424` before the pool is applied. `Ready=True/AllReady`; `AggregatesReady` reads `True` under `NodesOutsideZoneAggregate` and its message names the node as `<node> (nova-pool-az1)`, because no hypervisor operator adds the host to the zone aggregate; `VNCCertificatesReady=True/CertificatesDelivered`, and `openssl` reads the Secret `tls-vnc-<node>`: the certificate chains to `nova-pool-console-ca`, is valid for the address of the node, has the purpose `serverAuth` alone and an empty subject, and the key belongs to it; `status.nodes[0]` is `Active` in `nova-pool-az1` with the service `enabled`/`up`; `installedImage` is `ghcr.io/c5c3/nova-compute:2026.1`; the pod runs that image privileged as uid 0 and its `wait-for-chassis` init container exited 0; `create-instances-dir` exited 0 and `/var/lib/nova/instances` is a `root:root` 0755 directory, which root creates below another user's directory only with `DAC_OVERRIDE`; `seed-compute-id` exited 0; the Job `nova-pool-discover-hosts` completed and its log shows it created the node's host mapping; the verify Job (`registered`) finds the service and both aggregates with the marker `c5c3.io:nova=openstack/nova-pool`. The step cleanup deletes the pools, strips the drain finalizer from a survivor and hands `/var/lib/nova` back to `root:root` |
+| 4 | A second pool on the same node | `script`, `assert` | `pool-b` selects the chassis label: `NodesReady=False/NodeConflict`, `status.nodes[0]` in `Conflict` with `pool-a`, no pod scheduled while the DaemonSet template gives `nova-compute` and its three init containers the operator's resource default (`150m` CPU request and no CPU limit, `768Mi` memory request and limit), and `pool-a` still Active. No Certificate and no Secret carries the label of `pool-b`, and `tls-vnc-<node>` stays `pool-a`'s. `pool-b` is then deleted, so `pool-a` is the last pool of the Nova |
 | 4b | An endpoint CA bundle for pool-a | `script` (8m), `assert` | `pool-b` never has a pod, so `pool-a` carries the check. `20-endpoint-ca-secret.yaml` holds a certificate under `bundle.pem`, and `pool-a` gets `endpointCABundleSecretRef` naming it with that key. The script waits for the volume `endpoint-ca` in the DaemonSet template, for the rollout and for `Ready`. In the new pod, `/etc/nova/endpoint-ca/ca.crt` has the bytes of the Secret, and `compute-pool.conf` names it in six `cafile` lines and one `verify_ssl_path` line. `status.nodes[0]` is still `Active` with its service `enabled` and `up`. `pool-a` keeps the bundle to the end. Step 3's cleanup deletes the Secret after the pools, because a pool that names a missing bundle stops before its drain |
 | 5 | Custom traits | `script`, `assert`, `script` | `18-hypervisor-crd.yaml` stands in for openstack-hypervisor-operator's Hypervisor CRD, and the suite creates the node's Hypervisor with an empty `spec.customTraits`. `pool-a` gets `traits: [CUSTOM_C5C3_E2E_POOL]` and a `hostTraits` entry `[CUSTOM_C5C3_E2E_HOST]` for the node: the Hypervisor's `spec.customTraits` reads both, sorted, `status.createdTraits` lists both, `TraitsReady=True/WaitingForHypervisorOperator` and `Ready=True`, and the traits verify Job (`present`) shows both with `trait show`. The suite then writes the Hypervisor's status as the hypervisor operator would: `TraitsReady=True/TraitsApplied` and `status.nodes[0].traits` lists both. Once the pool drops both and the status lists neither, `spec.customTraits` is `[]`, `createdTraits` is gone, `TraitsReady=True/NoTraitsDeclared`, and the verify Job (`absent`) finds neither. The pool then declares `CUSTOM_C5C3_E2E_POOL` once more and reads `TraitsApplied` with `createdTraits` listing it, which it keeps to step 10. The step cleanup deletes the Hypervisor and the CRD |
 | 6, 7 | Boot a server | `script` (10m) | No helper: the pool's `Ready` in step 3 means Nova mapped the host. `15-boot-server-job.yaml` boots `s1` with no availability zone (the hypervisor operator does not run on kind, so the host never joins `nova-pool-az1`) and checks it landed on the node. Sentinel `NOVA-POOL-BOOT-OK` |
 | 8 | Remove the pool label | `script`, `assert` | `status.nodes[0]` goes `Draining` with `instances: 1`, the service `disabled` with the reason `c5c3.io: leaving NovaCompute openstack/pool-a`, `ServicesReady=True/Draining`, and the pod still runs |
-| 9 | Delete the server | `script`, `assert`, `script` | `16-delete-server-job.yaml` stands in for the hypervisor operator's eviction. `status.nodes` empties, and the verify Job (`released`) finds the service and `nova-pool-az1` gone and `tenant_filter_tests` still in place |
+| 9 | Delete the server | `script`, `assert`, `script` | `16-delete-server-job.yaml` stands in for the hypervisor operator's eviction. `status.nodes` empties. The Certificate `pool-a-vnc-<node>`, its Secret and the copy `tls-vnc-<node>` are gone within two minutes, and the verify Job (`released`) finds the service and `nova-pool-az1` gone and `tenant_filter_tests` still in place |
 | 10 | Delete pool-a | `assert`, `script`, `assert`, `script` | `createdTraits` still lists `CUSTOM_C5C3_E2E_POOL`. The pool leaves etcd, the verify Job (`torndown`) finds `tenant_filter_tests` gone, `nova-pool-compute-config` stays, because it carries no mirror label, and the traits verify Job (`absent`) finds the trait gone from Placement |
 
 **Fixtures:** `00`–`10` as in `basic-deployment` under the `nova-pool` names,
 except that `10-nova-cr.yaml` sets `[scheduler]
-discover_hosts_in_cells_interval` to `-1`, `11-ovnchassis-cr.yaml`, `12-novacompute-pool-a.yaml`,
+discover_hosts_in_cells_interval` to `-1` and names the Issuer `nova-pool-console-ca` in
+`consoleProxy.hypervisorTLS`, `11-ovnchassis-cr.yaml`, `12-novacompute-pool-a.yaml`,
 `13-novacompute-pool-b.yaml`, `14-verify-job.yaml`, `15-boot-server-job.yaml`,
 `16-delete-server-job.yaml`, `17-state-dir-owner-job.yaml`,
 `18-hypervisor-crd.yaml`, `19-traits-verify-job.yaml`,
-`20-endpoint-ca-secret.yaml`
+`20-endpoint-ca-secret.yaml`, `21-console-ca.yaml`
 
 **Design notes:**
 
@@ -871,6 +908,8 @@ discover_hosts_in_cells_interval` to `-1`, `11-ovnchassis-cr.yaml`, `12-novacomp
   wedging the shared namespace.
 - One verify Job serves three checks: the ConfigMap `nova-pool-verify` names
   the node and the state to expect. Sentinel `NOVA-POOL-VERIFY-OK`.
+- The fake driver opens no VNC display, so the suite checks the certificates
+  and no connection. [server-boot](#server-boot) connects to a real QEMU.
 
 ---
 
@@ -1014,8 +1053,10 @@ is generated by `_generate.py`.
 | 54 | `53-cache-tls-mode-invalid.yaml` | `spec.cache.tls.mode` … `Unsupported value` |
 | 55 | `54-cache-tls-servers-without-cabundle.yaml` | `spec.cache` … `tls.caBundleSecretRef is required with servers unless tls.mode is disabled` |
 | 56 | `55-extraconfig-rejected-cache-tls.yaml` | `tls_enabled is managed via spec.cache.tls` … `it follows the TLS of the Memcached` |
+| 57 | `56-hypervisor-tls-without-issuer-name.yaml` | `spec.consoleProxy.hypervisorTLS.issuerRef.name` … `should be at least 1 chars long` |
+| 58 | `57-extraconfig-rejected-vnc-auth.yaml` | `auth_schemes is managed via spec.consoleProxy.hypervisorTLS` … `lets the proxy open a console in clear text` |
 
-**Fixtures:** `_generate.py` and the 56 numbered fixtures above.
+**Fixtures:** `_generate.py` and the 58 numbered fixtures above.
 `make verify-invalid-cr-fixtures` runs `_generate.py --check` and
 `test_generate.py`, so a hand-edited fixture fails the build before the
 cluster-bound job runs.
@@ -1338,7 +1379,8 @@ tests/e2e/nova/
 │   ├── 16-delete-server-job.yaml      Delete s1 (NOVA-POOL-DELETE-OK)
 │   ├── 18-hypervisor-crd.yaml         Stand-in for the hypervisor operator's Hypervisor CRD
 │   ├── 19-traits-verify-job.yaml      The custom traits in Placement (NOVA-POOL-TRAITS-OK)
-│   └── 20-endpoint-ca-secret.yaml     The endpoint CA bundle of pool-a
+│   ├── 20-endpoint-ca-secret.yaml     The endpoint CA bundle of pool-a
+│   └── 21-console-ca.yaml             The CA of the console connection, also applied by tests/e2e-nova-libvirt/
 ├── console-proxy/
 │   ├── chainsaw-test.yaml             Console URL, token handshake and rejection
 │   ├── 00-keystone-cr.yaml            Keystone keystone-nova-vnc
@@ -1393,7 +1435,7 @@ tests/e2e/nova/
 │   ├── chainsaw-test.yaml             Nova rejection corpus
 │   ├── _generate.py                   Generator for the fixtures below
 │   ├── test_generate.py               Unit test of the generator
-│   └── 00-…-52-….yaml                 Fifty-three rejection fixtures
+│   └── 00-…-57-….yaml                 Fifty-eight rejection fixtures
 ├── invalid-novacompute-cr/
 │   ├── chainsaw-test.yaml             NovaCompute rejection corpus
 │   ├── _generate.py                   Generator for the fixtures below
@@ -1464,13 +1506,15 @@ tests/e2e-nova-libvirt/
 │   ├── guest-lib.sh                   The suite's checks and their failure messages
 │   ├── guest-user-data.sh             The probes the guest runs
 │   └── tempest/
-│       ├── include-tests.txt          The four tempest.scenario tests
+│       ├── include-tests.txt          The four tempest.scenario tests and the noVNC console test
 │       └── tempest.conf               Tempest configuration of the nova-pool stack
 └── server-boot/
-    ├── chainsaw-test.yaml             A server on the libvirt driver under TCG, and its delete
+    ├── chainsaw-test.yaml             A server on the libvirt driver under TCG, its VNC display, and its delete
     ├── 00-libvirt.yaml                ConfigMap and DaemonSet libvirt-e2e
     ├── 01-novacompute-libvirt.yaml    NovaCompute pool-libvirt with virtType: qemu
-    └── libvirt-domains.sh             Destroys and undefines every domain on the node
+    ├── install-vnc-certificate.sh     Installs the VNC certificate of the node in place of kvm-node-agent
+    ├── libvirt-domains.sh             Destroys and undefines every domain on the node
+    └── vnc_tls_probe.py               Asks a VNC display who may open its console
 ```
 
 ## Related Resources

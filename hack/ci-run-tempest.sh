@@ -88,8 +88,10 @@
 #                   empty). test_novnc_bad_token dials the novncproxy_base_url
 #                   nova hands out, and the operator renders that as the
 #                   cluster-local Service URL when no gateway is set, so the
-#                   name has to resolve to the forwarded port. Only the nova
-#                   legs set it.
+#                   name has to resolve to the forwarded port. The nova legs
+#                   set it, and so does the libvirt guest suite
+#                   (tests/e2e-nova-libvirt/guest-dataplane), whose test_novnc
+#                   reads the display of a real guest.
 #   TEMPEST_CONCURRENCY — stestr worker count (default: 4). Must not exceed the
 #                   request capacity (replicas × uwsgi.processes) of ANY target
 #                   it drives — the Keystone target, and on the glance, barbican,

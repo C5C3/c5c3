@@ -1902,8 +1902,10 @@ that the pool is `Ready` with its node `Active` and the compute service up,
 that the rendered `compute-pool.conf` names `libvirt.LibvirtDriver` and
 `virt_type = qemu`, and that the server goes `ACTIVE` with exactly one running
 domain of type `qemu`. The domain's disk is a qcow2 overlay on a base file
-under `/var/lib/nova/instances/_base/`. Deleting the server removes the domain
-and the instance directory.
+under `/var/lib/nova/instances/_base/`. The VNC display of the server opens its
+console for the client certificate of the console proxy and closes the
+connection of every other client. Deleting the server removes the domain and the
+instance directory.
 
 `guest-dataplane` adds Cinder on the kind NFS server, the Neutron notifier and
 the metadata agent to the stack, and boots two cirros guests on one tenant
@@ -1911,7 +1913,8 @@ network, one of them with a volume. Probes inside that guest prove the DHCP
 address, the metadata service, pings to the peer, a security-group deny and
 the volume. The suite then kills libvirt and nova-compute under the running
 guest with a Chaos Mesh PodChaos (the lab's faults F1 and F2), reads the
-volume's counter on the backend, and runs four `tempest.scenario` tests. KVM,
+volume's counter on the backend, and runs four `tempest.scenario` tests and
+Tempest's noVNC test, which opens the console of a guest through the proxy. KVM,
 live migration and north-south traffic are proven by the lab run of
 [Quick Start (metal-stack)](../../quick-start-metal-stack.md). See
 [Nova E2E Test Suites](../testing/nova-e2e-tests.md#the-libvirt-job).
@@ -2099,8 +2102,8 @@ for what each suite verifies.
 
 The 550-minute job timeout leaves room for setup, serial suites and a stalled
 suite to finish its diagnostics and cleanup. The estimate includes 45 minutes
-for setup, 190 for the full-chain ceiling, 190 for the other passing suites and up
-to 110 for one other stalled suite, 535 in total. Three CI runs in December 2026
+for setup, 200 for the full-chain ceiling, 190 for the other passing suites and up
+to 110 for one other stalled suite, 545 in total. Three CI runs in December 2026
 (52411817993, 52335133450 and 52185439121) spent 31 to 32 minutes on the full
 chain, 76 to 77 on the ten suites from `keystone-service-foreign-namespace` to
 `deletion-orchestration`, and 20 to 24 on `messaging-tls`. A CI run of the same month

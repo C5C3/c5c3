@@ -422,8 +422,8 @@ Pools of different Novas, or on different clusters, never conflict.
 
 ### Conditions
 
-Eight steps each own one condition type. The aggregate `Ready` is `True` only when
-all eight are. `ExtraConfigHealthy` reports on the overlay the owner writes and
+Nine steps each own one condition type. The aggregate `Ready` is `True` only when
+all nine are. `ExtraConfigHealthy` reports on the overlay the owner writes and
 stays out of the aggregate. For the pipeline see
 [Reconciler Architecture](./nova-reconciler.md#novacompute).
 
@@ -482,14 +482,20 @@ stays out of the aggregate. For the pipeline see
 | `TraitsReady` | False | `ComputeAPIError` | The Keystone token request failed |
 | `TraitsReady` | False | `NovaComputeListError` | Listing the other NovaComputes of the Nova failed, on a pass that did not run the Nodes step |
 | `TraitsReady` | False | `TargetClusterUnavailable` | The pool's target cluster does not resolve |
-| `Ready` | True | `AllReady` | All eight sub-conditions are True for the current generation, and the pass succeeded |
+| `Ready` | True | `AllReady` | All nine sub-conditions are True for the current generation, and the pass succeeded |
 | `Ready` | False | `NotAllReady` | At least one is missing, observed at an earlier generation, or not True |
-| `Ready` | False | `ReconcileError` | All eight are current and True, and the pass returned an error |
+| `Ready` | False | `ReconcileError` | All nine are current and True, and the pass returned an error |
 | `VPAReady` | True | `VPAReady` | The VerticalPodAutoscaler of every opted-in workload is applied; the message names them. See [VerticalAutoscalingSpec](../keystone/keystone-crd.md#vpaready-condition) |
 | `VPAReady` | True | `VPANotRequired` | No workload opts in (`spec.verticalAutoscaling` unset); a VPA the CR created before is deleted |
 | `VPAReady` | False | `VPANotInstalled` | A workload opts in, but the cluster the children land on does not serve `autoscaling.k8s.io/v1` `VerticalPodAutoscaler`. Nothing is created, and the other conditions still converge |
 | `VPAReady` | False | `CapabilityProbeFailed` | The target cluster the CR names could not be probed for the kind |
 | `VPAReady` | False | `VPAError` | Listing, applying or deleting a VPA failed; the message carries the error |
+| `VNCCertificatesReady` | True | `CertificatesDelivered` | Every `Pending`, `Active` and `Draining` node has its [VNC server certificate](#vnc-over-tls). The message counts the nodes, also when there are none |
+| `VNCCertificatesReady` | True | `NotRequired` | The Nova names no issuer in `spec.consoleProxy.hypervisorTLS`, or its console proxy is disabled. What the pool issued before is deleted |
+| `VNCCertificatesReady` | False | `WaitingForHostAddress` | A node has neither a pod that reports a host address nor a certificate |
+| `VNCCertificatesReady` | False | `CertificatePending` | cert-manager has not issued a certificate yet, or its Secret is missing or lacks `tls.crt`, `tls.key` or `ca.crt` |
+| `VNCCertificatesReady` | False | `CertificateError` | An API call failed, an object of that name or the host address belongs to somebody else, the issued certificate does not verify against `ca.crt` or has expired, the console proxy holds another CA, the name of a node is too long for the name of a Secret, or the cluster of the Nova has no cert-manager. The message names the nodes and the first error. A node keeps the copy it has. When only the CA of the proxy differs, the pool still copies the certificate |
+| `VNCCertificatesReady` | False | `CapabilityProbeFailed` | The cluster of the Nova did not answer whether it serves the Certificate kind |
 
 ## Sub-Resource Naming Convention
 
@@ -497,12 +503,34 @@ stays out of the aggregate. For the pipeline see
 | --- | --- | --- |
 | DaemonSet | `{name}-nova-compute` | Labels `app.kubernetes.io/name: novacompute`, `app.kubernetes.io/instance: {name}`, `app.kubernetes.io/component: nova-compute` |
 | ConfigMap | `{name}-config-<hash>` | The immutable `compute-pool.conf`; the three newest before the mounted one are kept |
+| VNC certificate Secret | `tls-vnc-{node}` | One per node, the Secret kvm-node-agent installs on the host ([VNC over TLS](#vnc-over-tls)). Never shortened, because the agent builds the name from the name of its node |
+| VNC server Certificate and Secret | `{name}-vnc-{node}` | One per node, in the namespace and on the cluster of the Nova, which owns the Certificate. A name over 253 characters is cut and ends in a hash |
+
+The three objects of a node carry the label
+`nova.openstack.c5c3.io/vnc-certificate-pool: {name}`.
 
 The compute contract Secret is not a child: the Nova publishes it, or the
 ControlPlane mirrors it. Neither is the host discovery Job
 `{nova}-discover-hosts`, which belongs to the Nova (see
 [Reaching Nova](#reaching-nova)). On a target cluster the children carry the ownership
 labels instead of an owner reference, and the teardown sweeps them.
+
+### Secrets a deleted Nova leaves behind
+
+cert-manager writes no owner reference on a Secret it issues, so a Secret stays when its
+Certificate is deleted. A NovaCompute deletes the Secrets `{name}-vnc-{node}` while its
+Nova exists. When the Nova is deleted first, they stay in its namespace with their private
+keys, and so does `{nova}-vncproxy-client`. Delete them on the cluster of the Nova, the
+first kind once for each pool:
+
+```bash
+kubectl delete secret -n <namespace> \
+  -l nova.openstack.c5c3.io/vnc-certificate-pool=<pool>
+kubectl delete secret -n <namespace> <nova>-vncproxy-client
+```
+
+Name the pool in the label. The copies `tls-vnc-{node}` of the pools that still run carry
+the label too, in the same namespace when both clusters are the same one.
 
 ## Node contract
 
@@ -1091,6 +1119,90 @@ kubectl get hypervisor <node> \
 openstack server migrate --live-migration <server>
 ```
 
+### VNC over TLS
+
+QEMU serves the VNC display of a guest on the address of its host and, in clear text,
+authenticates nobody. While the Nova names an issuer in
+[`spec.consoleProxy.hypervisorTLS`](./nova-crd.md#hypervisor-tls), the pool delivers each
+node a server certificate for these displays. The QEMU of a prepared host then admits only
+a client with a certificate of the same CA, which the console proxy has.
+
+The pool writes the certificate of a node into the Secret `tls-vnc-<node>` in its own
+namespace and on its own cluster. It is valid for every address the kubelet reports for the
+host and for the name of the node. It lasts 90 days, and cert-manager renews it 30 days
+before the end. A renewed certificate reaches the Secret within a minute.
+
+The host image and its owner provide the rest:
+
+- **The directory** `/etc/pki/libvirt-vnc`, before libvirtd starts.
+- **The files** in it, from the three keys of the Secret:
+
+  | File | Key | Mode |
+  | --- | --- | --- |
+  | `ca-cert.pem` | `ca.crt` | 0644 |
+  | `server-cert.pem` | `tls.crt` | 0644 |
+  | `server-key.pem` | `tls.key` | 0600, readable by the user QEMU runs as |
+
+- **The configuration** in `qemu.conf`, and a restart of libvirtd after it was written:
+
+  ```ini
+  vnc_tls = 1
+  vnc_tls_x509_cert_dir = "/etc/pki/libvirt-vnc"
+  vnc_tls_x509_verify = 1
+  ```
+
+  `vnc_tls_x509_verify` makes the client certificate mandatory. Name the directory on
+  every host: with `default_tls_x509_cert_dir` set, libvirt otherwise takes that one, which
+  holds the files of the [migration](#live-migration) CA.
+
+Keep this order on a host:
+
+1. Wait until the three files are there. `VNCCertificateInstalled=True` on the
+   `Hypervisor` of the node says so.
+2. Add the three lines and restart libvirtd. The running guests keep running.
+3. Restart each guest with `openstack server reboot --hard`, or migrate it to a host that
+   is done. A guest keeps the kind of display it was started with.
+
+With the lines in place and no files, no guest starts on the host and no migration arrives
+there. The same holds once the certificate has expired. Watch two conditions for this:
+`VNCCertificatesReady` of the NovaCompute, and `VNCCertificateInstalled` of each
+`Hypervisor`, whose message carries the end date. On the host, `openssl` prints that date:
+
+```bash
+kubectl get novacompute <name> -n <namespace> \
+  -o jsonpath='{.status.conditions[?(@.type=="VNCCertificatesReady")].message}{"\n"}'
+kubectl get hypervisor <node> \
+  -o jsonpath='{.status.conditions[?(@.type=="VNCCertificateInstalled")].message}{"\n"}'
+# on the host
+openssl x509 -in /etc/pki/libvirt-vnc/server-cert.pem -noout -enddate
+```
+
+**With kvm-node-agent.** The
+[image of this repository](../ci-cd/container-images.md#kvm-node-agent) installs the files
+and, after each change, makes the display of every running guest load them again. Set its
+variable `VNC_TLS_NAMESPACE` to the namespace of the pool; without it the agent installs
+nothing. One DaemonSet of the agent serves the pools of one namespace. The agent writes
+below its `PKI_PATH`, so mount the directory of the host at `libvirt-vnc` there and let the
+user of the agent write into it. The upstream chart does neither: it runs the agent as uid
+42438, and its init container hands over four other directories. On a host whose QEMU does
+not run as root, `PKI_KEY_GROUP` gives this key the group of QEMU as well.
+
+**Without kvm-node-agent.** Install the files from the Secret by other means, each under a
+temporary name that is then renamed. After a renewal, make each running guest load them:
+
+```bash
+virsh domdisplay-reload <domain>
+```
+
+The reload needs libvirt 10.2.0 or later. An older libvirt serves a renewed certificate
+only to guests started after the renewal.
+
+Whoever can write the Secret `tls-vnc-<node>` in the namespace of the pool chooses the CA
+the host trusts for its consoles. The agent ignores a Secret of that name in any other
+namespace.
+[Who can open a console without the proxy](./nova-crd.md#who-can-open-a-console-without-the-proxy)
+lists whose certificates open one.
+
 ### The drain
 
 Leaving the pool is the drain, and
@@ -1169,6 +1281,18 @@ kubectl patch novacompute <name> -n <namespace> --type=json -p "[
 A placed pool also carries `openstack.c5c3.io/remote-children`, which stays:
 with it the operator still deletes the pool's children on the target cluster
 and reaps the mirrors below before it releases the CR.
+
+The escape also leaves the Certificates `{name}-vnc-{node}` of the pool and
+their Secrets in the namespace of the Nova, and so does an abandoned target
+cluster. A host that moves to another pool under the same node name gets a
+certificate there. A node with another name gets none for an address they hold,
+and cert-manager goes on renewing them. Once their hosts run no guests any more,
+or belong to another pool, delete them on the cluster of the Nova:
+
+```bash
+kubectl delete certificate,secret -n <namespace> \
+  -l nova.openstack.c5c3.io/vnc-certificate-pool=<name>
+```
 
 When the Nova is gone, or the target cluster was abandoned, the teardown skips
 the Nova side. The last pool of a Nova on a cluster also deletes two Secrets in

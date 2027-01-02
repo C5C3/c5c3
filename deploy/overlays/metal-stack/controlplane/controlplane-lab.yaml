@@ -198,7 +198,10 @@ spec:
       # contract carries the URL, and the NovaCompute pods of Part 2 read it
       # at start, after this CR is applied. The proxy dials the VNC server of
       # each hypervisor on the node's address ([vnc] server_listen is $my_ip
-      # on the NovaCompute), which no Service of the lab publishes.
+      # on the NovaCompute), which no Service of the lab publishes. Both sides
+      # of that connection check a certificate of the CA controlplane-console-ca,
+      # because hypervisorTLS.mode is left at verify-full. The hypervisors of
+      # Part 2 serve nothing else (../hypervisor/libvirt-configmap.yaml).
       consoleProxy:
         gateway:
           parentRef:

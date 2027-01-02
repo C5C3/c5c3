@@ -3,10 +3,11 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# Verify the checks of patch 0001 in images/kvm-node-agent/patch-checks.sh,
-# which the checkPhase of the manager build in manager.nix runs.
+# Verify the checks of patches 0001 and 0002 in
+# images/kvm-node-agent/patch-checks.sh, which the checkPhase of the manager
+# build in manager.nix runs.
 #
-# The script runs the patch's two tests in one go test run and checks the
+# The script runs the tests of each patch in one go test run and checks the
 # log for each with require_pass, a grep for the test's top-level PASS line.
 # A test binary exits 0 when its test is missing, and
 # TestUpdateTLSCertificateKeyGroupNotPermitted skips as root, so require_pass
@@ -14,10 +15,11 @@
 # It has to match a top-level PASS line and nothing else: not a subtest's
 # PASS line, not 'no tests to run', not a SKIP and not a FAIL. refuse_root
 # has to fail a run as root before any test runs. A run that exits non-zero
-# after both PASS lines, as when a goroutine a test left behind panics, has
-# to fail main as well.
+# after its PASS lines, as when a goroutine a test left behind panics, has to
+# fail main as well.
 # The test sources the script and runs require_pass against a log written
-# for each case, refuse_root under a stub id, and main with a go stub.
+# for each case, refuse_root under a stub id, and main with a go stub that
+# leaves out one test at a time.
 #
 # Usage: bin/bats tests/unit/images/kna_patch_test_guard.bats
 
@@ -30,6 +32,7 @@ CHECKS="$KNA_DIR/patch-checks.sh"
 
 MODE_TEST=TestUpdateTLSCertificateKeyMode
 GROUP_TEST=TestUpdateTLSCertificateKeyGroupNotPermitted
+VNC_TESTS="TestUpdateVNCCertificate TestReloadVNCCertificates TestVNCSecretReconciler"
 
 # shellcheck source=images/kvm-node-agent/patch-checks.sh
 source "$CHECKS"
@@ -49,20 +52,25 @@ guard_rc() {
   echo "$?"
 }
 
-# run_main <logs> <go status>
+# run_main <logs> <go status> [missing test]
 # Runs main with TMPDIR=<logs>, under the errexit and pipefail the script
 # runs with, as a build user, and a go stub in place of go that prints the
-# top-level PASS line of both tests and exits with <go status>. Prints what
-# main wrote to stderr, then status=<main's status>.
+# top-level PASS line of every test its -run expression names, except for
+# <missing test>, and exits with <go status>. Prints what main wrote to stderr,
+# then status=<main's status>.
 run_main() {
-  local logs="$1" go_status="$2"
+  local logs="$1" go_status="$2" missing="${3:-}"
   {
     (
       set -euo pipefail
       id() { echo 1000; }
       go() {
-        echo "--- PASS: $MODE_TEST (0.01s)"
-        echo "--- PASS: $GROUP_TEST (0.00s)"
+        local name
+        for name in $MODE_TEST $GROUP_TEST $VNC_TESTS; do
+          case "$*" in
+            *"$name"*) [ "$name" = "$missing" ] || echo "--- PASS: $name (0.01s)" ;;
+          esac
+        done
         [ "$go_status" -eq 0 ] || echo "panic: send on closed channel"
         return "$go_status"
       }
@@ -73,20 +81,35 @@ run_main() {
   echo "status=$?"
 }
 
-# --- Test 1: the manager build runs both tests and both guards ---
-@test "manager.nix runs patch-checks.sh, which runs both tests and checks the log for each" {
-  local check_phase
+# --- Test 1: the manager build runs every test and both guards ---
+@test "manager.nix runs patch-checks.sh, which runs every test and checks the log for each" {
+  local check_phase name logs
   check_phase="$(awk '/checkPhase = /,/^  '"''"';$/' "$KNA_DIR/manager.nix")"
   assert_contains "the checkPhase runs patch-checks.sh" "$check_phase" 'bash ${./patch-checks.sh}'
-  assert_file_contains_fixed "the run selects $MODE_TEST" "$CHECKS" "-run '^($MODE_TEST|"
-  assert_file_contains_fixed "the run selects $GROUP_TEST" "$CHECKS" "|$GROUP_TEST)\$'"
-  assert_file_contains_fixed "require_pass checks the log for $MODE_TEST" "$CHECKS" "require_pass \"\$TMPDIR/patch-0001.log\" $MODE_TEST"
-  assert_file_contains_fixed "require_pass checks the log for $GROUP_TEST" "$CHECKS" "require_pass \"\$TMPDIR/patch-0001.log\" $GROUP_TEST"
   assert_starts_with "main refuses root first" \
     "$(declare -f main | sed -n '3p' | sed 's/^ *//')" "refuse_root"
+  for name in $MODE_TEST $GROUP_TEST $VNC_TESTS; do
+    logs="$(mktemp -d "$TMP_DIR/logs.XXXXXX")"
+    assert_eq "main fails when $name prints no PASS line" \
+      "patch-checks: $name printed no top-level PASS line" \
+      "$(run_main "$logs" 0 "$name" | sed -n 's/ (see .*//p')"
+    assert_eq "main exits 1 without $name" "status=1" "$(run_main "$logs" 0 "$name" | tail -n 1)"
+  done
 }
 
-# --- Test 2: a top-level PASS line lets the build go on ---
+# --- Test 2: the tests run in the packages that hold them ---
+@test "each patch names the packages of its tests" {
+  local file dir name
+  for name in $MODE_TEST $GROUP_TEST $VNC_TESTS; do
+    file="$(awk -v test="func $name(" '/^\+\+\+ b\// { file = substr($2, 3) } index($0, test) { print file }' \
+      "$KNA_DIR"/patches/*.patch)"
+    dir="./$(dirname "$file")/"
+    assert_contains "the run of $name covers $dir" \
+      "$(grep -A 1 -F "$name" "$CHECKS" | grep -F './internal/')" "$dir"
+  done
+}
+
+# --- Test 3: a top-level PASS line lets the build go on ---
 @test "a log with the test's top-level PASS line lets the build go on" {
   assert_eq "the first test's log goes on" "0" "$(guard_rc "$MODE_TEST" '=== RUN   TestUpdateTLSCertificateKeyMode
 === RUN   TestUpdateTLSCertificateKeyMode/new_files
@@ -98,7 +121,7 @@ PASS')"
 PASS')"
 }
 
-# --- Test 3: every other log fails the build ---
+# --- Test 4: every other log fails the build ---
 @test "a subtest's PASS, no tests, a SKIP and a FAIL fail the build" {
   assert_eq "a subtest's PASS line alone fails the build" "1" "$(guard_rc "$MODE_TEST" '=== RUN   TestUpdateTLSCertificateKeyMode
 === RUN   TestUpdateTLSCertificateKeyMode/new_files
@@ -118,7 +141,7 @@ PASS')"
 PASS')"
 }
 
-# --- Test 4: refuse_root fails a run as root ---
+# --- Test 5: refuse_root fails a run as root ---
 @test "refuse_root fails a run as root and lets a build user through" {
   local output status=0
   stub_script id <<'EOF'
@@ -136,8 +159,8 @@ EOF
   assert_eq "a build user gets no message" "" "$output"
 }
 
-# --- Test 5: a run that fails after its PASS lines fails main ---
-@test "main passes a passing run and fails one that exits non-zero after both PASS lines" {
+# --- Test 6: a run that fails after its PASS lines fails main ---
+@test "main passes a passing run and fails one that exits non-zero after its PASS lines" {
   local logs output
   logs="$(mktemp -d "$TMP_DIR/logs.XXXXXX")"
   output="$(run_main "$logs" 0)"
@@ -145,7 +168,7 @@ EOF
 
   logs="$(mktemp -d "$TMP_DIR/logs.XXXXXX")"
   output="$(run_main "$logs" 1)"
-  assert_eq "main exits 1 when go test fails after both PASS lines" "status=1" "${output##*$'\n'}"
+  assert_eq "main exits 1 when go test fails after the PASS lines" "status=1" "${output##*$'\n'}"
   assert_contains "main says go test failed after PASS" "$output" \
     "patch-checks: go test exited non-zero after its tests passed"
 }

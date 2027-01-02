@@ -2179,6 +2179,16 @@ spec:
             ($error != null): true
             (contains($error, 'spec.services.glance.extraConfig[DEFAULT][use_keystone_limits]')): true
             (contains($error, 'use_keystone_limits is managed via spec.keystoneLimits')): true
+  # A spec.services.nova.consoleProxy.hypervisorTLS.mode outside the enum must be
+  # rejected (schema enum).
+  - try:
+    - apply:
+        file: 254-hypervisor-tls-mode-invalid.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.services.nova.consoleProxy.hypervisorTLS.mode')): true
+            (contains($error, 'Unsupported value')): true
 ---
 apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test

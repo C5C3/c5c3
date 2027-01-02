@@ -434,9 +434,10 @@ func validateExtraConfigOwnership(cp, old *ControlPlane) (admission.Warnings, fi
 			// the console proxy: a directory the pod does not carry leaves the
 			// browser on a blank page, and a listen address the Service does not
 			// route to fails every console session while the Deployment stays Ready.
-			// [DEFAULT] ssl_only, cert and key belong to the listener of the proxy, and
-			// the insecure keys and [barbican] verify_ssl turn off the check of a
-			// server certificate.
+			// [DEFAULT] ssl_only, cert and key belong to the listener of the proxy.
+			// [vnc] auth_schemes and the three vencrypt_* keys decide whether the proxy
+			// checks the hypervisor and what it presents to it. The insecure keys and
+			// [barbican] verify_ssl turn off the check of a server certificate.
 			if owned.Rejected {
 				w, e := rejectedINIKey(owned, paths, merged, stored)
 				warnings, errs = append(warnings, w...), append(errs, e...)

@@ -31,6 +31,17 @@ spec:
               properties:
                 secretName:
                   type: string
+                secretTemplate:
+                  type: object
+                  properties:
+                    annotations:
+                      type: object
+                      additionalProperties:
+                        type: string
+                    labels:
+                      type: object
+                      additionalProperties:
+                        type: string
                 commonName:
                   type: string
                 issuerRef:
@@ -43,6 +54,10 @@ spec:
                     group:
                       type: string
                 dnsNames:
+                  type: array
+                  items:
+                    type: string
+                ipAddresses:
                   type: array
                   items:
                     type: string

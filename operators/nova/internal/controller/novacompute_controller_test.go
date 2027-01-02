@@ -66,21 +66,29 @@ func TestNovaComputePipelineSteps_OrderAndNames(t *testing.T) {
 	}
 
 	g.Expect(names).To(Equal([]string{
-		"NovaRef", "Nodes", "PoolConfig", "DaemonSet", "ComputeVPA", "Aggregates", "Services", "Traits",
+		"NovaRef", "Nodes", "PoolConfig", "DaemonSet", "ComputeVPA", "VNCCertificates", "Aggregates", "Services",
+		"Traits",
 	}))
 }
 
 // TestNovaComputePipelineSteps_TraitsReturnsTheServicesPoll pins that the
 // Services step's poll does not end the pipeline before the Traits step, and
-// that the shorter of the two requeues is returned.
+// that the shortest of the three requeues is returned.
 func TestNovaComputePipelineSteps_TraitsReturnsTheServicesPoll(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		traits      []string
 		objs        []client.Object
+		vncPoll     time.Duration
 		wantRequeue time.Duration
 		wantReason  string
 	}{
+		{
+			name:        "a pool without its VNC certificates returns the poll of that step",
+			vncPoll:     commonreconcile.RequeueSecretPolling,
+			wantRequeue: commonreconcile.RequeueSecretPolling,
+			wantReason:  conditionReasonNoTraitsDeclared,
+		},
 		{
 			name:        "a pool without traits returns the poll",
 			wantRequeue: RequeueComputeServicePolling,
@@ -104,6 +112,7 @@ func TestNovaComputePipelineSteps_TraitsReturnsTheServicesPoll(t *testing.T) {
 			r := newNovaComputeTestReconciler(api, append(tc.objs, cr)...)
 			pass := apiPass(api)
 			pass.nova = readyNovaForCompute()
+			pass.vncCertificatesPoll = ctrl.Result{RequeueAfter: tc.vncPoll}
 
 			steps := r.pipelineSteps(r.Client, cr, pass)
 			services, traits := steps[len(steps)-2], steps[len(steps)-1]
@@ -332,6 +341,33 @@ func TestNovaComputeTeardown_NovaGoneReleasesAtOnce(t *testing.T) {
 	err := r.Get(context.Background(), testPoolKey, &novav1alpha1.NovaCompute{})
 	g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "both finalizers are released, got %v", err)
 	g.Expect(api.Calls()).To(BeEmpty())
+}
+
+// TestNovaComputeTeardown_SweepsTheVNCCopies deletes a placed pool whose Nova is gone, so
+// no step runs that would delete the copies of its VNC certificates. The sweep of the
+// target cluster is then the last chance to delete the private keys.
+func TestNovaComputeTeardown_SweepsTheVNCCopies(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cr := deletingPool(novaComputeDrainFinalizer, commonmulticluster.RemoteChildrenFinalizer)
+	cr.Spec.TargetClusterRef = &commonv1.TargetClusterRefSpec{Name: "compute-a"}
+	r := newNovaComputeTestReconciler(computeapitest.New(), cr)
+	labels, err := commonmulticluster.OwnerLabels(r.Scheme, cr)
+	g.Expect(err).NotTo(HaveOccurred())
+	labels[novav1alpha1.VNCCertificatePoolLabel] = cr.Name
+	secret := func(name string, labels map[string]string) *corev1.Secret {
+		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cr.Namespace, Labels: labels}}
+	}
+	owned := secret("tls-vnc-"+testNodeName, labels)
+	foreign := secret("tls-vnc-node-9", map[string]string{novav1alpha1.VNCCertificatePoolLabel: cr.Name})
+	target := novaFakeClientBuilder(owned, foreign).Build()
+	r.Resolver = mctestutil.ResolverFor(mctestutil.TargetCluster{Client: target})
+
+	reconcilePool(t, r)
+
+	g.Expect(exists(t, r.Client, testPoolKey, &novav1alpha1.NovaCompute{})).To(BeFalse())
+	g.Expect(exists(t, target, client.ObjectKeyFromObject(owned), &corev1.Secret{})).To(BeFalse())
+	g.Expect(exists(t, target, client.ObjectKeyFromObject(foreign), &corev1.Secret{})).To(BeTrue(),
+		"a Secret the pool does not own stays")
 }
 
 // TestNovaCompute_DrainFinalizerReleaseConflictRequeues pins the answer to a
@@ -790,7 +826,9 @@ func TestNovaComputeTeardownSteps(t *testing.T) {
 	holding := deletingPool(novaComputeDrainFinalizer)
 	holding.Status.Nodes = []novav1alpha1.NovaComputeNodeStatus{entry(testNodeName, novav1alpha1.NovaComputeNodeDraining)}
 	g.Expect(names(holding)).To(Equal([]string{
-		"NovaRef", "Nodes", "PoolConfig", "DaemonSet", "ComputeVPA", "Aggregates", "Services", "Traits",
+		"NovaRef", "Nodes", "PoolConfig", "DaemonSet", "ComputeVPA", "VNCCertificates", "Aggregates", "Services",
+		"Traits",
 	}))
-	g.Expect(names(deletingPool(novaComputeDrainFinalizer))).To(Equal([]string{"NovaRef", "Aggregates", "Traits"}))
+	g.Expect(names(deletingPool(novaComputeDrainFinalizer))).To(Equal(
+		[]string{"NovaRef", "VNCCertificates", "Aggregates", "Traits"}))
 }

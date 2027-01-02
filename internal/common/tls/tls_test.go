@@ -280,6 +280,36 @@ func TestEnsureCertificate_updates(t *testing.T) {
 	g.Expect(fetched.Spec.DNSNames).To(Equal([]string{"new.example.com"}))
 }
 
+// A caller selects its Certificates by label, so an existing one has to carry the labels
+// of the caller even when its spec is the wanted one already.
+func TestEnsureCertificate_updatesLabels(t *testing.T) {
+	g := NewGomegaWithT(t)
+	s := newScheme()
+	owner := testOwner()
+	existing := testCertificate()
+	existing.Labels = map[string]string{"pool": "former", "added-by": "somebody"}
+
+	c := fake.NewClientBuilder().
+		WithScheme(s).
+		WithObjects(owner, existing).
+		Build()
+
+	ctx := context.Background()
+	var versions []string
+	for range 2 {
+		cert := testCertificate()
+		cert.Labels = map[string]string{"pool": "current"}
+		_, err := EnsureCertificate(ctx, c, s, owner, cert)
+		g.Expect(err).NotTo(HaveOccurred())
+
+		fetched := &certmanagerv1.Certificate{}
+		g.Expect(c.Get(ctx, client.ObjectKeyFromObject(existing), fetched)).To(Succeed())
+		g.Expect(fetched.Labels).To(Equal(map[string]string{"pool": "current", "added-by": "somebody"}))
+		versions = append(versions, fetched.ResourceVersion)
+	}
+	g.Expect(versions[1]).To(Equal(versions[0]), "a settled Certificate is not written again")
+}
+
 func TestEnsureCertificate_idempotent(t *testing.T) {
 	g := NewGomegaWithT(t)
 	s := newScheme()

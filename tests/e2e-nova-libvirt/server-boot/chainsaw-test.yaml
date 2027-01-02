@@ -15,6 +15,11 @@
 #     ACTIVE on the node; libvirt runs exactly one domain, of type qemu, whose
 #     disk nova-compute built as a qcow2 overlay on a base file under
 #     /var/lib/nova/instances/_base/
+#   - the VNC display of s1 offers VeNCrypt and no other security type. It
+#     closes the connection of a client that asks for None, that has no
+#     certificate, or that has the certificate of another CA, and it opens the
+#     console for the client certificate of the console proxy. The same QEMU
+#     process serves the new server certificate after a renewal
 #   - deleting s1 removes the domain and the instance directory
 #
 # The guest has no operating system and no NIC, so the suite proves the libvirt
@@ -25,7 +30,7 @@
 # lab run of docs/quick-start-metal-stack.md.
 #
 # The stack is the one of ../../e2e/nova/compute-node-pool under the nova-pool
-# prefix, and the suite applies its fixtures 00 to 11, 15 and 16 from there.
+# prefix, and the suite applies its fixtures 00 to 11, 15, 16 and 21 from there.
 # ../guest-dataplane brings up the same stack under the same names, and the
 # suite root runs one suite at a time, so the names cannot collide.
 #
@@ -134,6 +139,9 @@ spec:
           echo "OK: the seed image is registered"
 
           kubectl apply -f "$FIXTURES/09-metadata-secret.yaml"
+          kubectl apply -f "$FIXTURES/21-console-ca.yaml"
+          kubectl wait --for=condition=Ready --timeout=2m \
+            issuer.cert-manager.io/nova-pool-console-ca -n "$NAMESPACE"
           kubectl apply -f "$FIXTURES/10-nova-cr.yaml"
           kubectl wait --for=condition=Ready --timeout=10m nova/nova-pool -n "$NAMESPACE"
           echo "OK: Nova/nova-pool is Ready"
@@ -176,6 +184,9 @@ spec:
             kubectl exec -n "$NAMESPACE" "$pod" -c libvirtd -- sh -c \
               'for f in /var/log/libvirt/qemu/*; do [ -f "$f" ] || continue; echo "--- $f ---"; tail -n 50 "$f"; done' 2>&1 || true
           done
+          echo "=== VNC certificates ==="
+          kubectl get certificates.cert-manager.io,issuers.cert-manager.io -n "$NAMESPACE" -o wide 2>&1 |
+            grep -E 'NAME|nova-pool|pool-libvirt' || true
           echo "=== nova-compute DaemonSets and pods ==="
           kubectl get ds,pods -n "$NAMESPACE" -l app.kubernetes.io/name=novacompute -o wide 2>&1 || true
           for pod in $(kubectl get pods -n "$NAMESPACE" -l app.kubernetes.io/name=novacompute -o name 2>/dev/null); do
@@ -209,6 +220,15 @@ spec:
         content: |
           kubectl delete nova nova-pool -n "$NAMESPACE" \
             --ignore-not-found --wait --timeout=300s || true
+          # cert-manager writes no owner reference on the Secrets it issues. The
+          # Certificates go first, because it issues a deleted Secret again. The
+          # label finds the Secret of a node that a failed run left behind.
+          kubectl delete -f ../../e2e/nova/compute-node-pool/21-console-ca.yaml \
+            --ignore-not-found || true
+          kubectl delete secret nova-pool-vncproxy-client nova-pool-console-ca \
+            -n "$NAMESPACE" --ignore-not-found || true
+          kubectl delete secret -n "$NAMESPACE" \
+            -l nova.openstack.c5c3.io/vnc-certificate-pool=pool-libvirt || true
           kubectl delete ovnchassis nova-pool-chassis -n "$NAMESPACE" \
             --ignore-not-found --wait --timeout=180s || true
           kubectl delete job nova-pool-catalog-setup nova-pool-image-seed \
@@ -294,6 +314,14 @@ spec:
           grep -Eq '^virt_type *= *qemu$' <<<"$CONF"
           grep -Eq '^compute_driver *= *libvirt\.LibvirtDriver$' <<<"$CONF"
           echo "OK: the pool runs the libvirt driver with virt_type = qemu"
+    # The stand-in for kvm-node-agent. Without the files no guest starts.
+    - script:
+        shell: bash
+        timeout: 4m
+        content: |
+          set -euo pipefail
+          NODE="$(kubectl get configmap nova-pool-verify -n "$NAMESPACE" -o jsonpath='{.data.node}')"
+          ./install-vnc-certificate.sh "$NODE"
     catch: *libvirt-dump
     cleanup:
     # Runs before the cleanups of libvirtd and the stack. A pool that is still
@@ -360,12 +388,103 @@ spec:
           grep -q '^file format: qcow2$' <<<"$INFO"
           grep -q '^backing file: /var/lib/nova/instances/_base/' <<<"$INFO"
 
-          # Step 6 checks that the delete removes this domain and its directory.
+          # Step 6 probes the display of this domain, and step 7 checks that the
+          # delete removes the domain and its directory.
           kubectl patch configmap nova-pool-verify -n "$NAMESPACE" --type=merge \
             -p "{\"data\":{\"uuid\":\"$UUID\"}}"
           echo "OK: server s1 runs as qemu domain $UUID on a qcow2 overlay"
     catch: *libvirt-dump
-  # ── Step 6: Delete the server ──────────────────────────────────────────
+  # ── Step 6: Probe the VNC display of the server ────────────────────────
+  # vnc_tls_probe.py runs in the nova-compute pod, which has Python and the
+  # network of the node, and dials the address the console proxy would dial. A
+  # CA made here signs the certificate of the stranger. Deleting the issued
+  # Secret makes cert-manager issue a new certificate, which
+  # install-vnc-certificate.sh installs and loads into the running guest.
+  - try:
+    - script:
+        shell: bash
+        timeout: 6m
+        content: |
+          set -euo pipefail
+          NODE="$(kubectl get configmap nova-pool-verify -n "$NAMESPACE" -o jsonpath='{.data.node}')"
+          UUID="$(kubectl get configmap nova-pool-verify -n "$NAMESPACE" -o jsonpath='{.data.uuid}')"
+          ADDRESS="$(kubectl get node "$NODE" \
+            -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}' | cut -d' ' -f1)"
+          LPOD="$(kubectl get pod -n "$NAMESPACE" -o name -l app.kubernetes.io/name=libvirt-e2e)"
+          CPOD="$(kubectl get pod -n "$NAMESPACE" -o name \
+            -l app.kubernetes.io/name=novacompute,app.kubernetes.io/instance=pool-libvirt)"
+          DIR="$(mktemp -d)"
+          trap 'rm -rf "$DIR"' EXIT
+
+          in_libvirt() { kubectl exec -n "$NAMESPACE" "$LPOD" -c libvirtd -- "$@"; }
+          # entry <secret> <key>: one entry of a Secret, decoded.
+          entry() {
+            kubectl get secret "$1" -n "$NAMESPACE" -o "jsonpath={.data.${2/./\\.}}" | base64 -d
+          }
+          serial_of() { entry "$1" tls.crt | openssl x509 -noout -serial | cut -d= -f2; }
+
+          entry nova-pool-vncproxy-client ca.crt >"$DIR/ca.crt"
+          entry nova-pool-vncproxy-client tls.crt >"$DIR/tls.crt"
+          entry nova-pool-vncproxy-client tls.key >"$DIR/tls.key"
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
+            -subj "/CN=another CA" -keyout "$DIR/other-ca.key" -out "$DIR/other-ca.crt"
+          openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+            -subj /CN=nova-pool-vncproxy-client -keyout "$DIR/other.key" -out "$DIR/other.csr"
+          openssl x509 -req -in "$DIR/other.csr" -days 1 -CA "$DIR/other-ca.crt" \
+            -CAkey "$DIR/other-ca.key" -CAcreateserial -out "$DIR/other.crt"
+
+          cp vnc_tls_probe.py "$DIR/"
+          for file in vnc_tls_probe.py ca.crt tls.crt tls.key other.crt other.key; do
+            kubectl exec -i -n "$NAMESPACE" "$CPOD" -c nova-compute -- sh -c \
+              'umask 077 && mkdir -p /tmp/vnc-tls && cat >"/tmp/vnc-tls/$1"' sh "$file" <"$DIR/$file"
+          done
+
+          # vncdisplay answers <address>:<display>, and display 0 is port 5900.
+          SHOWN="$(in_libvirt virsh -c qemu:///system vncdisplay "$UUID" | sed '/^[[:space:]]*$/d')"
+          echo "the VNC display of $UUID is $SHOWN"
+          PORT=$((5900 + ${SHOWN##*:}))
+          NAME="$(in_libvirt virsh -c qemu:///system domname "$UUID" | sed '/^[[:space:]]*$/d')"
+
+          # probe: every case of the probe is OK, and the display serves the
+          # certificate of tls-vnc-<node>.
+          probe() {
+            local answers serial
+            answers="$(kubectl exec -n "$NAMESPACE" "$CPOD" -c nova-compute -- \
+              python3 /tmp/vnc-tls/vnc_tls_probe.py "$ADDRESS" "$PORT" /tmp/vnc-tls)" || {
+              echo "$answers"
+              return 1
+            }
+            echo "$answers"
+            serial="$(serial_of "tls-vnc-$NODE")"
+            grep -q "^OK proxy: .* serial=$serial\$" <<<"$answers" || {
+              echo "ERROR: the display does not serve the certificate $serial of tls-vnc-$NODE"
+              return 1
+            }
+          }
+
+          probe
+          SERIAL="$(serial_of "tls-vnc-$NODE")"
+          PID="$(in_libvirt cat "/run/libvirt/qemu/$NAME.pid")"
+          echo "OK: QEMU process $PID serves the certificate $SERIAL"
+
+          kubectl delete secret "pool-libvirt-vnc-$NODE" -n "$NAMESPACE"
+          RENEWED="$SERIAL"
+          for _ in $(seq 1 60); do
+            RENEWED="$(serial_of "tls-vnc-$NODE")"
+            [ "$RENEWED" = "$SERIAL" ] || break
+            sleep 2
+          done
+          test "$RENEWED" != "$SERIAL" || {
+            echo "ERROR: tls-vnc-$NODE still holds the certificate $SERIAL after 2m"
+            kubectl get certificate.cert-manager.io "pool-libvirt-vnc-$NODE" -n "$NAMESPACE" -o yaml
+            exit 1
+          }
+          ./install-vnc-certificate.sh "$NODE"
+          probe
+          test "$(in_libvirt cat "/run/libvirt/qemu/$NAME.pid")" = "$PID"
+          echo "OK: QEMU process $PID serves the renewed certificate $RENEWED"
+    catch: *libvirt-dump
+  # ── Step 7: Delete the server ──────────────────────────────────────────
   # nova-compute undefines the domain and removes the instance directory
   # before Nova reports the server gone, so the domain list is polled only to
   # absorb libvirt's own bookkeeping.

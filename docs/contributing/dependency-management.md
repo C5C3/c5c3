@@ -66,7 +66,7 @@ The custom managers cover:
 - **bats-core pins**: `BATS_VERSION` and `BATS_COMMIT` in the `Makefile` (github-tags on `bats-core/bats-core`, regex versioning because the tags carry a `v` prefix). One `matchStrings` entry spans both adjacent lines, so the tag and the commit it names move in a single PR, and `make install-bats` fetches that commit by its ID. The three helper libraries the native bats files load are pinned the same way, each with its own manager: `BATS_SUPPORT_VERSION` and `BATS_SUPPORT_COMMIT` (`bats-core/bats-support`), `BATS_ASSERT_VERSION` and `BATS_ASSERT_COMMIT` (`bats-core/bats-assert`), `BATS_FILE_VERSION` and `BATS_FILE_COMMIT` (`bats-core/bats-file`). Majors and digest updates are disabled for all four. Minors and patches wait the 3-day cooldown in the one group `bats-core releases` and are **not** automerged. `tests/unit/renovate/bats_pin_custommanager.bats` pins the four managers and the three rules.
 - **OVN image pin**: the `version` and `rev` keys of `images/ovn/source.json` (github-tags on `ovn-org/ovn`, regex versioning because the 26.03 line carries a leading zero and a `v` prefix). One `matchStrings` entry spans both adjacent keys, so the tag and the commit it names move in a single PR; `make nix-lock` then writes the hashes and the OVS commit of the `ovs` gitlink (see [Derived keys of the image pins](#derived-keys-of-the-image-pins)). Digest updates are disabled, as for noVNC. A second manager tracks the same upstream tag in `defaultOVNVersion`, the constant in `operators/ovn/internal/controller/image.go` that the ovn-operator resolves for a CR leaving `spec.image` unset. It carries the bare version, so its versioning regex expects no `v` and an `extractVersionTemplate` strips the one the tag has. Both pins are grouped under `OVN LTS patch releases`, so they move in a single PR; `TestDefaultOVNVersionMatchesSourcePin` fails when they diverge.
 - **openstack-hypervisor-operator image pin**: the `rev` key of `images/openstack-hypervisor-operator/source.json` (git-refs on upstream `main` of `cobaltcore-dev/openstack-hypervisor-operator`, digest updates, like the K-ORC source); `make nix-lock` then writes its `hash` and `vendorHash`. The rule runs on the weekly schedule (`before 6am on monday`) behind the 3-day cooldown and is **not** automerged. Every upstream `main` commit is a new digest, so without the schedule each one would open a PR. A move also needs a human: a downstream patch may no longer apply, and from #1142 on the lab's chart reference has to move with the pin. A failed patch phase in `build-hvo` means that patch has to be re-cut; see [Re-cutting the openstack-hypervisor-operator patch](#re-cutting-the-openstack-hypervisor-operator-patch).
-- **kvm-node-agent image pin**: the `rev` key of `images/kvm-node-agent/source.json` (git-refs on upstream `main` of `cobaltcore-dev/kvm-node-agent`, digest updates), with the same weekly schedule, 3-day cooldown, `make nix-lock` step and no automerge as the hvo pin. The lab's chart reference, `ref.tag` and `ref.digest` of the `kvm-node-agent` `OCIRepository` in `deploy/overlays/metal-stack/hypervisor/sources.yaml`, has no manager of its own and moves with the pin in the same PR; `tests/unit/deploy/metal_stack_hypervisor.bats` fails while its short SHA differs from the pin. A failed patch phase in `build-kna` means the patch has to be re-cut; see [Re-cutting the kvm-node-agent patch](#re-cutting-the-kvm-node-agent-patch).
+- **kvm-node-agent image pin**: the `rev` key of `images/kvm-node-agent/source.json` (git-refs on upstream `main` of `cobaltcore-dev/kvm-node-agent`, digest updates), with the same weekly schedule, 3-day cooldown, `make nix-lock` step and no automerge as the hvo pin. The lab's chart reference, `ref.tag` and `ref.digest` of the `kvm-node-agent` `OCIRepository` in `deploy/overlays/metal-stack/hypervisor/sources.yaml`, has no manager of its own and moves with the pin in the same PR; `tests/unit/deploy/metal_stack_hypervisor.bats` fails while its short SHA differs from the pin. A failed patch phase in `build-kna` means a patch has to be re-cut; see [Re-cutting the kvm-node-agent patches](#re-cutting-the-kvm-node-agent-patches).
 - **Brownfield Kolla test bed**: `KOLLA_ANSIBLE_REF` and `BASE_IMAGE` of `hack/ci-kolla-deploy.sh` and the `openstack.kolla` commit of `hack/ci-kolla-collections.yml` (git-refs on `stable/2026.1` of the two opendev repositories, docker on `ubuntu:24.04`, digest updates only), grouped as `brownfield-kolla` on the weekly schedule (`before 6am on monday`) and **not** automerged: the job `e2e-brownfield-kolla` does not gate, so a reviewer reads its result before the merge. A second rule turns off every other update of `ubuntu` in that script, since Kolla's 2026.1 images are built on Ubuntu 24.04. `APT_SNAPSHOT`, the pip constraints and the other collections move by hand in the same PR; see [Moving the pins](../reference/testing/brownfield-kolla-e2e-tests.md#moving-the-pins).
 - **noVNC console assets**: the `version` and `rev` keys of `images/nova/novnc.json` (github-tags on `novnc/noVNC`, regex versioning because the tags carry a `v` prefix). One `matchStrings` entry spans both adjacent keys, so the tag and the commit it names move in a single PR; `make nix-lock` then writes the `hash` of the new commit (see [Nix locks](#nix-locks)). Majors are disabled; minors and patches wait the 3-day cooldown and are **not** automerged, because the console page is user-facing and no e2e suite loads it before #1018. Digest updates are disabled: a tag moved upstream to another commit is not a release, and the pin stays on the reviewed commit.
 - **mod_auth_openidc of the federation proxy**: the `version` and `rev` keys of `images/keystone-federation-proxy/source.json` (github-tags on `OpenIDC/mod_auth_openidc`, regex versioning because the tags carry a `v` prefix and a fourth component). Renovate reads the fourth component as a build number, so every `2.4.x.y` release is a patch. One `matchStrings` entry spans both adjacent keys, so the tag and the commit it names move in a single PR; `make nix-lock` then writes the `hash` of the new commit (see [Derived keys of the image pins](#derived-keys-of-the-image-pins)). Majors are disabled; minors and patches wait the 3-day cooldown in the group `mod_auth_openidc releases` and are **not** automerged. The module authenticates every federated login in front of Keystone, and a reviewer reads upstream's ChangeLog: 2.4.20, for one, changed the key derivation of the session cookies. Digest updates are disabled, as for noVNC. The PR rebuilds the image through the `proxy` filter of the build-images workflow and runs the keystone `e2e-operator` job through the `image_proxy` filter of the CI workflow.
@@ -385,38 +385,44 @@ diffstat; see `patches/cinder/2026.1/0001-nfs-run-qemu-img-info-as-the-service-u
 for the form), run `make nix-lock` for `hash` and `vendorHash`, commit the files onto
 the Renovate branch and let `build-hvo` prove them.
 
-### Re-cutting the kvm-node-agent patch
+### Re-cutting the kvm-node-agent patches
 
 `images/kvm-node-agent/patches/0001-certificates-restrict-private-key-file-modes.patch`
-is cut against the pinned upstream commit, and the recipe is the one above with the
+and `0002-certificates-install-the-vnc-server-certificate.patch` are cut against the
+pinned upstream commit, 0002 on top of 0001, and the recipe is the one above with the
 kna names. When a Renovate PR moves the `rev` of `images/kvm-node-agent/source.json`
-to a commit on which the patch no longer applies, `build-kna` fails in the patch phase
-of the Nix build and nothing is published. If upstream now carries the change, delete
-the patch on the Renovate branch together with its two test runs in
+to a commit on which a patch no longer applies, `build-kna` fails in the patch phase
+of the Nix build and nothing is published. If upstream now carries a change, delete
+its patch on the Renovate branch together with its test run in
 `images/kvm-node-agent/patch-checks.sh`, and with the last patch `patches/`.
-Otherwise re-cut it in a scratch clone that holds both commits:
+Otherwise re-cut the patches in a scratch clone that holds both commits:
 
 ```bash
 old=<commit before the move>; new=<commit the Renovate PR pins>
 git init /tmp/kna && cd /tmp/kna
 git remote add origin https://github.com/cobaltcore-dev/kvm-node-agent.git
 git fetch --depth 1 origin "$old" "$new" && git checkout --detach "$new"
-git apply --3way <repo>/images/kvm-node-agent/patches/0001-*.patch
+git apply --3way --index <repo>/images/kvm-node-agent/patches/0001-*.patch
 # resolve the conflicts, then prove both tests still pass
 go test -count=1 -run '^TestUpdateTLSCertificateKeyMode$' ./internal/certificates/
 go test -count=1 -run '^TestUpdateTLSCertificateKeyGroupNotPermitted$' ./internal/certificates/
 git commit -am "Certificates: restrict the mode of private key files"
-git format-patch -1 --no-signature --stdout > /tmp/0001.patch
+git apply --3way --index <repo>/images/kvm-node-agent/patches/0002-*.patch
+go test -count=1 -run '^TestUpdateVNCCertificate$' ./internal/certificates/
+go test -count=1 -run '^TestReloadVNCCertificates$' ./internal/libvirt/
+go test -count=1 -run '^TestVNCSecretReconciler$' ./internal/controller/
+git commit -am "Certificates: install the VNC server certificate"
+git format-patch -2 --no-signature -o /tmp/kna-patches
 ```
 
-Run the second test as a user other than root: it skips as root, because a root
-process may give a file any group. The image build runs both tests as a Nix build
-user and fails unless both print their `--- PASS:` line. Turn the `git format-patch`
-output into the house header as for the hvo patch (the SPDX pair, the bare subject,
+Run `TestUpdateTLSCertificateKeyGroupNotPermitted` as a user other than root: it skips
+as root, because a root process may give a file any group. The image build runs the five
+tests as a Nix build user and fails unless each prints its `--- PASS:` line. Turn the
+`git format-patch` output into the house header as for the hvo patch (the SPDX pair, the bare subject,
 the rationale, `Applies-to:` naming the new commit, `Upstream status:`, and no
 diffstat), move the chart ref in `deploy/overlays/metal-stack/hypervisor/sources.yaml` to
 the chart of the new commit, run `make nix-lock`, commit the result onto the Renovate
-branch and let `build-kna` prove the patch.
+branch and let `build-kna` prove the patches.
 
 ---
 

@@ -1554,6 +1554,37 @@ func TestServiceCinderSpecDeepCopy(t *testing.T) {
 	}
 }
 
+// TestServiceNovaSpec_HypervisorTLSEnabled lists the shapes of the block: TLS is the
+// default, and only mode disabled, a disabled proxy and a ControlPlane without a Nova
+// turn it off.
+func TestServiceNovaSpec_HypervisorTLSEnabled(t *testing.T) {
+	enabled, disabled := true, false
+	nova := func(proxy ServiceNovaConsoleProxySpec) *ServiceNovaSpec {
+		return &ServiceNovaSpec{ConsoleProxy: &proxy}
+	}
+	for name, tc := range map[string]struct {
+		nova *ServiceNovaSpec
+		want bool
+	}{
+		"no Nova":       {nova: nil, want: false},
+		"no proxy":      {nova: &ServiceNovaSpec{}, want: true},
+		"no block":      {nova: nova(ServiceNovaConsoleProxySpec{Enabled: &enabled}), want: true},
+		"empty mode":    {nova: nova(ServiceNovaConsoleProxySpec{HypervisorTLS: &HypervisorTLSSpec{}}), want: true},
+		"verify-full":   {nova: nova(ServiceNovaConsoleProxySpec{HypervisorTLS: &HypervisorTLSSpec{Mode: HypervisorTLSModeVerifyFull}}), want: true},
+		"mode disabled": {nova: nova(ServiceNovaConsoleProxySpec{HypervisorTLS: &HypervisorTLSSpec{Mode: HypervisorTLSModeDisabled}}), want: false},
+		"proxy disabled": {
+			nova: nova(ServiceNovaConsoleProxySpec{Enabled: &disabled, HypervisorTLS: &HypervisorTLSSpec{Mode: HypervisorTLSModeVerifyFull}}),
+			want: false,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := tc.nova.HypervisorTLSEnabled(); got != tc.want {
+				t.Errorf("HypervisorTLSEnabled() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // TestServiceNovaSpecDeepCopy verifies the curated Nova subset round-trips
 // through DeepCopy with independent storage, down to the leaves the other
 // services have no counterpart for: the console-proxy block with its own
@@ -1567,8 +1598,9 @@ func TestServiceNovaSpecDeepCopy(t *testing.T) {
 	enabled := true
 	spec := ServiceNovaSpec{
 		ConsoleProxy: &ServiceNovaConsoleProxySpec{
-			Enabled: &enabled,
-			Gateway: &commonv1.GatewaySpec{Hostname: "nova-novnc.example.com"},
+			Enabled:       &enabled,
+			Gateway:       &commonv1.GatewaySpec{Hostname: "nova-novnc.example.com"},
+			HypervisorTLS: &HypervisorTLSSpec{Mode: HypervisorTLSModeVerifyFull},
 		},
 		Image:                   &commonv1.ImageSpec{Repository: "ghcr.io/c5c3/nova", Tag: "2026.1"},
 		Gateway:                 &commonv1.GatewaySpec{Hostname: "nova.example.com"},
@@ -1602,6 +1634,7 @@ func TestServiceNovaSpecDeepCopy(t *testing.T) {
 	// leaves the source at the values asserted below.
 	*clone.ConsoleProxy.Enabled = false
 	clone.ConsoleProxy.Gateway.Hostname = "other.example.com"
+	clone.ConsoleProxy.HypervisorTLS.Mode = HypervisorTLSModeDisabled
 	clone.Image.Tag = "2026.2"
 	clone.Gateway.Hostname = "other.example.com"
 	clone.MetadataGateway.Hostname = "other.example.com"
@@ -1630,6 +1663,9 @@ func TestServiceNovaSpecDeepCopy(t *testing.T) {
 	}
 	if spec.ConsoleProxy.Gateway.Hostname != "nova-novnc.example.com" {
 		t.Errorf("DeepCopy aliased the console-proxy gateway: source = %q", spec.ConsoleProxy.Gateway.Hostname)
+	}
+	if spec.ConsoleProxy.HypervisorTLS.Mode != HypervisorTLSModeVerifyFull {
+		t.Errorf("DeepCopy aliased the TLS mode of the hypervisors: source = %q", spec.ConsoleProxy.HypervisorTLS.Mode)
 	}
 	if spec.Image.Tag != "2026.1" {
 		t.Errorf("DeepCopy aliased the image: source tag = %q, want %q", spec.Image.Tag, "2026.1")

@@ -1172,6 +1172,106 @@ test_token_cache_over_tls() {
   assert_token_cache_over_tls
 }
 
+# --- Test 33: the console proxy verifies the VNC server of a hypervisor ---
+test_console_proxy_verifies_the_hypervisor() {
+  echo "Test: the console proxy verifies the VNC server of a hypervisor"
+  # The nova-operator renders [vnc] auth_schemes = vencrypt and the three file
+  # options for spec.consoleProxy.hypervisorTLS. A server on the loopback
+  # device speaks the VNC server's side of VeNCrypt, asks for the certificate
+  # of the proxy and sends one word over TLS. nova.cmd.novncproxy is imported
+  # first, because it replaces socket and ssl on a release that runs under
+  # eventlet.
+  #
+  # Patches under test, the first for 2026.1 only and the second with its
+  # 2026.2 twin 0007:
+  # patches/nova/2026.1/0008-vncproxy-handle-ssl-wrap-socket-removal-in-py312.patch
+  # patches/nova/2026.1/0009-check-the-address-of-the-hypervisor-in-its-certificate.patch
+  local output="" exit_code=0 dir name address
+  dir=$(mktemp -d)
+  for name in hypervisor elsewhere other proxy; do
+    address=127.0.0.1
+    if [ "$name" = elsewhere ]; then address=127.0.0.2; fi
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
+      -subj "/CN=$name" -addext "subjectAltName=IP:$address" \
+      -keyout "$dir/$name.key" -out "$dir/$name.crt" 2>/dev/null
+  done
+  # shellcheck disable=SC2016
+  output=$(docker run --rm -e HYPERVISOR_PEM="$(cat "$dir/hypervisor.key" "$dir/hypervisor.crt")" \
+    -e ELSEWHERE_PEM="$(cat "$dir/elsewhere.key" "$dir/elsewhere.crt")" \
+    -e OTHER_PEM="$(cat "$dir/other.key" "$dir/other.crt")" \
+    -e PROXY_PEM="$(cat "$dir/proxy.key" "$dir/proxy.crt")" \
+    "$IMAGE" sh -c 'exec "$@" 2>&1' sh /var/lib/openstack/bin/python -W ignore -c '
+import os
+import signal
+import socket
+import ssl
+import struct
+import sys
+import threading
+
+import nova.cmd.novncproxy
+import nova.conf
+from nova.console.rfb import authvencrypt
+from nova import exception
+
+
+def still_blocked(signum, frame):
+    sys.exit("the check was still blocked after 60 s")
+
+
+def write(*names):
+    path = "/tmp/%s.pem" % "-".join(names)
+    with open(path, "w") as target:
+        target.write("\n".join(os.environ[name + "_PEM"] for name in names))
+    return path
+
+
+def serve(listener, certificate):
+    conn, _ = listener.accept()
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(certificate)
+    context.load_verify_locations(PROXY)
+    context.verify_mode = ssl.CERT_REQUIRED
+    conn.sendall(b"\x00\x02")
+    conn.recv(2)
+    conn.sendall(b"\x00\x01" + struct.pack("!I", 260))
+    conn.recv(4)
+    conn.sendall(b"\x01")
+    try:
+        with context.wrap_socket(conn, server_side=True) as tls:
+            tls.sendall(tls.getpeercert()["subject"][0][0][1].encode())
+    except OSError:
+        conn.close()
+
+
+def handshake(certificate):
+    listener = socket.create_server(("127.0.0.1", 0))
+    threading.Thread(target=serve, args=(listener, certificate), daemon=True).start()
+    with socket.create_connection(listener.getsockname()) as plain:
+        try:
+            tls = authvencrypt.RFBAuthSchemeVeNCrypt().security_handshake(plain)
+        except exception.RFBAuthHandshakeFailed as exc:
+            return "refused, " + str(exc).partition("verify failed: ")[2].partition(" (")[0]
+        return "opened for " + tls.recv(64).decode()
+
+
+signal.signal(signal.SIGALRM, still_blocked)
+signal.alarm(60)
+PROXY = write("PROXY")
+vnc = {"vencrypt_ca_certs": write("HYPERVISOR", "ELSEWHERE"),
+       "vencrypt_client_cert": PROXY, "vencrypt_client_key": PROXY}
+for option, value in vnc.items():
+    nova.conf.CONF.set_override(option, value, group="vnc")
+print("result: " + "; ".join(
+    handshake(write(name)) for name in ("HYPERVISOR", "ELSEWHERE", "OTHER")))') || exit_code=$?
+  rm -r "$dir"
+
+  assert_eq "the driven handshakes exit 0" "0" "$exit_code"
+  assert_eq "a certificate for another address and one of another CA open no console" \
+    "result: opened for proxy; refused, IP address mismatch, certificate is not valid for '127.0.0.1'.; refused, self-signed certificate" \
+    "${output##*$'\n'}"
+}
+
 # --- Run all tests ---
 echo "=== nova container verification tests ==="
 echo "Image: $IMAGE"
@@ -1239,6 +1339,8 @@ echo ""
 test_pymemcache_over_tls
 echo ""
 test_token_cache_over_tls
+echo ""
+test_console_proxy_verifies_the_hypervisor
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

@@ -72,6 +72,9 @@ step 1 uses the variant for a managed bus there.
 - On every hypervisor node: the `topology.kubernetes.io/zone` label, the
   `openvswitch` and `geneve` kernel modules, and libvirtd with the TLS listener
   and the PKI of [Live migration](../../reference/nova/novacompute-crd.md#live-migration).
+  For the consoles, the directory `/etc/pki/libvirt-vnc` and three lines in
+  `qemu.conf`, which [step 8](#_8-turn-on-tls-for-the-consoles) adds once the
+  certificates are there.
 - [openstack-hypervisor-operator](https://github.com/cobaltcore-dev/openstack-hypervisor-operator)
   and [kvm-node-agent](https://github.com/cobaltcore-dev/kvm-node-agent),
   installed by the cluster's own tooling. Everything this guide says about hvo
@@ -97,15 +100,17 @@ step 1 uses the variant for a managed bus there.
 
 ## What the ControlPlane delivers
 
-Three Secrets arrive on the compute cluster. The mirror of the compute contract
-arrives in the Nova namespace under the in-cluster name,
+Three Secrets of the c5c3-operator arrive on the compute cluster. The mirror of
+the compute contract arrives in the Nova namespace under the in-cluster name,
 `controlplane-nova-compute-config`, labelled
 `nova.openstack.c5c3.io/compute-config-mirror: "true"`. hvo's auth Secret,
 `controlplane-nova-hypervisor-operator-auth`, arrives beside it.
 `controlplane-nova-metadata-agent-secret` arrives in the OVN central namespace,
-which on the devstack is `openstack` as well.
+which on the devstack is `openstack` as well. Once a pool runs there, the nova-operator
+adds `tls-vnc-<node>` for each of its nodes, the certificate of
+[step 8](#_8-turn-on-tls-for-the-consoles).
 
-The figure shows the three Secrets with their writers, the two Secrets the
+The figure shows these Secrets with their writers, the two Secrets the
 owners provide (on a managed bus the c5c3-operator builds the bus URL from the login in
 `{cp}-nova-remote-compute`), and the address every component on the compute cluster
 dials.
@@ -113,7 +118,7 @@ dials.
 `controlplane-ovn`, `{chassis}` is `controlplane-compute-chassis`, `{agent}` is
 `controlplane-compute-metadata` and `{pool}` is `controlplane-compute-a` here.
 
-![What crosses between a control-plane cluster and a compute cluster. Five Secrets exist on the compute cluster. The c5c3-operator mirrors the remote compute contract there as {cp}-nova-compute-config, copies {cp}-nova-hypervisor-operator-auth, and writes {cp}-nova-metadata-agent-secret from two keys of the compute contract. The ovn-operator copies the client certificate {central}-client as {chassis}-ovn-client. The CA bundle of the metadata Gateway is not delivered: the owner of the compute cluster places it. The CA bundle of the public endpoints, when the ControlPlane is handed one, travels in the mirrored contract and in the hypervisor operator's auth Secret. The trust bundle of the ControlPlane travels in the mirrored contract and in {cp}-nova-metadata-agent-secret. On the control-plane cluster the nova-operator writes both compute contracts, and the bus URL in the remote one comes from a Secret a person provides for a brownfield bus. For a managed bus the c5c3-operator builds it from the login in {cp}-nova-remote-compute. Every component on the compute cluster dials a public address. nova-compute reaches the external TLS listener of the message broker and, through the Gateway, the public Keystone endpoint and the public catalog rows. The hypervisor operator reaches Keystone through the Gateway. The metadata agent reaches the Nova metadata API over https on the hostname of services.nova.metadataGateway and the Southbound members on their node ports. ovn-controller dials the Southbound node ports, or the node port of the relay when it is published. The nova-, neutron- and ovn-operator write the DaemonSets and ConfigMaps through the registered target cluster.](../../diagrams/compute-cluster-wiring.svg)
+![What crosses between a control-plane cluster and a compute cluster. Six Secrets exist on the compute cluster. The c5c3-operator mirrors the remote compute contract there as {cp}-nova-compute-config, copies {cp}-nova-hypervisor-operator-auth, and writes {cp}-nova-metadata-agent-secret from two keys of the compute contract. The ovn-operator copies the client certificate {central}-client as {chassis}-ovn-client. For every hypervisor node the nova-operator copies the VNC server certificate {pool}-vnc-{node} as tls-vnc-{node}, which kvm-node-agent reads from a namespace of its own and installs on the host. The CA bundle of the metadata Gateway is not delivered: the owner of the compute cluster places it. The CA bundle of the public endpoints, when the ControlPlane is handed one, travels in the mirrored contract and in the hypervisor operator's auth Secret. The trust bundle of the ControlPlane travels in the mirrored contract and in {cp}-nova-metadata-agent-secret. On the control-plane cluster the nova-operator writes both compute contracts, and the bus URL in the remote one comes from a Secret a person provides for a brownfield bus. For a managed bus the c5c3-operator builds it from the login in {cp}-nova-remote-compute. Every component on the compute cluster dials a public address. nova-compute reaches the external TLS listener of the message broker and, through the Gateway, the public Keystone endpoint and the public catalog rows. The hypervisor operator reaches Keystone through the Gateway. The metadata agent reaches the Nova metadata API over https on the hostname of services.nova.metadataGateway and the Southbound members on their node ports. ovn-controller dials the Southbound node ports, or the node port of the relay when it is published. The nova-, neutron- and ovn-operator write the DaemonSets and ConfigMaps through the registered target cluster.](../../diagrams/compute-cluster-wiring.svg)
 
 On the management cluster the contract is `controlplane-nova-compute-config` in
 `openstack`, and the child names it in `status.computeConfigSecretRef`. It
@@ -693,6 +698,39 @@ kvm-node-agent. `deploy/overlays/metal-stack/hypervisor/hvo-release.yaml` is the
 release of that lab. hvo there runs beside Keystone, so the release sets the
 in-cluster `osAuthUrl` by value and takes `OS_CACERT` from the Secret
 `controlplane-trust-bundle`.
+
+### 8. Turn on TLS for the consoles
+
+The console proxy connects to the VNC servers on the hypervisors over TLS alone. The
+nova-operator writes a server certificate for each node of the pool into the Secret
+`tls-vnc-<node>` in `openstack` on the compute cluster. kvm-node-agent installs it on the
+host when the agent runs the
+[image of this repository](../../reference/ci-cd/container-images.md#kvm-node-agent), has
+the variable `VNC_TLS_NAMESPACE=openstack`, and can write to the directory
+`/etc/pki/libvirt-vnc` of the host. The chart has a value for the image alone. Add the
+variable, the volume and its mount with a post-renderer, as
+`deploy/overlays/metal-stack/hypervisor/kna-release.yaml` does.
+
+Both conditions have to be `True`:
+
+```bash
+kubectl wait novacompute controlplane-compute-a -n openstack \
+  --for=condition=VNCCertificatesReady --timeout=5m
+kubectl --context "$COMPUTE_CONTEXT" wait hypervisor --all \
+  --for=condition=VNCCertificateInstalled --timeout=5m
+```
+
+Then add the three lines to `qemu.conf` on each host, and restart libvirtd before the
+first server boots there:
+
+```ini
+vnc_tls = 1
+vnc_tls_x509_cert_dir = "/etc/pki/libvirt-vnc"
+vnc_tls_x509_verify = 1
+```
+
+[VNC over TLS](../../reference/nova/novacompute-crd.md#vnc-over-tls) explains the lines and
+says what to do on a host without kvm-node-agent.
 
 ## Onboarding latency
 

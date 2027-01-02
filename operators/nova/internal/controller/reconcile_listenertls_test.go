@@ -74,7 +74,7 @@ func TestNovncproxyOverlay_ServesTheMode(t *testing.T) {
 	} {
 		t.Run("mode "+string(mode), func(t *testing.T) {
 			g := NewGomegaWithT(t)
-			g.Expect(novncproxyOverlay(listenertls.Rendering{Mode: mode})).To(
+			g.Expect(novncproxyOverlay(listenertls.Rendering{Mode: mode}, false)).To(
 				HavePrefix("[DEFAULT]\nweb = " + novncWebPath + "\n" + want + "\n[api_database]\n"))
 		})
 	}

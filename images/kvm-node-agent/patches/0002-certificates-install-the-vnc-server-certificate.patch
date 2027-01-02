@@ -1,0 +1,1459 @@
+SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+SPDX-License-Identifier: Apache-2.0
+
+Certificates: install the VNC server certificate
+
+QEMU serves the VNC displays of a host with TLS when qemu.conf sets vnc_tls,
+and reads the CA, the certificate and the key from one directory. The agent
+installs the Secret tls-libvirt-<host> for libvirtd and for migrations and
+knows no VNC certificate, so these three files had to be copied to every host
+by hand, again after each renewal (C5C3/c5c3#2075).
+
+The new controller VNCSecretReconciler installs them from the Secret
+tls-vnc-<host>, which the nova-operator of CobaltCore OpenStack writes for each
+node of a compute pool:
+
+- The environment variable VNC_TLS_NAMESPACE names the one namespace the Secret
+  is taken from. Whoever can write the Secret chooses the CA that the host
+  trusts for its consoles, so no other namespace counts. Unset or empty, the
+  variable leaves the feature off, and the manager gets no second cache and no
+  second controller.
+- The cache of the manager selects Secrets by the name of the libvirt
+  certificate, and one field selector cannot name two objects. The controller
+  has a cache of its own, limited to that namespace and that name.
+- UpdateVNCCertificate writes libvirt-vnc/ca-cert.pem, server-cert.pem and
+  server-key.pem below PKI_PATH, all three staged with stageFile of patch 0001
+  before the first one is renamed into place. The key gets mode 0600, or mode
+  0640 and the group PKI_KEY_GROUP. A Secret that lacks one of the three keys
+  or holds no certificate changes no file, and neither does a deleted Secret.
+  The directory itself is never replaced, because a running guest holds it open
+  through its mount namespace.
+- ReloadVNCCertificates of libvirt.Interface calls DomainGraphicsReload for
+  every running domain after each change, and once after each start of the
+  agent. QEMU answers "vnc tls is not enabled" for a display that was started
+  without TLS. The agent logs that domain, and one that stopped meanwhile, and
+  goes on. Any other error is retried after 30 seconds. So is a libvirtd that
+  does not answer within 45 seconds: the libvirt client has no timeout, and
+  libvirtd itself waits 30 seconds for a busy domain.
+- The condition VNCCertificateInstalled of the Hypervisor is True with reason
+  Ready and the end date of the certificate, or False with
+  FailedToInstallCertificate or FailedToReloadDisplays and the error. The files
+  are installed before the Hypervisor is read, so a host without that object
+  gets them too. Hypervisor.spec.installCertificate governs the libvirt
+  certificate and has no influence.
+
+The chart of upstream has no value for VNC_TLS_NAMESPACE. That value is left to
+the upstream submission.
+
+manager.nix skips the generate step of upstream, so the patch carries the mock
+of libvirt.Interface. The new method is the output of moq v0.8.1, and the rest
+of the file stays as upstream committed it.
+
+Tests, all of them plain Go tests: TestUpdateVNCCertificate covers the modes, the
+group, the directory and the writes that fail. TestReloadVNCCertificates runs
+against a client in place of the RPC calls and covers the answers of libvirtd
+and a missing one. TestVNCSecretReconciler runs against the fake client and
+covers the namespace, the setup without the variable, an incomplete and a
+deleted Secret, the reload after a start, the retry and a missing Hypervisor.
+
+Applies-to: cobaltcore-dev/kvm-node-agent main @ 5bef208ba00cac21112ef4093402f2393336468f
+
+Upstream status: not submitted
+
+diff --git a/cmd/main.go b/cmd/main.go
+index f64dae9..bea81ca 100644
+--- a/cmd/main.go
++++ b/cmd/main.go
+@@ -217,6 +217,14 @@ func main() {
+ 		setupLog.Error(err, "unable to create controller", "controller", "Secret")
+ 		os.Exit(1)
+ 	}
++
++	if err = (&controller.VNCSecretReconciler{
++		Client:  mgr.GetClient(),
++		Libvirt: libv,
++	}).SetupWithManager(mgr); err != nil {
++		setupLog.Error(err, "unable to create controller", "controller", "VNCSecret")
++		os.Exit(1)
++	}
+ 	// +kubebuilder:scaffold:builder
+ 
+ 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
+diff --git a/internal/certificates/manage_vnc.go b/internal/certificates/manage_vnc.go
+new file mode 100644
+index 0000000..e820ad7
+--- /dev/null
++++ b/internal/certificates/manage_vnc.go
+@@ -0,0 +1,119 @@
++/*
++SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company and cobaltcore-dev contributors
++SPDX-License-Identifier: Apache-2.0
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package certificates
++
++import (
++	"context"
++	"crypto/x509"
++	"encoding/pem"
++	"errors"
++	"fmt"
++	"os"
++	"path/filepath"
++	"time"
++
++	logger "sigs.k8s.io/controller-runtime/pkg/log"
++)
++
++// vncFiles lists the files QEMU reads for the TLS of its VNC displays,
++// relative to the PKI directory, with the Secret key each one is written from.
++var vncFiles = []struct{ source, target string }{
++	{"ca.crt", "libvirt-vnc/ca-cert.pem"},
++	{"tls.crt", "libvirt-vnc/server-cert.pem"},
++	{privateKeySource, "libvirt-vnc/server-key.pem"},
++}
++
++// GetVNCSecretName returns the name of the Secret that holds the VNC server
++// certificate of the given host.
++func GetVNCSecretName(host string) string {
++	return "tls-vnc-" + host
++}
++
++// UpdateVNCCertificate writes the VNC server certificate in data below pkiPath
++// and returns the time at which the certificate expires. Only the owner can
++// read the private key, and the group PKI_KEY_GROUP when it is set, because QEMU
++// opens the key as the user it runs as. Data that lacks a key or holds no
++// certificate changes no file, and neither does a write that fails.
++func UpdateVNCCertificate(
++	ctx context.Context, pkiPath string, data map[string][]byte,
++) (notAfter time.Time, err error) {
++	log := logger.FromContext(ctx)
++	log.Info("updating the TLS certificate of the VNC displays", "path", filepath.Join(pkiPath, "libvirt-vnc"))
++
++	keyGID, err := parseKeyGroup(keyGroup)
++	if err != nil {
++		return time.Time{}, err
++	}
++	for _, file := range vncFiles {
++		if len(data[file.source]) == 0 {
++			return time.Time{}, fmt.Errorf("missing data for secret key %s", file.source)
++		}
++	}
++	if notAfter, err = certificateEnd(data["tls.crt"]); err != nil {
++		return time.Time{}, fmt.Errorf("invalid data for secret key tls.crt: %w", err)
++	}
++
++	// All files are staged before the first target is replaced. The directory
++	// itself stays the same one, because a running guest holds it open through
++	// its mount namespace.
++	var staged []stagedFile
++	defer func() {
++		for _, file := range staged {
++			err = errors.Join(err, os.Remove(file.tmp))
++		}
++	}()
++	for _, file := range vncFiles {
++		mode, gid := os.FileMode(0644), noGroup
++		if file.source == privateKeySource {
++			mode = 0600
++			if keyGID != noGroup {
++				mode, gid = 0640, keyGID
++			}
++		}
++		target := filepath.Join(pkiPath, file.target)
++		if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
++			return time.Time{}, fmt.Errorf("failed to create directory %s: %w", filepath.Dir(target), err)
++		}
++		tmp, err := stageFile(target, data[file.source], mode, gid)
++		if err != nil {
++			return time.Time{}, fmt.Errorf("failed to write %s: %w", target, err)
++		}
++		staged = append(staged, stagedFile{tmp: tmp, target: target})
++	}
++	for len(staged) > 0 {
++		if err := os.Rename(staged[0].tmp, staged[0].target); err != nil {
++			return time.Time{}, fmt.Errorf("failed to write %s: %w", staged[0].target, err)
++		}
++		staged = staged[1:]
++	}
++	return notAfter, nil
++}
++
++// certificateEnd returns the time at which the first certificate in chain
++// expires.
++func certificateEnd(chain []byte) (time.Time, error) {
++	block, _ := pem.Decode(chain)
++	if block == nil || block.Type != "CERTIFICATE" {
++		return time.Time{}, errors.New("no PEM certificate")
++	}
++	certificate, err := x509.ParseCertificate(block.Bytes)
++	if err != nil {
++		return time.Time{}, err
++	}
++	return certificate.NotAfter, nil
++}
+diff --git a/internal/certificates/manage_vnc_test.go b/internal/certificates/manage_vnc_test.go
+new file mode 100644
+index 0000000..5f212bb
+--- /dev/null
++++ b/internal/certificates/manage_vnc_test.go
+@@ -0,0 +1,201 @@
++/*
++SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company and cobaltcore-dev contributors
++SPDX-License-Identifier: Apache-2.0
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package certificates
++
++import (
++	"bytes"
++	"crypto/ecdsa"
++	"crypto/elliptic"
++	"crypto/rand"
++	"crypto/x509"
++	"encoding/pem"
++	"math/big"
++	"os"
++	"path/filepath"
++	"slices"
++	"strconv"
++	"strings"
++	"syscall"
++	"testing"
++	"time"
++)
++
++var vncTargets = []string{
++	"libvirt-vnc/ca-cert.pem",
++	"libvirt-vnc/server-cert.pem",
++	"libvirt-vnc/server-key.pem",
++}
++
++// vncSecretData returns a Secret whose certificate expires at notAfter.
++func vncSecretData(t *testing.T, notAfter time.Time) map[string][]byte {
++	t.Helper()
++	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
++	if err != nil {
++		t.Fatal(err)
++	}
++	template := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: notAfter.Add(-time.Hour), NotAfter: notAfter}
++	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
++	if err != nil {
++		t.Fatal(err)
++	}
++	return map[string][]byte{
++		"ca.crt":  []byte("ca certificate\n"),
++		"tls.crt": pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
++		"tls.key": testKey,
++	}
++}
++
++// assertVNCFiles fails the test unless dir holds the three VNC files and no
++// other file, each with the content of data, the key with mode keyMode and
++// group keyGID and the others with mode 0644.
++func assertVNCFiles(t *testing.T, dir string, data map[string][]byte, keyMode os.FileMode, keyGID int) {
++	t.Helper()
++	if files := regularFiles(t, dir); !slices.Equal(files, vncTargets) {
++		t.Fatalf("the PKI directory holds %q, want %q", files, vncTargets)
++	}
++	for i, source := range []string{"ca.crt", "tls.crt", "tls.key"} {
++		path := filepath.Join(dir, vncTargets[i])
++		content, err := os.ReadFile(path)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if !bytes.Equal(content, data[source]) {
++			t.Errorf("%s does not hold %s", vncTargets[i], source)
++		}
++		info, err := os.Stat(path)
++		if err != nil {
++			t.Fatal(err)
++		}
++		wantMode := os.FileMode(0644)
++		if source == privateKeySource {
++			wantMode = keyMode
++			if gid := int(info.Sys().(*syscall.Stat_t).Gid); gid != keyGID {
++				t.Errorf("%s has group %d, want %d", vncTargets[i], gid, keyGID)
++			}
++		}
++		if mode := info.Mode().Perm(); mode != wantMode {
++			t.Errorf("%s has mode %#o, want %#o", vncTargets[i], mode, wantMode)
++		}
++	}
++}
++
++func TestUpdateVNCCertificate(t *testing.T) {
++	end := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
++
++	t.Run("key mode without a key group", func(t *testing.T) {
++		dir := usePKI(t, "")
++		data := vncSecretData(t, end)
++		notAfter, err := UpdateVNCCertificate(t.Context(), dir, data)
++		if err != nil {
++			t.Fatalf("UpdateVNCCertificate: %v", err)
++		}
++		if !notAfter.Equal(end) {
++			t.Errorf("the certificate expires at %s, want %s", notAfter, end)
++		}
++		info, err := os.Stat(dir)
++		if err != nil {
++			t.Fatal(err)
++		}
++		assertVNCFiles(t, dir, data, 0600, int(info.Sys().(*syscall.Stat_t).Gid))
++	})
++
++	t.Run("key mode with a key group", func(t *testing.T) {
++		gid := permittedGroup(t)
++		dir := usePKI(t, strconv.Itoa(gid))
++		data := vncSecretData(t, end)
++		if _, err := UpdateVNCCertificate(t.Context(), dir, data); err != nil {
++			t.Fatalf("UpdateVNCCertificate: %v", err)
++		}
++		assertVNCFiles(t, dir, data, 0640, gid)
++	})
++
++	t.Run("an update keeps the directory", func(t *testing.T) {
++		dir := usePKI(t, "")
++		if _, err := UpdateVNCCertificate(t.Context(), dir, vncSecretData(t, end)); err != nil {
++			t.Fatalf("UpdateVNCCertificate: %v", err)
++		}
++		before, err := os.Stat(filepath.Join(dir, "libvirt-vnc"))
++		if err != nil {
++			t.Fatal(err)
++		}
++		data := vncSecretData(t, end)
++		if _, err := UpdateVNCCertificate(t.Context(), dir, data); err != nil {
++			t.Fatalf("UpdateVNCCertificate: %v", err)
++		}
++		after, err := os.Stat(filepath.Join(dir, "libvirt-vnc"))
++		if err != nil {
++			t.Fatal(err)
++		}
++		if !os.SameFile(before, after) {
++			t.Error("the update replaced the directory")
++		}
++		assertVNCFiles(t, dir, data, 0600, int(after.Sys().(*syscall.Stat_t).Gid))
++	})
++
++	t.Run("a refused Secret keeps the files", func(t *testing.T) {
++		dir := usePKI(t, "")
++		previous := vncSecretData(t, end)
++		if _, err := UpdateVNCCertificate(t.Context(), dir, previous); err != nil {
++			t.Fatalf("UpdateVNCCertificate: %v", err)
++		}
++		info, err := os.Stat(dir)
++		if err != nil {
++			t.Fatal(err)
++		}
++		gid := int(info.Sys().(*syscall.Stat_t).Gid)
++		for name, tc := range map[string]struct {
++			key, value, group, want string
++		}{
++			"no CA":                {key: "ca.crt", want: "missing data for secret key ca.crt"},
++			"no certificate":       {key: "tls.crt", want: "missing data for secret key tls.crt"},
++			"no key":               {key: "tls.key", want: "missing data for secret key tls.key"},
++			"not a certificate":    {key: "tls.crt", value: "text", want: "invalid data for secret key tls.crt: no PEM certificate"},
++			"an invalid key group": {key: "ca.crt", value: "new", group: "qemu", want: `invalid PKI_KEY_GROUP "qemu"`},
++			"a broken certificate": {key: "tls.crt", value: "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n", want: "invalid data for secret key tls.crt: x509"},
++		} {
++			data := vncSecretData(t, end)
++			data[tc.key] = []byte(tc.value)
++			keyGroup = tc.group
++			if _, err := UpdateVNCCertificate(t.Context(), dir, data); err == nil || !strings.HasPrefix(err.Error(), tc.want) {
++				t.Errorf("%s: got error %v, want %q", name, err, tc.want)
++			}
++			assertVNCFiles(t, dir, previous, 0600, gid)
++		}
++	})
++
++	// The name of the temporary file is too long for the last target alone.
++	t.Run("a failure while staging keeps the files", func(t *testing.T) {
++		dir := usePKI(t, "")
++		previous := vncSecretData(t, end)
++		if _, err := UpdateVNCCertificate(t.Context(), dir, previous); err != nil {
++			t.Fatalf("UpdateVNCCertificate: %v", err)
++		}
++		targets := vncFiles
++		t.Cleanup(func() { vncFiles = targets })
++		vncFiles = slices.Clone(targets)
++		vncFiles[2].target = "libvirt-vnc/" + strings.Repeat("k", 250)
++		if _, err := UpdateVNCCertificate(t.Context(), dir, vncSecretData(t, end)); err == nil {
++			t.Error("got no error for a key that cannot be written")
++		}
++		info, err := os.Stat(dir)
++		if err != nil {
++			t.Fatal(err)
++		}
++		assertVNCFiles(t, dir, previous, 0600, int(info.Sys().(*syscall.Stat_t).Gid))
++	})
++}
+diff --git a/internal/controller/vnc_secret_controller.go b/internal/controller/vnc_secret_controller.go
+new file mode 100644
+index 0000000..42276fa
+--- /dev/null
++++ b/internal/controller/vnc_secret_controller.go
+@@ -0,0 +1,172 @@
++/*
++SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company and cobaltcore-dev contributors
++SPDX-License-Identifier: Apache-2.0
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package controller
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"os"
++	"time"
++
++	kvmv1 "github.com/cobaltcore-dev/openstack-hypervisor-operator/api/v1"
++	v1 "k8s.io/api/core/v1"
++	"k8s.io/apimachinery/pkg/api/meta"
++	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
++	"k8s.io/apimachinery/pkg/fields"
++	"k8s.io/apimachinery/pkg/types"
++	"k8s.io/client-go/util/retry"
++	ctrl "sigs.k8s.io/controller-runtime"
++	"sigs.k8s.io/controller-runtime/pkg/cache"
++	"sigs.k8s.io/controller-runtime/pkg/client"
++	"sigs.k8s.io/controller-runtime/pkg/handler"
++	logger "sigs.k8s.io/controller-runtime/pkg/log"
++	"sigs.k8s.io/controller-runtime/pkg/source"
++
++	"github.com/cobaltcore-dev/kvm-node-agent/internal/certificates"
++	"github.com/cobaltcore-dev/kvm-node-agent/internal/libvirt"
++	"github.com/cobaltcore-dev/kvm-node-agent/internal/sys"
++)
++
++// VNCCertificateType is the condition of the Hypervisor that reports the VNC
++// server certificate of its host.
++const VNCCertificateType = "VNCCertificateInstalled"
++
++// vncReloadRetryInterval is the time between two attempts to reload the VNC
++// displays.
++const vncReloadRetryInterval = 30 * time.Second
++
++// VNCSecretReconciler installs the VNC server certificate of the host from the
++// Secret tls-vnc-<host> in the namespace VNC_TLS_NAMESPACE, and makes the
++// running domains load it.
++type VNCSecretReconciler struct {
++	// Client reads the Hypervisor of the host and patches its status.
++	client.Client
++	Libvirt libvirt.Interface
++
++	// secrets reads the Secret, from a cache that holds no other object.
++	secrets client.Reader
++	// namespace is the only one the Secret is taken from. Whoever can write
++	// the Secret chooses the CA that the host trusts for its consoles.
++	namespace string
++	// pkiPath is the PKI directory of the host as the agent sees it.
++	pkiPath string
++	// loadedVersion is the resource version of the Secret that the files hold
++	// and that the displays have loaded since the agent started.
++	loadedVersion string
++	// notAfter is when the certificate of loadedVersion expires.
++	notAfter time.Time
++}
++
++// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
++// +kubebuilder:rbac:groups=kvm.cloud.sap,resources=hypervisors,verbs=get;list;watch
++// +kubebuilder:rbac:groups=kvm.cloud.sap,resources=hypervisors/status,verbs=get;update;patch
++
++// Reconcile installs the certificate when the Secret changed, and once after
++// each start of the agent. A deleted Secret leaves the files of the host as they
++// are. Hypervisor.spec.installCertificate governs the certificate of libvirt and
++// has no influence here.
++func (r *VNCSecretReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
++	log := logger.FromContext(ctx)
++
++	if req.Namespace != r.namespace || req.Name != certificates.GetVNCSecretName(sys.Hostname) {
++		return ctrl.Result{}, nil
++	}
++	secret := &v1.Secret{}
++	if err := r.secrets.Get(ctx, req.NamespacedName, secret); err != nil {
++		return ctrl.Result{}, client.IgnoreNotFound(err)
++	}
++
++	if secret.ResourceVersion != r.loadedVersion {
++		notAfter, err := certificates.UpdateVNCCertificate(ctx, r.pkiPath, secret.Data)
++		if err != nil {
++			return ctrl.Result{}, errors.Join(err, r.setCondition(ctx, metav1.ConditionFalse,
++				"FailedToInstallCertificate", fmt.Sprintf("Failed to install the VNC certificate: %v", err)))
++		}
++		if err := r.Libvirt.ReloadVNCCertificates(ctx); err != nil {
++			log.Error(err, "failed to reload the VNC displays", "retryAfter", vncReloadRetryInterval)
++			return ctrl.Result{RequeueAfter: vncReloadRetryInterval}, r.setCondition(ctx, metav1.ConditionFalse,
++				"FailedToReloadDisplays", fmt.Sprintf("The VNC certificate is installed, but: %v", err))
++		}
++		r.loadedVersion, r.notAfter = secret.ResourceVersion, notAfter
++	}
++
++	return ctrl.Result{}, r.setCondition(ctx, metav1.ConditionTrue, "Ready",
++		"The VNC certificate is installed and expires at "+r.notAfter.UTC().Format(time.RFC3339))
++}
++
++// SetupWithManager sets up the controller with the Manager. Without
++// VNC_TLS_NAMESPACE it adds nothing to it.
++//
++// The cache of the manager selects Secrets by the name of the libvirt
++// certificate, and one field selector cannot name two objects. So this
++// controller has a cache of its own, limited to one namespace and one name.
++func (r *VNCSecretReconciler) SetupWithManager(mgr ctrl.Manager) error {
++	r.namespace = os.Getenv("VNC_TLS_NAMESPACE")
++	if r.namespace == "" {
++		logger.Log.Info("VNC_TLS_NAMESPACE is not set, the VNC certificate of this host is not managed")
++		return nil
++	}
++
++	secrets, err := cache.New(mgr.GetConfig(), cache.Options{
++		HTTPClient:        mgr.GetHTTPClient(),
++		Scheme:            mgr.GetScheme(),
++		Mapper:            mgr.GetRESTMapper(),
++		DefaultNamespaces: map[string]cache.Config{r.namespace: {}},
++		DefaultFieldSelector: fields.OneTermEqualSelector(
++			"metadata.name", certificates.GetVNCSecretName(sys.Hostname)),
++	})
++	if err != nil {
++		return fmt.Errorf("unable to create the cache of the VNC certificate: %w", err)
++	}
++	if err := mgr.Add(secrets); err != nil {
++		return fmt.Errorf("unable to add the cache of the VNC certificate: %w", err)
++	}
++	r.secrets = secrets
++	r.pkiPath = os.Getenv("PKI_PATH")
++
++	return ctrl.NewControllerManagedBy(mgr).
++		Named("vnc-secret").
++		WatchesRawSource(source.Kind(secrets, &v1.Secret{}, &handler.TypedEnqueueRequestForObject[*v1.Secret]{})).
++		Complete(r)
++}
++
++// setCondition writes the condition VNCCertificateInstalled to the Hypervisor
++// of this host.
++func (r *VNCSecretReconciler) setCondition(ctx context.Context, status metav1.ConditionStatus,
++	reason, message string) error {
++
++	hv := &kvmv1.Hypervisor{}
++	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
++		if err := r.Get(ctx, types.NamespacedName{Name: sys.Hostname}, hv); err != nil {
++			return err
++		}
++		base := hv.DeepCopy()
++		meta.SetStatusCondition(&hv.Status.Conditions, metav1.Condition{
++			Type:    VNCCertificateType,
++			Status:  status,
++			Reason:  reason,
++			Message: message,
++		})
++		return r.Status().Patch(ctx, hv, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}))
++	})
++	if err != nil {
++		return fmt.Errorf("failed to set the condition %s of hypervisor %s: %w", VNCCertificateType, sys.Hostname, err)
++	}
++	return nil
++}
+diff --git a/internal/controller/vnc_secret_controller_test.go b/internal/controller/vnc_secret_controller_test.go
+new file mode 100644
+index 0000000..0176391
+--- /dev/null
++++ b/internal/controller/vnc_secret_controller_test.go
+@@ -0,0 +1,428 @@
++/*
++SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company and cobaltcore-dev contributors
++SPDX-License-Identifier: Apache-2.0
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package controller
++
++import (
++	"context"
++	"crypto/ecdsa"
++	"crypto/elliptic"
++	"crypto/rand"
++	"crypto/x509"
++	"encoding/pem"
++	"errors"
++	"fmt"
++	"maps"
++	"math/big"
++	"net/http"
++	"os"
++	"path/filepath"
++	"slices"
++	"strings"
++	"testing"
++	"time"
++
++	kvmv1 "github.com/cobaltcore-dev/openstack-hypervisor-operator/api/v1"
++	v1 "k8s.io/api/core/v1"
++	apierrors "k8s.io/apimachinery/pkg/api/errors"
++	"k8s.io/apimachinery/pkg/api/meta"
++	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
++	"k8s.io/apimachinery/pkg/runtime"
++	"k8s.io/apimachinery/pkg/types"
++	"k8s.io/client-go/rest"
++	ctrl "sigs.k8s.io/controller-runtime"
++	"sigs.k8s.io/controller-runtime/pkg/cache"
++	"sigs.k8s.io/controller-runtime/pkg/client"
++	"sigs.k8s.io/controller-runtime/pkg/client/fake"
++	"sigs.k8s.io/controller-runtime/pkg/controller"
++	"sigs.k8s.io/controller-runtime/pkg/manager"
++
++	"github.com/cobaltcore-dev/kvm-node-agent/internal/libvirt"
++	"github.com/cobaltcore-dev/kvm-node-agent/internal/sys"
++)
++
++const (
++	vncNode      = "node-1"
++	vncNamespace = "openstack"
++)
++
++var (
++	vncNotAfter = time.Date(2027, 3, 31, 12, 0, 0, 0, time.UTC)
++	vncRequest  = ctrl.Request{NamespacedName: types.NamespacedName{Namespace: vncNamespace, Name: "tls-vnc-" + vncNode}}
++)
++
++// vncRig is a reconciler for the host vncNode with a fake client, a PKI
++// directory of its own and a libvirt that answers with reloadErr.
++type vncRig struct {
++	*VNCSecretReconciler
++	reloadErr error
++	reloads   int
++}
++
++func newVNCRig(t *testing.T, objects ...client.Object) *vncRig {
++	t.Helper()
++	scheme := runtime.NewScheme()
++	for _, add := range []func(*runtime.Scheme) error{v1.AddToScheme, kvmv1.AddToScheme} {
++		if err := add(scheme); err != nil {
++			t.Fatal(err)
++		}
++	}
++	hostname := sys.Hostname
++	sys.Hostname = vncNode
++	t.Cleanup(func() { sys.Hostname = hostname })
++	rig := &vncRig{}
++	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).
++		WithStatusSubresource(&kvmv1.Hypervisor{}).Build()
++	rig.VNCSecretReconciler = &VNCSecretReconciler{
++		Client: c, secrets: c, namespace: vncNamespace, pkiPath: t.TempDir(),
++		Libvirt: &libvirt.InterfaceMock{ReloadVNCCertificatesFunc: func(context.Context) error {
++			rig.reloads++
++			return rig.reloadErr
++		}},
++	}
++	return rig
++}
++
++// pass runs Reconcile for the Secret of the host and returns its results with
++// the condition of the Hypervisor, which is nil without one.
++func (rig *vncRig) pass(t *testing.T) (ctrl.Result, error, *metav1.Condition) {
++	t.Helper()
++	result, err := rig.Reconcile(t.Context(), vncRequest)
++	return result, err, rig.condition(t)
++}
++
++func (rig *vncRig) condition(t *testing.T) *metav1.Condition {
++	t.Helper()
++	hv := &kvmv1.Hypervisor{}
++	if err := rig.Get(t.Context(), types.NamespacedName{Name: vncNode}, hv); err != nil {
++		if apierrors.IsNotFound(err) {
++			return nil
++		}
++		t.Fatal(err)
++	}
++	return meta.FindStatusCondition(hv.Status.Conditions, VNCCertificateType)
++}
++
++// files returns the content of the files below the PKI directory by path.
++func (rig *vncRig) files(t *testing.T) map[string]string {
++	t.Helper()
++	files := map[string]string{}
++	paths, err := filepath.Glob(filepath.Join(rig.pkiPath, "libvirt-vnc", "*"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	for _, path := range paths {
++		content, err := os.ReadFile(path)
++		if err != nil {
++			t.Fatal(err)
++		}
++		files[filepath.Base(path)] = string(content)
++	}
++	return files
++}
++
++func assertVNCCondition(t *testing.T, got *metav1.Condition, status metav1.ConditionStatus, reason, message string) {
++	t.Helper()
++	if got == nil {
++		t.Fatalf("no condition %s, want %s/%s", VNCCertificateType, status, reason)
++	}
++	if got.Status != status || got.Reason != reason || !strings.Contains(got.Message, message) {
++		t.Errorf("the condition is %s/%s %q, want %s/%s with %q",
++			got.Status, got.Reason, got.Message, status, reason, message)
++	}
++}
++
++func vncHypervisor() *kvmv1.Hypervisor {
++	return &kvmv1.Hypervisor{ObjectMeta: metav1.ObjectMeta{Name: vncNode}}
++}
++
++// vncSecret returns the Secret of the host in the given namespace, with a
++// certificate that expires at vncNotAfter.
++func vncSecret(t *testing.T, namespace string) *v1.Secret {
++	t.Helper()
++	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
++	if err != nil {
++		t.Fatal(err)
++	}
++	template := &x509.Certificate{
++		SerialNumber: big.NewInt(1), NotBefore: vncNotAfter.Add(-time.Hour), NotAfter: vncNotAfter}
++	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
++	if err != nil {
++		t.Fatal(err)
++	}
++	return &v1.Secret{
++		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: vncRequest.Name},
++		Data: map[string][]byte{
++			"ca.crt":  []byte("the ca"),
++			"tls.crt": pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
++			"tls.key": []byte("the key"),
++		},
++	}
++}
++
++func assertVNCInstalled(t *testing.T, rig *vncRig, secret *v1.Secret) {
++	t.Helper()
++	want := map[string]string{
++		"ca-cert.pem":     string(secret.Data["ca.crt"]),
++		"server-cert.pem": string(secret.Data["tls.crt"]),
++		"server-key.pem":  string(secret.Data["tls.key"]),
++	}
++	if got := rig.files(t); !maps.Equal(got, want) {
++		t.Errorf("the host holds %q, want the content of the Secret", got)
++	}
++}
++
++func TestVNCSecretReconciler(t *testing.T) {
++	const ready = "expires at 2027-03-31T12:00:00Z"
++
++	t.Run("a start of the agent and a change reload the displays", func(t *testing.T) {
++		secret := vncSecret(t, vncNamespace)
++		rig := newVNCRig(t, vncHypervisor(), secret)
++		for range 2 {
++			result, err, condition := rig.pass(t)
++			if err != nil || result != (ctrl.Result{}) {
++				t.Fatalf("got %v, %v", result, err)
++			}
++			assertVNCCondition(t, condition, metav1.ConditionTrue, "Ready", ready)
++			assertVNCInstalled(t, rig, secret)
++			if rig.reloads != 1 {
++				t.Errorf("reloaded the displays %d times, want once", rig.reloads)
++			}
++		}
++
++		if err := rig.Get(t.Context(), vncRequest.NamespacedName, secret); err != nil {
++			t.Fatal(err)
++		}
++		secret.Data["tls.key"] = []byte("the renewed key")
++		if err := rig.Update(t.Context(), secret); err != nil {
++			t.Fatal(err)
++		}
++		if _, err, _ := rig.pass(t); err != nil {
++			t.Fatal(err)
++		}
++		assertVNCInstalled(t, rig, secret)
++		if rig.reloads != 2 {
++			t.Errorf("reloaded the displays %d times after a change, want twice", rig.reloads)
++		}
++
++		// A new agent finds the files of its predecessor.
++		restarted := &VNCSecretReconciler{Client: rig.Client, secrets: rig.Client,
++			namespace: vncNamespace, pkiPath: rig.pkiPath, Libvirt: rig.Libvirt}
++		if _, err := restarted.Reconcile(t.Context(), vncRequest); err != nil {
++			t.Fatal(err)
++		}
++		if rig.reloads != 3 {
++			t.Errorf("reloaded the displays %d times after a restart, want three times", rig.reloads)
++		}
++	})
++
++	t.Run("installCertificate has no influence", func(t *testing.T) {
++		secret, hv := vncSecret(t, vncNamespace), vncHypervisor()
++		hv.Spec.InstallCertificate = false
++		rig := newVNCRig(t, hv, secret)
++		_, err, condition := rig.pass(t)
++		if err != nil {
++			t.Fatal(err)
++		}
++		assertVNCCondition(t, condition, metav1.ConditionTrue, "Ready", ready)
++		assertVNCInstalled(t, rig, secret)
++	})
++
++	t.Run("a Secret of another namespace or name is ignored", func(t *testing.T) {
++		other := vncSecret(t, vncNamespace)
++		other.Name = "tls-vnc-node-2"
++		rig := newVNCRig(t, vncHypervisor(), vncSecret(t, "default"), other)
++		for _, object := range []client.Object{vncSecret(t, "default"), other} {
++			request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(object)}
++			if _, err := rig.Reconcile(t.Context(), request); err != nil {
++				t.Errorf("%s: %v", request, err)
++			}
++		}
++		if files, condition := rig.files(t), rig.condition(t); len(files) != 0 || condition != nil || rig.reloads != 0 {
++			t.Errorf("wrote %q, set %v and reloaded %d times", files, condition, rig.reloads)
++		}
++	})
++
++	t.Run("a deleted Secret keeps the files", func(t *testing.T) {
++		secret := vncSecret(t, vncNamespace)
++		rig := newVNCRig(t, vncHypervisor(), secret)
++		if _, err, _ := rig.pass(t); err != nil {
++			t.Fatal(err)
++		}
++		if err := rig.Delete(t.Context(), secret); err != nil {
++			t.Fatal(err)
++		}
++		_, err, condition := rig.pass(t)
++		if err != nil {
++			t.Errorf("got error %v", err)
++		}
++		assertVNCCondition(t, condition, metav1.ConditionTrue, "Ready", ready)
++		assertVNCInstalled(t, rig, secret)
++	})
++
++	t.Run("an incomplete Secret changes no file", func(t *testing.T) {
++		secret := vncSecret(t, vncNamespace)
++		rig := newVNCRig(t, vncHypervisor(), secret)
++		if _, err, _ := rig.pass(t); err != nil {
++			t.Fatal(err)
++		}
++		for _, tc := range []struct {
++			name, missing string
++			data          map[string][]byte
++		}{
++			{name: "empty", missing: "ca.crt"},
++			{name: "no ca.crt", missing: "ca.crt", data: map[string][]byte{
++				"tls.crt": secret.Data["tls.crt"], "tls.key": secret.Data["tls.key"]}},
++			{name: "no tls.crt", missing: "tls.crt", data: map[string][]byte{
++				"ca.crt": secret.Data["ca.crt"], "tls.key": secret.Data["tls.key"]}},
++			{name: "no tls.key", missing: "tls.key", data: map[string][]byte{
++				"ca.crt": secret.Data["ca.crt"], "tls.crt": secret.Data["tls.crt"]}},
++		} {
++			incomplete := &v1.Secret{}
++			if err := rig.Get(t.Context(), vncRequest.NamespacedName, incomplete); err != nil {
++				t.Fatal(err)
++			}
++			incomplete.Data = tc.data
++			if err := rig.Update(t.Context(), incomplete); err != nil {
++				t.Fatal(err)
++			}
++			want := "missing data for secret key " + tc.missing
++			_, err, condition := rig.pass(t)
++			if err == nil || err.Error() != want {
++				t.Errorf("%s: got error %v, want %q", tc.name, err, want)
++			}
++			assertVNCCondition(t, condition, metav1.ConditionFalse, "FailedToInstallCertificate", want)
++			assertVNCInstalled(t, rig, secret)
++		}
++		if rig.reloads != 1 {
++			t.Errorf("reloaded the displays %d times, want once", rig.reloads)
++		}
++	})
++
++	t.Run("a directory that cannot be written", func(t *testing.T) {
++		rig := newVNCRig(t, vncHypervisor(), vncSecret(t, vncNamespace))
++		// A file in place of the directory stops root too.
++		if err := os.WriteFile(filepath.Join(rig.pkiPath, "libvirt-vnc"), nil, 0600); err != nil {
++			t.Fatal(err)
++		}
++		_, err, condition := rig.pass(t)
++		if err == nil {
++			t.Error("got no error")
++		}
++		assertVNCCondition(t, condition, metav1.ConditionFalse, "FailedToInstallCertificate", "not a directory")
++		if rig.reloads != 0 {
++			t.Errorf("reloaded the displays %d times", rig.reloads)
++		}
++	})
++
++	t.Run("a libvirtd that does not answer", func(t *testing.T) {
++		secret := vncSecret(t, vncNamespace)
++		rig := newVNCRig(t, vncHypervisor(), secret)
++		rig.reloadErr = errors.New("libvirtd did not answer within 45s")
++		result, err, condition := rig.pass(t)
++		if err != nil || result != (ctrl.Result{RequeueAfter: 30 * time.Second}) {
++			t.Errorf("got %v, %v, want another pass after 30 s", result, err)
++		}
++		assertVNCCondition(t, condition, metav1.ConditionFalse, "FailedToReloadDisplays", "did not answer within 45s")
++		assertVNCInstalled(t, rig, secret)
++
++		rig.reloadErr = nil
++		result, err, condition = rig.pass(t)
++		if err != nil || result != (ctrl.Result{}) || rig.reloads != 2 {
++			t.Errorf("got %v, %v after %d reloads, want a second reload", result, err, rig.reloads)
++		}
++		assertVNCCondition(t, condition, metav1.ConditionTrue, "Ready", ready)
++	})
++
++	t.Run("a host without a Hypervisor", func(t *testing.T) {
++		secret := vncSecret(t, vncNamespace)
++		rig := newVNCRig(t, secret)
++		for range 2 {
++			_, err, _ := rig.pass(t)
++			if !apierrors.IsNotFound(err) {
++				t.Errorf("got error %v, want the missing Hypervisor", err)
++			}
++			assertVNCInstalled(t, rig, secret)
++		}
++		if rig.reloads != 1 {
++			t.Errorf("reloaded the displays %d times, want once", rig.reloads)
++		}
++	})
++
++	t.Run("setup", func(t *testing.T) {
++		t.Setenv("PKI_PATH", "/pki")
++		for _, tc := range []struct {
++			namespace string
++			want      []string
++		}{
++			{namespace: "", want: nil},
++			{namespace: vncNamespace, want: []string{"cache", "controller"}},
++		} {
++			t.Setenv("VNC_TLS_NAMESPACE", tc.namespace)
++			mgr := newRecordingManager(t)
++			reconciler := &VNCSecretReconciler{Client: mgr.GetClient()}
++			if err := reconciler.SetupWithManager(mgr); err != nil {
++				t.Errorf("VNC_TLS_NAMESPACE=%q: %v", tc.namespace, err)
++			}
++			if tc.namespace != "" && (reconciler.namespace != tc.namespace || reconciler.pkiPath != "/pki") {
++				t.Errorf("the Secret is read from %q and the files go to %q", reconciler.namespace, reconciler.pkiPath)
++			}
++			if !slices.Equal(mgr.added, tc.want) {
++				t.Errorf("VNC_TLS_NAMESPACE=%q added %q, want %q", tc.namespace, mgr.added, tc.want)
++			}
++		}
++		if err := os.Unsetenv("VNC_TLS_NAMESPACE"); err != nil {
++			t.Fatal(err)
++		}
++		mgr := newRecordingManager(t)
++		if err := (&VNCSecretReconciler{}).SetupWithManager(mgr); err != nil || len(mgr.added) != 0 {
++			t.Errorf("without VNC_TLS_NAMESPACE: got %v and added %q", err, mgr.added)
++		}
++	})
++}
++
++// recordingManager is a manager that is never started and notes what is added
++// to it.
++type recordingManager struct {
++	ctrl.Manager
++	added []string
++}
++
++func newRecordingManager(t *testing.T) *recordingManager {
++	t.Helper()
++	mgr, err := ctrl.NewManager(&rest.Config{Host: "http://127.0.0.1:1"}, ctrl.Options{
++		MapperProvider: func(*rest.Config, *http.Client) (meta.RESTMapper, error) {
++			return meta.NewDefaultRESTMapper(nil), nil
++		},
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	return &recordingManager{Manager: mgr}
++}
++
++func (m *recordingManager) Add(runnable manager.Runnable) error {
++	switch runnable.(type) {
++	case cache.Cache:
++		m.added = append(m.added, "cache")
++	case controller.Controller:
++		m.added = append(m.added, "controller")
++	default:
++		m.added = append(m.added, fmt.Sprintf("%T", runnable))
++	}
++	return nil
++}
+diff --git a/internal/emulator/libvirt.go b/internal/emulator/libvirt.go
+index 3bbdbc9..0f29c05 100644
+--- a/internal/emulator/libvirt.go
++++ b/internal/emulator/libvirt.go
+@@ -41,6 +41,10 @@ func NewLibVirtEmulator(ctx context.Context) *libvirt.InterfaceMock {
+ 			log.Info("Process Func called")
+ 			return hv, nil
+ 		},
++		ReloadVNCCertificatesFunc: func(context.Context) error {
++			log.Info("ReloadVNCCertificates Func called")
++			return nil
++		},
+ 	}
+ 	return mockedInterface
+ }
+diff --git a/internal/libvirt/interface.go b/internal/libvirt/interface.go
+index 977985f..5db4861 100644
+--- a/internal/libvirt/interface.go
++++ b/internal/libvirt/interface.go
+@@ -54,4 +54,11 @@ type Interface interface {
+ 	// If an error occurs, the instance is returned unmodified. The libvirt
+ 	// connection needs to be established before calling this function.
+ 	Process(hv v1.Hypervisor) (v1.Hypervisor, error)
++
++	// Make the VNC display of every running domain read its certificate files
++	// again. A domain whose display has no TLS, and one that stopped meanwhile,
++	// are logged and skipped. An error of one domain does not keep the others
++	// from being reloaded. Without a connection to libvirt, and when libvirt
++	// does not answer, the function returns an error.
++	ReloadVNCCertificates(ctx context.Context) error
+ }
+diff --git a/internal/libvirt/interface_mock.go b/internal/libvirt/interface_mock.go
+index 2025d22..c257c0a 100644
+--- a/internal/libvirt/interface_mock.go
++++ b/internal/libvirt/interface_mock.go
+@@ -33,6 +33,9 @@ var _ Interface = &InterfaceMock{}
+ //			ProcessFunc: func(hv v1.Hypervisor) (v1.Hypervisor, error) {
+ //				panic("mock out the Process method")
+ //			},
++//			ReloadVNCCertificatesFunc: func(ctx context.Context) error {
++//				panic("mock out the ReloadVNCCertificates method")
++//			},
+ //		}
+ //
+ //		// use mockedInterface in code that requires Interface
+@@ -52,6 +55,9 @@ type InterfaceMock struct {
+ 	// ProcessFunc mocks the Process method.
+ 	ProcessFunc func(hv v1.Hypervisor) (v1.Hypervisor, error)
+ 
++	// ReloadVNCCertificatesFunc mocks the ReloadVNCCertificates method.
++	ReloadVNCCertificatesFunc func(ctx context.Context) error
++
+ 	// calls tracks calls to the methods.
+ 	calls struct {
+ 		// Close holds details about calls to the Close method.
+@@ -70,11 +76,16 @@ type InterfaceMock struct {
+ 		Process []struct {
+ 			Hv v1.Hypervisor
+ 		}
++		// ReloadVNCCertificates holds details about calls to the ReloadVNCCertificates method.
++		ReloadVNCCertificates []struct {
++			Ctx context.Context
++		}
+ 	}
+-	lockClose              sync.RWMutex
+-	lockWatchDomainChanges sync.RWMutex
+-	lockConnect            sync.RWMutex
+-	lockProcess            sync.RWMutex
++	lockClose                 sync.RWMutex
++	lockWatchDomainChanges    sync.RWMutex
++	lockConnect               sync.RWMutex
++	lockProcess               sync.RWMutex
++	lockReloadVNCCertificates sync.RWMutex
+ }
+ 
+ // Close calls CloseFunc.
+@@ -202,3 +213,35 @@ func (mock *InterfaceMock) ProcessCalls() []struct {
+ 	mock.lockProcess.RUnlock()
+ 	return calls
+ }
++
++// ReloadVNCCertificates calls ReloadVNCCertificatesFunc.
++func (mock *InterfaceMock) ReloadVNCCertificates(ctx context.Context) error {
++	if mock.ReloadVNCCertificatesFunc == nil {
++		panic("InterfaceMock.ReloadVNCCertificatesFunc: method is nil but Interface.ReloadVNCCertificates was just called")
++	}
++	callInfo := struct {
++		Ctx context.Context
++	}{
++		Ctx: ctx,
++	}
++	mock.lockReloadVNCCertificates.Lock()
++	mock.calls.ReloadVNCCertificates = append(mock.calls.ReloadVNCCertificates, callInfo)
++	mock.lockReloadVNCCertificates.Unlock()
++	return mock.ReloadVNCCertificatesFunc(ctx)
++}
++
++// ReloadVNCCertificatesCalls gets all the calls that were made to ReloadVNCCertificates.
++// Check the length with:
++//
++//	len(mockedInterface.ReloadVNCCertificatesCalls())
++func (mock *InterfaceMock) ReloadVNCCertificatesCalls() []struct {
++	Ctx context.Context
++} {
++	var calls []struct {
++		Ctx context.Context
++	}
++	mock.lockReloadVNCCertificates.RLock()
++	calls = mock.calls.ReloadVNCCertificates
++	mock.lockReloadVNCCertificates.RUnlock()
++	return calls
++}
+diff --git a/internal/libvirt/libvirt.go b/internal/libvirt/libvirt.go
+index b4d4aa2..df972a3 100644
+--- a/internal/libvirt/libvirt.go
++++ b/internal/libvirt/libvirt.go
+@@ -65,6 +65,9 @@ type LibVirt struct {
+ 	// Client that connects to libvirt and fetches domain information.
+ 	// The domain information client abstracts the xml parsing away.
+ 	domainInfoClient dominfo.Client
++
++	// Held by a call of ReloadVNCCertificates until libvirt answers it.
++	vncCallLock sync.Mutex
+ }
+ 
+ func NewLibVirt(k client.Client) *LibVirt {
+@@ -92,6 +95,7 @@ func NewLibVirt(k client.Client) *LibVirt {
+ 		capabilities.NewClient(),
+ 		domcapabilities.NewClient(),
+ 		dominfo.NewClient(),
++		sync.Mutex{},
+ 	}
+ }
+ 
+diff --git a/internal/libvirt/vnc.go b/internal/libvirt/vnc.go
+new file mode 100644
+index 0000000..c6e77f1
+--- /dev/null
++++ b/internal/libvirt/vnc.go
+@@ -0,0 +1,124 @@
++/*
++SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company and cobaltcore-dev contributors
++SPDX-License-Identifier: Apache-2.0
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package libvirt
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"strings"
++	"sync"
++	"time"
++
++	"github.com/digitalocean/go-libvirt"
++	logger "sigs.k8s.io/controller-runtime/pkg/log"
++)
++
++// vncAnswerTimeout is how long one call may wait for libvirtd. On a domain
++// that is busy, with a migration for example, libvirtd itself waits 30 seconds
++// and then answers with an error.
++const vncAnswerTimeout = 45 * time.Second
++
++// vncNotEnabled is the answer of QEMU to display-reload for a display that was
++// started without TLS. libvirtd passes it on inside an internal error, so only
++// the text identifies it.
++const vncNotEnabled = "vnc tls is not enabled"
++
++// vncClient is the part of the libvirt client that reloads the VNC displays.
++type vncClient interface {
++	ConnectListAllDomains(NeedResults int32, Flags libvirt.ConnectListAllDomainsFlags) ([]libvirt.Domain, uint32, error)
++	DomainGraphicsReload(Dom libvirt.Domain, Type, Flags uint32) error
++}
++
++// ReloadVNCCertificates makes the VNC display of every running domain read its
++// certificate files again.
++func (l *LibVirt) ReloadVNCCertificates(ctx context.Context) error {
++	if !l.virt.IsConnected() {
++		return errors.New("not connected to libvirtd")
++	}
++	return reloadVNCDisplays(ctx, l.virt, &l.vncCallLock, vncAnswerTimeout)
++}
++
++// reloadVNCDisplays reloads the display of every running domain that client
++// lists. A domain that was started without TLS and one that stopped after the
++// list was read are logged and count as done. An error of one domain does not
++// keep the others from being reloaded. A call without an answer within timeout
++// ends the run, and callLock stays held until libvirtd answers that call.
++func reloadVNCDisplays(ctx context.Context, client vncClient, callLock *sync.Mutex, timeout time.Duration) error {
++	log := logger.FromContext(ctx)
++
++	// The client has no timeout of its own. A call that gets no answer keeps
++	// its goroutine, and the lock keeps the number of those at one.
++	call := func(f func() error) (answered bool, err error) {
++		if !callLock.TryLock() {
++			return false, errors.New("libvirtd has not answered an earlier call yet")
++		}
++		answer := make(chan error, 1)
++		go func() {
++			err := f()
++			callLock.Unlock()
++			answer <- err
++		}()
++		select {
++		case err := <-answer:
++			return true, err
++		case <-time.After(timeout):
++			return false, fmt.Errorf("libvirtd did not answer within %s", timeout)
++		case <-ctx.Done():
++			return false, ctx.Err()
++		}
++	}
++
++	domains := make(chan []libvirt.Domain, 1)
++	if _, err := call(func() error {
++		running, _, err := client.ConnectListAllDomains(1, libvirt.ConnectListDomainsActive)
++		domains <- running
++		return err
++	}); err != nil {
++		return fmt.Errorf("failed to list the running domains: %w", err)
++	}
++
++	var errs []error
++	for _, domain := range <-domains {
++		answered, err := call(func() error {
++			return client.DomainGraphicsReload(domain, uint32(libvirt.DomainGraphicsReloadTypeVnc), 0)
++		})
++		switch {
++		case err == nil:
++			log.Info("reloaded the certificate of the VNC display", "domain", domain.Name)
++		case answered && strings.Contains(err.Error(), vncNotEnabled):
++			log.Info("the VNC display was started without TLS, skipping", "domain", domain.Name)
++		case answered && domainStopped(err):
++			log.Info("the domain stopped, skipping", "domain", domain.Name)
++		default:
++			errs = append(errs, fmt.Errorf("failed to reload the VNC display of domain %s: %w", domain.Name, err))
++			if !answered {
++				return errors.Join(errs...)
++			}
++		}
++	}
++	return errors.Join(errs...)
++}
++
++// domainStopped reports whether err is the answer of libvirtd for a domain that
++// no longer runs: it is gone when it was transient, and inactive otherwise.
++func domainStopped(err error) bool {
++	var answer libvirt.Error
++	return libvirt.IsNotFound(err) ||
++		errors.As(err, &answer) && answer.Code == uint32(libvirt.ErrOperationInvalid)
++}
+diff --git a/internal/libvirt/vnc_test.go b/internal/libvirt/vnc_test.go
+new file mode 100644
+index 0000000..8926573
+--- /dev/null
++++ b/internal/libvirt/vnc_test.go
+@@ -0,0 +1,164 @@
++/*
++SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company and cobaltcore-dev contributors
++SPDX-License-Identifier: Apache-2.0
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package libvirt
++
++import (
++	"context"
++	"errors"
++	"slices"
++	"strings"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/digitalocean/go-libvirt"
++)
++
++// fakeVNCClient answers the two calls of reloadVNCDisplays.
++type fakeVNCClient struct {
++	t       *testing.T
++	domains []string
++	listErr error
++	reload  func(domain string) error
++
++	lock     sync.Mutex
++	reloaded []string
++}
++
++func (f *fakeVNCClient) ConnectListAllDomains(
++	needResults int32, flags libvirt.ConnectListAllDomainsFlags,
++) ([]libvirt.Domain, uint32, error) {
++	if needResults != 1 || flags != libvirt.ConnectListDomainsActive {
++		f.t.Errorf("listed the domains with %d and flags %d, want the running ones", needResults, flags)
++	}
++	var domains []libvirt.Domain
++	for _, name := range f.domains {
++		domains = append(domains, libvirt.Domain{Name: name})
++	}
++	return domains, 0, f.listErr
++}
++
++func (f *fakeVNCClient) DomainGraphicsReload(domain libvirt.Domain, graphicsType, flags uint32) error {
++	if graphicsType != uint32(libvirt.DomainGraphicsReloadTypeVnc) || flags != 0 {
++		f.t.Errorf("reloaded type %d with flags %d, want VNC without flags", graphicsType, flags)
++	}
++	f.lock.Lock()
++	f.reloaded = append(f.reloaded, domain.Name)
++	f.lock.Unlock()
++	if f.reload == nil {
++		return nil
++	}
++	return f.reload(domain.Name)
++}
++
++func TestReloadVNCCertificates(t *testing.T) {
++	domains := []string{"instance-1", "instance-2", "instance-3"}
++	// answers returns the errors of the domains that have one.
++	answers := func(errs map[string]error) func(string) error {
++		return func(domain string) error { return errs[domain] }
++	}
++
++	for name, tc := range map[string]struct {
++		errs map[string]error
++		want []string
++	}{
++		"every display reloads": {},
++		"a display without TLS is skipped": {errs: map[string]error{"instance-1": libvirt.Error{
++			Code:    uint32(libvirt.ErrInternalError),
++			Message: "internal error: unable to execute QEMU command 'display-reload': vnc tls is not enabled",
++		}}},
++		"a domain that is gone is skipped": {errs: map[string]error{"instance-1": libvirt.Error{
++			Code: uint32(libvirt.ErrNoDomain), Message: "Domain not found",
++		}}},
++		"a domain that stopped is skipped": {errs: map[string]error{"instance-1": libvirt.Error{
++			Code: uint32(libvirt.ErrOperationInvalid), Message: "Requested operation is not valid: domain is not running",
++		}}},
++		"two other errors name their domains": {
++			errs: map[string]error{
++				"instance-1": libvirt.Error{Code: uint32(libvirt.ErrInternalError), Message: "the files do not load"},
++				"instance-3": errors.New("the connection broke"),
++			},
++			want: []string{"domain instance-1: the files do not load", "domain instance-3: the connection broke"},
++		},
++	} {
++		t.Run(name, func(t *testing.T) {
++			client := &fakeVNCClient{t: t, domains: domains, reload: answers(tc.errs)}
++			err := reloadVNCDisplays(t.Context(), client, &sync.Mutex{}, time.Minute)
++			if (err != nil) != (len(tc.want) > 0) {
++				t.Errorf("got error %v, want one with %q", err, tc.want)
++			}
++			for _, want := range tc.want {
++				if err != nil && !strings.Contains(err.Error(), want) {
++					t.Errorf("got error %v, want one with %q", err, want)
++				}
++			}
++			if !slices.Equal(client.reloaded, domains) {
++				t.Errorf("reloaded %q, want %q", client.reloaded, domains)
++			}
++		})
++	}
++
++	t.Run("no running domain", func(t *testing.T) {
++		if err := reloadVNCDisplays(t.Context(), &fakeVNCClient{t: t}, &sync.Mutex{}, time.Minute); err != nil {
++			t.Errorf("got error %v", err)
++		}
++	})
++
++	t.Run("a failed list", func(t *testing.T) {
++		client := &fakeVNCClient{t: t, domains: domains, listErr: errors.New("access denied")}
++		err := reloadVNCDisplays(t.Context(), client, &sync.Mutex{}, time.Minute)
++		if want := "failed to list the running domains: access denied"; err == nil || err.Error() != want {
++			t.Errorf("got error %v, want %q", err, want)
++		}
++		if len(client.reloaded) != 0 {
++			t.Errorf("reloaded %q after a failed list", client.reloaded)
++		}
++	})
++
++	t.Run("libvirtd does not answer", func(t *testing.T) {
++		released := make(chan struct{})
++		client := &fakeVNCClient{t: t, domains: domains, reload: func(string) error {
++			<-released
++			return nil
++		}}
++		var lock sync.Mutex
++		err := reloadVNCDisplays(t.Context(), client, &lock, 10*time.Millisecond)
++		if err == nil || !strings.Contains(err.Error(), "domain instance-1: libvirtd did not answer within 10ms") {
++			t.Errorf("got error %v, want an unanswered call", err)
++		}
++		// The open call stays the only one until libvirtd answers it.
++		err = reloadVNCDisplays(t.Context(), client, &lock, 10*time.Millisecond)
++		if err == nil || !strings.Contains(err.Error(), "has not answered an earlier call") {
++			t.Errorf("got error %v, want a refused second call", err)
++		}
++		close(released)
++		lock.Lock()
++		lock.Unlock()
++		if err := reloadVNCDisplays(t.Context(), client, &lock, time.Minute); err != nil {
++			t.Errorf("got error %v after libvirtd answered", err)
++		}
++	})
++
++	t.Run("no connection to libvirtd", func(t *testing.T) {
++		t.Setenv("LIBVIRT_SOCKET", "/nonexistent")
++		err := NewLibVirt(nil).ReloadVNCCertificates(context.Background())
++		if want := "not connected to libvirtd"; err == nil || err.Error() != want {
++			t.Errorf("got error %v, want %q", err, want)
++		}
++	})
++}

@@ -143,6 +143,12 @@ keeps its certificates and reports the phase
 [`IssuerNotRoot`](./keystone/enable-keystone-database-tls.md#a-galera-cluster-stops-at-issuernotroot).
 A single replica takes them from an intermediate CA too.
 
+One connection does not use your issuer: the one from the console proxy to the VNC
+servers on the hypervisors. QEMU admits every client with a certificate of its CA, so each
+certificate your CA ever signed would open every console. The ControlPlane keeps a
+[CA of its own](../reference/c5c3/controlplane-crd.md#hypervisortlsspec) for it, and
+neither this step nor step 5 changes that CA.
+
 The operator uses the issuer where it is and copies neither the issuer nor its key.
 With services on a [target cluster](./deploy-to-a-target-cluster.md), a
 `ClusterIssuer` of that name has to exist there too, for the same CA.
@@ -308,6 +314,10 @@ kubectl get certificates -A -o json | jq -r '.items[]
   | select(.spec.issuerRef.name == "controlplane-internal-ca")
   | [.metadata.namespace, .spec.secretName] | @tsv'
 ```
+
+The CA of the consoles has a key of its own, `controlplane-console-ca`. After that key
+leaked,
+[replace the key of the console CA](./day-2-operations.md#replace-the-key-of-the-console-ca).
 
 ### 7. Clean up a namespace the ControlPlane left
 

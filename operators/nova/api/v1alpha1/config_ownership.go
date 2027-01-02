@@ -270,6 +270,13 @@ var OwnedConfigKeys = []config.OwnedKey{
 	// Ready while every console session fails to connect.
 	{Section: "vnc", Key: "novncproxy_host", Rejected: true, OwnedBy: "operator-computed", Impact: "the proxy Service routes to this address; another one leaves the Service with a port nothing listens on while the pod stays Ready"},
 	{Section: "vnc", Key: "novncproxy_port", Rejected: true, OwnedBy: "operator-computed", Impact: "the proxy Service routes to this port; another one leaves the Service with a port nothing listens on while the pod stays Ready"},
+	// The TLS of the connection from the console proxy to a hypervisor. All four
+	// are Rejected: the block is the only switch of that connection, and another
+	// CA or client certificate fails every console.
+	{Section: "vnc", Key: "auth_schemes", Rejected: true, OwnedBy: "spec.consoleProxy.hypervisorTLS", Impact: "it follows whether the block names an issuer; none beside vencrypt lets the proxy open a console in clear text, to whoever answers at the address of the hypervisor"},
+	{Section: "vnc", Key: "vencrypt_client_key", Rejected: true, OwnedBy: "spec.consoleProxy.hypervisorTLS", Impact: "the operator mounts the key it names; a hypervisor closes the connection of a proxy without the key of its certificate"},
+	{Section: "vnc", Key: "vencrypt_client_cert", Rejected: true, OwnedBy: "spec.consoleProxy.hypervisorTLS", Impact: "the operator mounts the certificate it names; a hypervisor closes the connection of a proxy whose certificate its CA did not sign"},
+	{Section: "vnc", Key: "vencrypt_ca_certs", Rejected: true, OwnedBy: "spec.consoleProxy.hypervisorTLS", Impact: "the operator mounts the CA it names; with another one the proxy refuses every hypervisor, or trusts one that CA signed"},
 }
 
 // NovaComputeOwnedConfigKeys is the registry of keys the operator owns in the
