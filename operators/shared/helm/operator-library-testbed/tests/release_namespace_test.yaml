@@ -82,6 +82,36 @@ tests:
           path: spec.dnsNames
           content: operator-library-testbed.testbed-system.svc.cluster.local
 
+  - it: should render every metrics certificate object in testbed-system
+    template: templates/certificate.yaml
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: testbed-system
+        documentIndex: 2
+      - equal:
+          path: metadata.namespace
+          value: testbed-system
+        documentIndex: 3
+      - equal:
+          path: metadata.namespace
+          value: testbed-system
+        documentIndex: 4
+      - equal:
+          path: metadata.namespace
+          value: testbed-system
+        documentIndex: 5
+
+  - it: should reference testbed-system in the SAN DNS names of the metrics Certificate
+    template: templates/certificate.yaml
+    documentIndex: 4
+    asserts:
+      - equal:
+          path: spec.dnsNames
+          value:
+            - operator-library-testbed.testbed-system.svc
+            - operator-library-testbed.testbed-system.svc.cluster.local
+
   # ---------------------------------------------------------------------------
   # Webhook configurations are cluster-scoped, but the inject-ca-from
   # annotation MUST point to the release namespace so cert-manager finds the
@@ -144,6 +174,9 @@ tests:
       - equal:
           path: metadata.namespace
           value: testbed-system
+      - equal:
+          path: spec.endpoints[0].tlsConfig.serverName
+          value: operator-library-testbed.testbed-system.svc
 
   - it: should render the NetworkPolicy in testbed-system when enabled
     template: templates/networkpolicy.yaml

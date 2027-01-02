@@ -26,5 +26,22 @@ spec:
     - port: metrics
       path: /metrics
       interval: {{ .Values.monitoring.serviceMonitor.interval | quote }}
+      {{- if has (include "operator-library.metricsTLS" .) (list "Refuse" "Accept") }}
+      {{- $clientSecret := printf "%s-metrics-client-cert" (include "operator-library.fullname" .) }}
+      scheme: https
+      tlsConfig:
+        serverName: {{ include "operator-library.fullname" . }}.{{ .Release.Namespace }}.svc
+        ca:
+          secret:
+            name: {{ $clientSecret }}
+            key: ca.crt
+        cert:
+          secret:
+            name: {{ $clientSecret }}
+            key: tls.crt
+        keySecret:
+          name: {{ $clientSecret }}
+          key: tls.key
+      {{- end }}
 {{- end }}
 {{- end }}

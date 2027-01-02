@@ -90,6 +90,21 @@ webhook:
 
 metrics:
   port: 8080
+  # HTTPS with client certificates on the metrics port. cert-manager issues the
+  # certificates from a CA of this release, so the cluster needs cert-manager
+  # even with webhook.enabled=false. The operator image has to come from the same
+  # release as this chart: an older one exits on the flags.
+  tls:
+    # verify-full: HTTPS, and a client certificate is required. disabled: HTTP
+    # without authentication.
+    mode: verify-full
+    # Moves an installation from HTTP to HTTPS in three helm upgrade runs:
+    # Scrape, Accept, Refuse. See "Operator upgrade: metrics TLS" in
+    # docs/guides/day-2-operations.md, also for the minReadySeconds that keeps
+    # the rollouts free of a scrape gap. No effect while mode is disabled.
+    # Refuse: HTTPS alone. Accept: HTTP beside it, the ServiceMonitor uses HTTPS.
+    # Scrape: HTTP beside it, the ServiceMonitor uses HTTP.
+    clearText: Refuse
 
 # Operator logging configuration (controller-runtime zap logger). The operator
 # defaults to the production profile (development=false): JSON encoder, info
@@ -130,7 +145,8 @@ errorTracking:
 
 # Extra manager container arguments and environment variables, appended
 # verbatim after the flags the chart renders itself. For a flag the operator
-# binary accepts but the chart exposes no value for; leave empty otherwise.
+# binary accepts but the chart exposes no value for; leave empty otherwise. The
+# chart refuses the flags of metrics.tls here.
 #   extraArgs: ["--some-flag=value"]
 #   extraEnv:
 #     - name: HTTPS_PROXY
@@ -139,8 +155,9 @@ extraArgs: []
 extraEnv: []
 
 # Extra pod volumes and manager container volume mounts, appended verbatim
-# after the webhook certificate volume and its mount. Leave empty unless the
-# manager needs a file the chart does not mount, for example:
+# after the certificate volumes of the webhook and the metrics and their mounts.
+# Leave empty unless the manager needs a file the chart does not mount, for
+# example:
 #   extraVolumes:
 #     - name: extra-ca
 #       configMap:

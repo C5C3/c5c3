@@ -6,15 +6,22 @@ Consuming charts render it with a one-line template that passes the root context
     {{- include "operator-library.deployment" . }}
 
 All settings (image, replicas, resources, nodeSelector, tolerations,
-priorityClassName, webhook, leaderElection, metrics, rbac.namespaceScoped,
-logging, errorTracking, extraArgs, extraEnv, extraVolumes, extraVolumeMounts)
-are read from the consuming chart's .Values.
+priorityClassName, webhook, leaderElection, metrics, metrics.tls,
+rbac.namespaceScoped, logging, errorTracking, extraArgs, extraEnv,
+extraVolumes, extraVolumeMounts) are read from the consuming chart's .Values.
 What only the chart knows — an operator-specific flag derived
 from its own values, an environment variable — comes through the
 "operator-library.chart.args" and "operator-library.chart.env" hooks (see
 _helpers.tpl), so the library names no operator.
 */}}
 {{- define "operator-library.deployment" -}}
+{{- $metricsTLS := include "operator-library.metricsTLS" . }}
+{{- $metricsCertDir := "/tmp/k8s-metrics-server/serving-certs" }}
+{{- range .Values.extraArgs }}
+{{- if regexMatch "^--?metrics-(cert-dir|accept-clear-text)(=|$)" . }}
+{{- fail (printf "extraArgs must not contain %q: set metrics.tls.mode and metrics.tls.clearText instead" .) }}
+{{- end }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -101,6 +108,12 @@ spec:
             {{- . | trim | nindent 12 }}
             {{- end }}
             - --metrics-bind-address=:{{ .Values.metrics.port }}
+            {{- if ne $metricsTLS "disabled" }}
+            - --metrics-cert-dir={{ $metricsCertDir }}
+            {{- if ne $metricsTLS "Refuse" }}
+            - --metrics-accept-clear-text
+            {{- end }}
+            {{- end }}
             - --health-probe-bind-address=:8081
             {{- if .Values.logging.development }}
             - --zap-devel=true
@@ -156,11 +169,16 @@ spec:
               port: 8081
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-          {{- if or .Values.webhook.enabled .Values.extraVolumeMounts }}
+          {{- if or .Values.webhook.enabled (ne $metricsTLS "disabled") .Values.extraVolumeMounts }}
           volumeMounts:
             {{- if .Values.webhook.enabled }}
             - name: webhook-certs
               mountPath: /tmp/k8s-webhook-server/serving-certs
+              readOnly: true
+            {{- end }}
+            {{- if ne $metricsTLS "disabled" }}
+            - name: metrics-certs
+              mountPath: {{ $metricsCertDir }}
               readOnly: true
             {{- end }}
             {{- with .Values.extraVolumeMounts }}
@@ -175,12 +193,17 @@ spec:
             readOnlyRootFilesystem: true
             seccompProfile:
               type: RuntimeDefault
-      {{- if or .Values.webhook.enabled .Values.extraVolumes }}
+      {{- if or .Values.webhook.enabled (ne $metricsTLS "disabled") .Values.extraVolumes }}
       volumes:
         {{- if .Values.webhook.enabled }}
         - name: webhook-certs
           secret:
             secretName: {{ include "operator-library.fullname" . }}-webhook-cert
+        {{- end }}
+        {{- if ne $metricsTLS "disabled" }}
+        - name: metrics-certs
+          secret:
+            secretName: {{ include "operator-library.fullname" . }}-metrics-cert
         {{- end }}
         {{- with .Values.extraVolumes }}
         {{- toYaml . | nindent 8 }}

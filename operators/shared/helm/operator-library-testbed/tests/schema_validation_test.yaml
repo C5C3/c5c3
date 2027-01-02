@@ -805,6 +805,36 @@ tests:
           of: Deployment
 
   # ---------------------------------------------------------------------------
+  # metrics.tls schema constraints
+  # ---------------------------------------------------------------------------
+  - it: should reject an unknown metrics.tls.mode
+    set:
+      metrics:
+        tls:
+          mode: require
+    asserts:
+      - failedTemplate:
+          errorPattern: "/metrics/tls/mode.*value must be one of 'verify-full', 'disabled'"
+
+  - it: should reject an unknown metrics.tls.clearText
+    set:
+      metrics:
+        tls:
+          clearText: accept
+    asserts:
+      - failedTemplate:
+          errorPattern: "/metrics/tls/clearText.*value must be one of 'Refuse', 'Accept', 'Scrape'"
+
+  - it: should reject an unknown key in metrics.tls
+    set:
+      metrics:
+        tls:
+          issuerRef: {}
+    asserts:
+      - failedTemplate:
+          errorPattern: "/metrics/tls.*additional properties 'issuerRef' not allowed"
+
+  # ---------------------------------------------------------------------------
   # errorTracking schema constraints
   # ---------------------------------------------------------------------------
   - it: should reject an errorTracking.reportAfter without a unit

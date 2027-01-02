@@ -86,3 +86,77 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "/monitoring/serviceMonitor.*additional properties.*not allowed"
+
+  # ---------------------------------------------------------------------------
+  # metrics.tls: HTTPS with the client certificate, or HTTP.
+  # ---------------------------------------------------------------------------
+  - it: should scrape over HTTPS with the client certificate by default
+    set:
+      monitoring:
+        serviceMonitor:
+          enabled: true
+    asserts: &https
+      - equal:
+          path: spec.endpoints[0].scheme
+          value: https
+      - equal:
+          path: spec.endpoints[0].tlsConfig
+          value:
+            serverName: RELEASE-NAME-operator-library-testbed.NAMESPACE.svc
+            ca:
+              secret:
+                name: RELEASE-NAME-operator-library-testbed-metrics-client-cert
+                key: ca.crt
+            cert:
+              secret:
+                name: RELEASE-NAME-operator-library-testbed-metrics-client-cert
+                key: tls.crt
+            keySecret:
+              name: RELEASE-NAME-operator-library-testbed-metrics-client-cert
+              key: tls.key
+
+  # helm upgrade --reuse-values keeps the values of a chart without the block.
+  - it: should scrape over HTTPS without the metrics.tls block
+    set:
+      metrics:
+        tls: null
+      monitoring:
+        serviceMonitor:
+          enabled: true
+    asserts: *https
+
+  - it: should scrape over HTTPS with metrics.tls.clearText Accept
+    set:
+      metrics:
+        tls:
+          clearText: Accept
+      monitoring:
+        serviceMonitor:
+          enabled: true
+    asserts: *https
+
+  - it: should scrape over HTTP with metrics.tls.clearText Scrape
+    set:
+      metrics:
+        tls:
+          clearText: Scrape
+      monitoring:
+        serviceMonitor:
+          enabled: true
+    asserts: &http
+      - equal:
+          path: spec.endpoints
+          value:
+            - port: metrics
+              path: /metrics
+              interval: 30s
+
+  - it: should scrape over HTTP with metrics.tls.mode disabled
+    set:
+      metrics:
+        tls:
+          mode: disabled
+      monitoring:
+        serviceMonitor:
+          enabled: true
+    asserts: *http
