@@ -292,7 +292,7 @@ expect_problem() {
   assert_eq "check_catalogue reports nothing" "" "$out"
   entries="$(yq '.[].name' "$CATALOGUE")"
   assert_eq "the catalogue holds 52 entries" "52" "$(grep -c . <<<"$entries")"
-  assert_eq "thirteen suites carry a none line" "13" \
+  assert_eq "fourteen suites carry a none line" "14" \
     "$(grep -l '^# Chaos random: none (' "$SUITES_DIR"/*/chainsaw-test.yaml | grep -c .)"
   assert_eq "the four lab faults carry a source" "lab F1 lab F2 lab F3 lab F4" \
     "$(yq -r '[.[] | select(.source != null) | .source] | sort | join(" ")' "$CATALOGUE")"

@@ -1752,10 +1752,11 @@ comments on the same open issues and opens none.
 The budget is 780 minutes, counted in measured minutes. The author of #1395 set
 720 for the random run in place of the 600 of D6 of #1386, and the author of #1392
 set 780 for the `multinode` entry: the scheduled nights of 2026-11-01 and
-2026-11-02 measured 574 and 591 minutes, and the entry adds about 130. The walls of
-the eight entries sum to 935 minutes, `e2e-chaos-random` adds 120 and
-`build-e2e-images` a wall of 120, so the walls allow 1175 minutes. The job name of
-the `multinode` entry, `e2e-chaos (multinode, ...`, and its artifact
+2026-11-02 measured 574 and 591 minutes, and the entry adds about 130.
+`api-uplink-loss` adds about 16 minutes to it, measured on a local kind cluster on
+2027-01-02. The walls of the eight entries sum to 935 minutes, `e2e-chaos-random`
+adds 120 and `build-e2e-images` a wall of 120, so the walls allow 1175 minutes. The
+job name of the `multinode` entry, `e2e-chaos (multinode, ...`, and its artifact
 `e2e-chaos-junit-report-multinode` reach the report like every entry's. Two more
 jobs run on the night and test no chaos: `e2e-brownfield-kolla`, and
 `e2e-external-keystone-dumprestore` of #1950. The script leaves every job named

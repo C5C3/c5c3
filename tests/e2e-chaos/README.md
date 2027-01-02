@@ -15,7 +15,7 @@ WITH_CHAOS_MESH=true make deploy-infra
 make e2e-chaos            # preflights fail fast with a remediation hint
 ```
 
-The six suites of the `multinode` matrix entry need a kind cluster with two
+The seven suites of the `multinode` matrix entry need a kind cluster with two
 workers and run through `make e2e-chaos-multinode`; its Makefile comment lists
 the bring-up.
 
@@ -91,9 +91,9 @@ as in `tests/e2e/README.md`. Chaos-specific rules:
   `cinder-mariadb-outage` on the `cinder` leg. The `pod` leg runs the
   eight platform suites of #1390 that need only the standalone stack and
   `fernet-rotation-operator-outage` on top of its own, within 135 minutes.
-  The `multinode` leg runs the six suites of #1392 on
-  `hack/kind-config-multinode.yaml` with the stack of the `nova` leg, within a
-  wall of 160 minutes. `Prepare the multinode leg` removes the control-plane
+  The `multinode` leg runs the six suites of #1392 and `api-uplink-loss` of
+  #2158 on `hack/kind-config-multinode.yaml` with the stack of the `nova` leg
+  and the c5c3-operator image, within a wall of 160 minutes. `Prepare the multinode leg` removes the control-plane
   taint and cordons both workers, so the stack runs on the control-plane node,
   which no fault touches; a suite that needs replicas on the workers uncordons
   them and cordons them again in its cleanup. `Restore the workers` brings back
@@ -151,9 +151,10 @@ as in `tests/e2e/README.md`. Chaos-specific rules:
   wait for each stage within budgets that fit the 40-minute bring-up step,
   put the suite's namespace into `@NS@` fixtures, tear the plane down within
   12 minutes, and dump it for a `catch:` block.
-- `lib/nodes.sh prepare|victim|survivor|kill|pause|restore|restore-all|zones|zones-clear|open|close`
+- `lib/nodes.sh prepare|victim|survivor|kill|pause|uplink-loss|restore|restore-all|zones|zones-clear|open|close`
   — the node faults of the `multinode` leg: a `docker kill` or `docker pause`
-  of a kind worker and its restore, guarded so it never touches the control
+  of a kind worker, an nftables rule that drops half of its pod-to-pod
+  connections, and the restore, guarded so it never touches the control
   plane or a container outside kind. See the chaos page's Node faults section.
 - `lib/datapath.sh probe|nb|sb|plug|ping-start|ping-wait|ping-verdict|ping-dark|dump|teardown`
   — the OVN data path of the `multinode` OVN suites: probe pods, logical

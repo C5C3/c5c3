@@ -78,13 +78,14 @@ entry_key() {
 }
 
 @test "the controlplane leg pulls the c5c3-operator image and loads it onto the node" {
-  assert_contains "Load E2E images pulls it on the controlplane leg alone" \
+  assert_contains "Load E2E images pulls it on the controlplane and multinode legs" \
     "$(job_step e2e-chaos "Load E2E images")" \
-    "\${{ matrix.suite == 'controlplane' && format('{0}/c5c3-operator:dev', env.IMAGE_PREFIX) || '' }}"
+    "\${{ (matrix.suite == 'controlplane' || matrix.suite == 'multinode') && format('{0}/c5c3-operator:dev', env.IMAGE_PREFIX) || '' }}"
   local load
   load="$(job_step e2e-chaos "Load controlplane images into kind")"
   assert_not_empty "a load step exists" "$load"
-  assert_eq "it runs on the controlplane leg alone" "if: matrix.suite == 'controlplane'" \
+  assert_eq "it runs on the controlplane and multinode legs" \
+    "if: matrix.suite == 'controlplane' || matrix.suite == 'multinode'" \
     "$(step_if "Load controlplane images into kind")"
   assert_contains "it loads the c5c3-operator image" "$load" \
     "kind load docker-image \"\${IMAGE_PREFIX}/c5c3-operator:dev\" --name \"\${KIND_CLUSTER}\""

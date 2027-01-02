@@ -8,7 +8,8 @@
 # the topology label that keeps those suites out of `make e2e-chaos`, the
 # two-worker kind config, the step that prepares the leg, the one that secures
 # its disk space (#1618) and the one that restores its workers, the nova stack
-# it shares with the nova entry, and its wall.
+# it shares with the nova entry, the c5c3-operator image that api-uplink-loss
+# runs the node-reachability addon on, and its wall.
 #
 # Every signal here fails silently when it is missing. A suite absent from the
 # entry is lint-checked and never applied to a cluster. On the single-node
@@ -32,7 +33,7 @@ source "$PROJECT_ROOT/tests/lib/ci_yaml.sh"
 
 # The suites of the multinode entry, in leg order: the cheap ones first.
 MULTINODE_SUITES=(ovn-controller-pod-kill ovn-northd-pod-kill ovn-chassis-loss
-  api-priority-preemption api-worker-loss novacompute-node-loss)
+  api-priority-preemption api-worker-loss api-uplink-loss novacompute-node-loss)
 # The images the leg pulls beyond the keystone and OVN stacks: the nova
 # entry's seven.
 NOVA_REFS=(placement-operator:dev placement:2026.1 neutron-operator:dev neutron:2026.1
@@ -170,6 +171,17 @@ step_at() {
   assert_contains "its Nova gets the shared broker" "$setup" \
     "WITH_MESSAGING: \${{ (matrix.suite == 'cinder' || matrix.suite == 'nova' || matrix.suite == 'upgrade' || matrix.suite == 'multinode') && 'true' || '' }}"
   assert_contains "Chaos Mesh stays on for every leg" "$setup" 'WITH_CHAOS_MESH: "true"'
+}
+
+@test "the multinode leg carries the image of the node-reachability addon" {
+  assert_contains "Load E2E images pulls the c5c3-operator on both legs that run it" \
+    "$(job_step e2e-chaos "Load E2E images")" \
+    "\${{ (matrix.suite == 'controlplane' || matrix.suite == 'multinode') && format('{0}/c5c3-operator:dev', env.IMAGE_PREFIX) || '' }}"
+  assert_eq "and it reaches the kind nodes there" "if: matrix.suite == 'controlplane' || matrix.suite == 'multinode'" \
+    "$(step_if "Load controlplane images into kind")"
+  assert_file_contains_fixed "the addon of api-uplink-loss runs the loaded tag" \
+    "$CHAOS_DIR/api-uplink-loss/node-reachability/kustomization.yaml" \
+    "    newTag: dev"
 }
 
 @test "the multinode leg has a 160-minute wall" {

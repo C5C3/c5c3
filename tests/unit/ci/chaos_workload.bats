@@ -18,7 +18,7 @@
 #      each input error exits 2, and the summary line carries the counts.
 #   3. workload.sh, against a stub kubectl: the pod start passes, each
 #      verb's failure paths, the budget line and the two out-of-band checks.
-#   4. The adoption: the fifty-nine suites that start a workload carry one
+#   4. The adoption: the sixty suites that start a workload carry one
 #      valid budget line, verify and stop it and time every call;
 #      deletion-stuck-finalizer, c5c3-operator-pod-kill and
 #      controlplane-deletion-korc-outage say why they have none.
@@ -2085,7 +2085,8 @@ LINES
 # ---------------------------------------------------------------------------
 
 CHAOS_DIR="$PROJECT_ROOT/tests/e2e-chaos"
-ADOPTERS="api-pod-kill-pdb api-priority-preemption api-worker-loss \
+ADOPTERS="api-pod-kill-pdb api-priority-preemption api-uplink-loss \
+api-worker-loss \
 barbican-keystone-outage barbican-keystone-partition \
 barbican-mariadb-outage \
 barbican-operator-pod-kill cert-manager-outage cinder-broker-pod-kill \
@@ -2150,7 +2151,7 @@ check_adopter() {
 }
 
 # --- Test 22 --------------------------------------------------------------
-@test "the fifty-nine adopters keep the harness contract, deletion-stuck-finalizer, c5c3-operator-pod-kill and controlplane-deletion-korc-outage decline it" {
+@test "the sixty adopters keep the harness contract, deletion-stuck-finalizer, c5c3-operator-pod-kill and controlplane-deletion-korc-outage decline it" {
   local file suite found=""
   for file in "$CHAOS_DIR"/*/chainsaw-test.yaml; do
     suite="$(basename "$(dirname "$file")")"
@@ -2160,7 +2161,7 @@ check_adopter() {
     fi
   done
   # shellcheck disable=SC2086 # word splitting builds the sorted list
-  assert_eq "exactly the fifty-nine suites call workload.sh start" "$(echo $ADOPTERS)" \
+  assert_eq "exactly the sixty suites call workload.sh start" "$(echo $ADOPTERS)" \
     "$(printf '%s\n' $found | sort | xargs)"
   local finalizer="$CHAOS_DIR/deletion-stuck-finalizer/chainsaw-test.yaml"
   assert_file_contains_fixed "deletion-stuck-finalizer says why it has no workload" "$finalizer" \

@@ -1,0 +1,39 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The Galera of api-uplink-loss: three members on three nodes, so one of them
+# is on the victim and the other two keep the quorum when it is evicted. The
+# shared openstack-db of the kind overlay is a single instance. The suite owns
+# this MariaDB alone.
+#
+# The sizing and the probe thresholds are the ones of
+# tests/e2e/keystone/galera-primary-route/00-mariadb.yaml, which explains them.
+apiVersion: k8s.mariadb.com/v1alpha1
+kind: MariaDB
+metadata:
+  name: uplink-loss-db
+  namespace: openstack
+spec:
+  replicas: 3
+  galera:
+    enabled: true
+  affinity:
+    antiAffinityEnabled: true
+  rootPasswordSecretKeyRef:
+    name: uplink-loss-db-root
+    key: password
+    generate: true
+  storage:
+    size: 512Mi
+    storageClassName: standard
+  livenessProbe:
+    timeoutSeconds: 10
+    failureThreshold: 6
+  readinessProbe:
+    timeoutSeconds: 10
+  resources:
+    requests:
+      memory: 1Gi
+    limits:
+      memory: 1Gi
