@@ -160,15 +160,21 @@ var assignedNamespaceKinds = []client.Object{
 	&corev1.Secret{},
 }
 
-// nodeReachabilityAgentCommand is a command of this binary besides the operator, which has
-// no name. It belongs to the node-reachability addon (deploy/bases/node-reachability).
-const nodeReachabilityAgentCommand = "node-reachability-agent"
+// commands maps the name of each command of this binary to its run function. The operator has
+// no name. Both commands belong to the node-reachability addon (deploy/bases/node-reachability).
+var commands = map[string]func() error{
+	"node-reachability-agent":      nodereachability.RunAgent,
+	"node-reachability-controller": nodereachability.RunController,
+}
 
 // splitCommand takes the name of a command out of args, which has the form of os.Args. It
 // knows a command only in the place of the first argument. Any other list, the empty one
 // included, is the operator's: it comes back unchanged with an empty command.
 func splitCommand(args []string) (command string, rest []string) {
-	if len(args) > 1 && args[1] == nodeReachabilityAgentCommand {
+	if len(args) < 2 {
+		return "", args
+	}
+	if _, ok := commands[args[1]]; ok {
 		return args[1], slices.Concat(args[:1], args[2:])
 	}
 	return "", args
@@ -178,9 +184,9 @@ func main() {
 	command, args := splitCommand(os.Args)
 	// bootstrap.Run parses os.Args, and its flag set stops at an argument that is no flag.
 	os.Args = args
-	run := runOperator
-	if command == nodeReachabilityAgentCommand {
-		run = nodereachability.RunAgent
+	run, ok := commands[command]
+	if !ok {
+		run = runOperator
 	}
 	if err := run(); err != nil {
 		ctrl.Log.WithName("setup").Error(err, "unable to run manager")

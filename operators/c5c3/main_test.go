@@ -106,6 +106,7 @@ func TestLeaderElectionIDPinned(t *testing.T) {
 
 	g.Expect(leaderElectionID).To(Equal("c5c3.openstack.c5c3.io"),
 		"LeaderElectionID must stay pinned to the deploy-stack value")
+	g.Expect(nodereachability.ControllerLeaderElectionID).To(Equal("node-reachability.openstack.c5c3.io"))
 	g.Expect(nodereachability.AgentLeaderElectionID).To(Equal("node-reachability-agent.openstack.c5c3.io"))
 }
 
@@ -128,6 +129,11 @@ func TestSplitCommand(t *testing.T) {
 			[]string{"manager", "node-reachability-agent", "--enable-webhooks=false"},
 			"node-reachability-agent",
 			[]string{"manager", "--enable-webhooks=false"},
+		},
+		"the controller without a flag": {
+			[]string{"manager", "node-reachability-controller"},
+			"node-reachability-controller",
+			[]string{"manager"},
 		},
 		"a command behind a flag": {
 			[]string{"manager", "--leader-elect", "node-reachability-agent"},
@@ -252,4 +258,5 @@ func TestCacheByObjectRestrictsJobsToTheAdoptionChecks(t *testing.T) {
 // testutil.AssertControllersReportErrors).
 func TestControllersReportErrors(t *testing.T) {
 	testutil.AssertControllersReportErrors(t, "internal/controller")
+	testutil.AssertControllersReportErrors(t, "internal/nodereachability")
 }
