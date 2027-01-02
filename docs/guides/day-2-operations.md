@@ -916,6 +916,211 @@ kubectl patch memcached <memcached> -n <namespace> --type json \
 
 ---
 
+## Operator upgrade: metrics TLS
+
+Every operator serves its metrics over HTTPS and admits only a client certificate signed
+by the CA of its own Helm release. cert-manager issues that CA and the certificates, and
+the ServiceMonitor of the chart presents the client certificate. This holds for the ten
+operator charts. Each release moves for itself, and the commands below use the
+keystone-operator.
+
+An upgrade without further settings changes to HTTPS at once:
+
+- Prometheus misses scrapes for a minute or two, because the pods change their protocol
+  before it has read the changed ServiceMonitor.
+- Any other scraper gets status 400 until it presents the client certificate.
+- A new pod starts only when cert-manager has issued its certificate. The old pods keep
+  running until then.
+
+If nobody scrapes the operator, or the graphs may have a gap, upgrade and skip the phases.
+During the phases Prometheus can scrape every running pod, because the operator takes HTTP
+and HTTPS on the same port until Prometheus uses HTTPS. Step 4 below keeps the rollouts of
+the phases free of a gap.
+
+### Before the upgrade: metrics
+
+1. Install cert-manager on the cluster of the operator. A release with
+   `webhook.enabled: false` needs it too, and so does every namespace-scoped one. Without
+   the CRDs of cert-manager the upgrade fails. Such a release can set
+   `metrics.tls.mode: disabled` instead and keep HTTP without authentication.
+2. Take chart and image from the same release. If your values set `image.tag` or
+   `image.digest`, change them together with the chart version. An older operator image
+   exits on the new flags.
+3. Suspend a Flux `HelmRelease` whose chart follows a branch. It upgrades as soon as the
+   branch has the new chart, and the schema of the older chart rejects `metrics.tls`, so
+   you cannot set the first phase ahead:
+
+   ```bash
+   flux suspend helmrelease keystone-operator -n keystone-system
+   ```
+
+4. Let an old pod stay until its successor has been ready for a while. A rollout can
+   otherwise replace both pods before Prometheus has discovered the new ones, and the
+   graphs then have a gap, whatever the protocol:
+
+   ```bash
+   kubectl patch deployment keystone-operator -n keystone-system --type merge \
+     -p '{"spec":{"minReadySeconds":60}}'
+   ```
+
+   Choose at least the scrape interval plus 15 seconds. The chart sets an interval of 30
+   seconds. The patch restarts no pod, and an upgrade keeps it, because the chart does not
+   set the field. Every rollout takes that much longer per pod, so patch the value back to
+   `0` after the last phase.
+
+### Follow the metrics TLS phases
+
+The value `metrics.tls.clearText` names the phase:
+
+| Phase | What happens | What ends it |
+| --- | --- | --- |
+| `Scrape` | cert-manager issues the certificates. The pods roll and take both protocols. Prometheus stays on HTTP. | The rollout. |
+| `Accept` | The ServiceMonitor changes and no pod rolls. Prometheus changes to HTTPS. | Every target is `up` over `https`, and the log of the operator names no scraper of yours. |
+| `Refuse` | The pods roll and take HTTPS alone. | Nothing. This is the end and the default of the chart. |
+
+Set the first phase together with the new chart version:
+
+```bash
+helm upgrade keystone-operator oci://ghcr.io/c5c3/charts/keystone-operator \
+  -n keystone-system --version <new version> --reuse-values \
+  --set metrics.tls.clearText=Scrape
+kubectl rollout status deployment/keystone-operator -n keystone-system
+```
+
+In a Flux `HelmRelease`, change `spec.chart.spec.version` and
+`spec.values.metrics.tls.clearText` in one commit, because the older chart rejects the
+value. On the `HelmRelease` you suspended, set the value, run
+`make refresh-operator-digests` and resume it. Every release on the image tag `latest`
+needs the refresh. A digest that the command pinned before is the one of an older image,
+and without a digest the kubelet starts the `latest` it already has on the node:
+
+```bash
+kubectl patch helmrelease keystone-operator -n keystone-system --type merge \
+  -p '{"spec":{"values":{"metrics":{"tls":{"clearText":"Scrape"}}}}}'
+make refresh-operator-digests
+flux resume helmrelease keystone-operator -n keystone-system
+```
+
+For the next phase, run the `helm upgrade` or the patch again with
+`clearText` set to `Accept`. Prometheus needs up to two minutes to read the changed
+ServiceMonitor. Then ask it for its targets:
+
+```bash
+kubectl get --raw "/api/v1/namespaces/monitoring/services/http:prometheus-operated:9090/proxy/api/v1/targets?state=active" \
+  | jq -r '.data.activeTargets[] | select(.labels.job == "keystone-operator") | "\(.health) \(.scrapeUrl)"'
+```
+
+Expected is one line per operator pod:
+
+```text
+up https://10.244.0.16:8080/metrics
+up https://10.244.0.15:8080/metrics
+```
+
+Look for [other scrapers](#other-scrapers) before you set the last phase, `Refuse`. In a
+values file or a `HelmRelease` you can remove the value instead. With `--reuse-values` you
+have to set it, because Helm otherwise keeps `Accept`.
+
+### Other scrapers
+
+In the phases `Scrape` and `Accept` every pod logs the address of each client that reads
+the metrics over HTTP. A pod logs an address once, and Prometheus is in the list from the
+phase `Scrape`. Restart the operator in the phase `Accept`, wait for a few scrape
+intervals, and read the log of the new pods:
+
+```bash
+kubectl rollout restart deployment/keystone-operator -n keystone-system
+kubectl rollout status deployment/keystone-operator -n keystone-system
+kubectl logs -n keystone-system -l app.kubernetes.io/instance=keystone-operator \
+  --prefix --tail=-1 | grep 'metrics scraped over clear text'
+```
+
+The field `client` of a line holds the address. This command finds its pod:
+
+```bash
+kubectl get pods -A --field-selector status.podIP=<client>
+```
+
+An address without a pod belongs to a node, for example for a scrape through the proxy of
+the API server. `127.0.0.1` is a `kubectl port-forward`.
+
+Give each of these scrapers the keys `ca.crt`, `tls.crt` and `tls.key` of the Secret
+`keystone-operator-metrics-client-cert`. The certificate of the operator names its Service
+and no pod address, so a scraper that connects to the pods has to check it against the name
+of the Service:
+
+```yaml
+# scrape_configs entry of a Prometheus that mounts the Secret
+scheme: https
+tls_config:
+  server_name: keystone-operator.keystone-system.svc
+  ca_file: /etc/keystone-operator-metrics/ca.crt
+  cert_file: /etc/keystone-operator-metrics/tls.crt
+  key_file: /etc/keystone-operator-metrics/tls.key
+```
+
+A ServiceMonitor or PodMonitor of your own in the namespace of the release can take
+`scheme` and `tlsConfig` from the ServiceMonitor of the chart.
+
+A pod mounts only Secrets of its own namespace. Copy the Secret for a scraper in another
+one:
+
+```bash
+kubectl get secret keystone-operator-metrics-client-cert -n keystone-system -o json \
+  | jq '{apiVersion, kind, type, data, metadata: {name: .metadata.name}}' \
+  | kubectl apply --server-side -n <namespace> -f -
+```
+
+Repeat the copy at least every 30 days. cert-manager renews the certificate 30 days before
+it expires, so a copy can be that close to its end. Whoever reads the Secret or a copy can
+read the metrics.
+
+### Return to HTTP metrics
+
+Set the values in reverse order:
+
+1. `clearText: Accept`. The pods roll and take both protocols.
+2. `clearText: Scrape`. Wait until every target is `up` over `http`.
+3. `mode: disabled`. The pods roll and serve HTTP without authentication, as the older
+   charts do.
+
+This is also the way to an older chart. Its schema rejects `metrics.tls`, so the block has
+to leave the values. In a Flux `HelmRelease`, remove it and change the chart version in one
+commit. With Helm, a `--set metrics.tls=null` is not enough:
+
+```bash
+helm get values keystone-operator -n keystone-system -o json \
+  | jq 'del(.metrics.tls)' > values.json
+helm upgrade keystone-operator oci://ghcr.io/c5c3/charts/keystone-operator \
+  -n keystone-system --version <older version> --reset-values --values values.json
+```
+
+### A lost CA and leftover Secrets
+
+The Secret `keystone-operator-metrics-ca-cert` holds the CA. When it is lost or replaced,
+the two certificates of the former CA still match each other. Scrapes go on until
+cert-manager renews one of the two, and then fail. Delete both, and cert-manager issues
+them from the present CA:
+
+```bash
+kubectl delete secret -n keystone-system \
+  keystone-operator-metrics-cert keystone-operator-metrics-client-cert
+```
+
+Scrapes fail for a minute or two, until the operator and Prometheus have read the new
+files. No pod has to restart. Repeat the copies you gave to other scrapers.
+
+cert-manager keeps the Secret of a deleted Certificate. `helm uninstall` and
+`mode: disabled` therefore leave three Secrets behind, and a later release of the same name
+uses them again. To remove them:
+
+```bash
+kubectl delete secret -n keystone-system keystone-operator-metrics-ca-cert \
+  keystone-operator-metrics-cert keystone-operator-metrics-client-cert
+```
+
+---
+
 ## Operator upgrade: uWSGI thread default
 
 The service operators render four uWSGI threads per process for every API front
@@ -1542,8 +1747,9 @@ projects this CR, so nothing else writes the field.
 Scale, release upgrade (Keystone and Horizon, and all eight children through the
 ControlPlane), the way back to the former release, image upgrade, zero-downtime rollout, manual Fernet rotation,
 suspension, the release floor, the thread counts and `max_connections` after
-an operator upgrade, and the ways of a message bus, of the service APIs and of the
-caches to TLS are each asserted on the CI e2e kind cluster by these chainsaw suites:
+an operator upgrade, and the ways of a message bus, of the service APIs, of the
+caches and of the operator metrics to TLS are each asserted on the CI e2e kind cluster by
+these chainsaw suites:
 
 ```bash
 chainsaw test --test-dir tests/e2e/c5c3/full-controlplane-keystone
@@ -1557,6 +1763,7 @@ chainsaw test --test-dir tests/e2e/keystone/image-upgrade
 chainsaw test --test-dir tests/e2e/keystone/rolling-update-zero-downtime
 chainsaw test --test-dir tests/e2e/keystone/fernet-rotation
 chainsaw test --test-dir tests/e2e/keystone/suspend
+chainsaw test --test-dir tests/e2e/keystone/prometheus-stack
 chainsaw test --test-dir tests/e2e/c5c3/invalid-cr
 chainsaw test --test-dir tests/e2e-operator-upgrade/keystone-helm-upgrade
 chainsaw test --test-dir tests/e2e-operator-upgrade/nova-helm-upgrade
@@ -1569,7 +1776,8 @@ The first five suites need the stack the `e2e-controlplane` job brings up; see
 The upgrade suites run in the `e2e-operator-upgrade` job against a released
 baseline operator (see
 [Operator Upgrade E2E Tests](../reference/testing/operator-upgrade-e2e-tests.md)),
-and `tests/e2e-autoscaling` in its own `e2e-autoscaling` job.
+and `tests/e2e-autoscaling` in its own `e2e-autoscaling` job. The Prometheus suite needs
+the stack of the `e2e-prometheus` job, which `WITH_PROMETHEUS=true` installs.
 
 That a suspend set on a projected child holds across the ControlPlane's
 projection, and that a suspended ControlPlane projects nothing until it is

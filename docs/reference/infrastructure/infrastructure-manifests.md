@@ -4524,6 +4524,7 @@ kustomization does not list; `scenario.yaml` is the default scenario, which
 | PersistentVolumeClaim `dizzy-soak-reports` | `dizzy` | `reports-pvc.yaml` | 5Gi, `ReadWriteOnce`, on the default class; one report directory per run |
 | Secret `dizzy-soak-user-password` | `openstack` | `start`, once | The key `password`, 32 characters |
 | Secret `dizzy-soak-clouds` | `dizzy` | `start` | The `clouds.yaml` of the user, with `interface: internal`, and the `ca.crt` of the Secret `controlplane-trust-bundle` |
+| Secret `dizzy-soak-operator-metrics` | `dizzy` | `start` | The client certificate of every operator release that the runner scrapes over HTTPS, mounted at `/etc/operator-metrics`; empty without such a release |
 | ConfigMaps `dizzy-soak-runner`, `dizzy-soak-scenario`, `dizzy-soak-config` | `dizzy` | `start` | `hack/dizzy-soak-runner.sh`, the scenario and the settings |
 | Job `dizzy-soak` | `dizzy` | `job.yaml`, by `start` | Its init container copies dizzy out of `ghcr.io/b42labs/dizzy` at the pin of `hack/dizzy.sh`; its container `runner` runs the runner on the digest-pinned `docker.io/alpine/k8s` |
 | Pod `dizzy-soak-reader` | `dizzy` | `report`, for one copy | Mounts the claim read-only to copy a finished run |
@@ -4546,8 +4547,11 @@ lives in the Secret `dizzy-soak-user-password`, never in Git, an argument or a
 ConfigMap, and reaches Keystone over HTTPS. The pods
 run as 65534 without privilege escalation or capabilities, and the reader pod
 mounts no ServiceAccount token. The runner fetches each operator pod's
-`/metrics` over the pod network, over plain HTTP and without a credential. An
-operator release with `networkPolicy.enabled: true` must admit the runner in
+`/metrics` over the pod network, with HTTPS and the client certificate from the
+Secret `dizzy-soak-operator-metrics`. `start` copies that certificate with the rights
+of the person who runs it, so the ServiceAccount of the runner needs none on Secrets.
+A release with `metrics.tls.mode: disabled` is read over HTTP. An operator release
+with `networkPolicy.enabled: true` must admit the runner in
 `networkPolicy.allowMetricsFrom`, one peer with the namespaceSelector
 `kubernetes.io/metadata.name: dizzy` and the podSelector
 `batch.kubernetes.io/job-name: dizzy-soak`, or `operator-leak` fails with

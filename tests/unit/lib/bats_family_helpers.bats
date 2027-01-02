@@ -27,6 +27,8 @@
 #     count_lines counts the lines equal to a line;
 #   - doc_fixture.bash: rewrite changes a file in place and leaves it as it
 #     was for a broken sed script;
+#   - operator_metrics.bash: stub_operator_metrics answers the kubectl calls of
+#     the scrape script, so that curl gets a URL that names the pod;
 #   - chainsaw.bash: suite_script prints a script of a suite by the name or
 #     the number of its step, out of a file with several documents and
 #     through a YAML alias, and names the script a suite does not have;
@@ -48,6 +50,7 @@ load '../../lib/bats/renovate'
 load '../../lib/bats/kustomize_render'
 load '../../lib/bats/markdown'
 load '../../lib/bats/doc_fixture'
+load '../../lib/bats/operator_metrics'
 load '../../lib/bats/chainsaw'
 
 # A git hook exports these, in a linked worktree with an absolute GIT_DIR.
@@ -464,6 +467,18 @@ page() {
   run rewrite "$file" 's/a'
   assert_failure
   assert_eq "the file holds its old lines" "$(printf 'a\nab')" "$(cat "$file")"
+}
+
+@test "stub_operator_metrics leads the scrape script to curl, with the pod in the URL" {
+  stub_operator_metrics
+  stub_on curl '*' --out-raw 'go_goroutines 42'
+
+  run with_stubs "$PROJECT_ROOT/tests/e2e/lib/scrape-operator-metrics.sh" team-a pod/op-0
+  assert_success
+  assert_output 'go_goroutines 42'
+  assert_contains "the URL names the pod and the namespace" "$(stub_calls curl)" \
+    "https://op-0.team-a.svc:8080/metrics"
+  assert_eq "every call met an answer" '' "$(stub_unmatched)"
 }
 
 # make_suite

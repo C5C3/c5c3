@@ -322,6 +322,32 @@
           "default": 8080,
           "minimum": 1,
           "maximum": 65535
+        },
+        "tls": {
+          "type": "object",
+          "description": "HTTPS with client certificates on the metrics endpoint. cert-manager issues the certificates from a CA of the release",
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "type": "string",
+              "description": "verify-full serves HTTPS and requires a client certificate; disabled serves HTTP without authentication",
+              "default": "verify-full",
+              "enum": [
+                "verify-full",
+                "disabled"
+              ]
+            },
+            "clearText": {
+              "type": "string",
+              "description": "Phase of the move from HTTP to HTTPS. Refuse serves HTTPS alone; Accept serves HTTP beside it and the ServiceMonitor uses HTTPS; Scrape serves HTTP beside it and the ServiceMonitor uses HTTP. No effect while mode is disabled",
+              "default": "Refuse",
+              "enum": [
+                "Refuse",
+                "Accept",
+                "Scrape"
+              ]
+            }
+          }
         }
       }
     },
@@ -433,7 +459,7 @@
     },
     "extraArgs": {
       "type": "array",
-      "description": "Extra manager container arguments appended verbatim after the flags the chart renders itself, for a flag the operator binary accepts but the chart exposes no value for",
+      "description": "Extra manager container arguments appended verbatim after the flags the chart renders itself, for a flag the operator binary accepts but the chart exposes no value for. The chart refuses the flags of metrics.tls",
       "items": {
         "type": "string",
         "minLength": 1
@@ -459,7 +485,7 @@
     },
     "extraVolumes": {
       "type": "array",
-      "description": "Extra pod volumes, each a Kubernetes Volume, appended verbatim after the webhook certificate volume",
+      "description": "Extra pod volumes, each a Kubernetes Volume, appended verbatim after the certificate volumes of the webhook and the metrics",
       "items": {
         "type": "object",
         "required": [
@@ -476,7 +502,7 @@
     },
     "extraVolumeMounts": {
       "type": "array",
-      "description": "Extra volume mounts for the manager container, each a Kubernetes VolumeMount, appended verbatim after the webhook certificate mount",
+      "description": "Extra volume mounts for the manager container, each a Kubernetes VolumeMount, appended verbatim after the certificate mounts of the webhook and the metrics",
       "items": {
         "type": "object",
         "required": [

@@ -276,22 +276,8 @@ spec:
         shell: bash
         timeout: 60s
         content: |
-          kubectl port-forward --address 127.0.0.1 -n openstack \
-            deploy/keystone-operator-webhook 18080:8080 >/tmp/keystone-webhook-pf.log 2>&1 &
-          PF_PID=$!
-          trap 'kill "$PF_PID" 2>/dev/null || true; wait "$PF_PID" 2>/dev/null || true' EXIT
-
-          metrics=""
-          for _ in $(seq 1 10); do
-            if metrics=$(curl -sf http://127.0.0.1:18080/metrics); then
-              break
-            fi
-            metrics=""
-            sleep 2
-          done
-          if [ -z "$metrics" ]; then
+          if ! metrics=$(../../lib/scrape-operator-metrics.sh openstack deploy/keystone-operator-webhook); then
             echo "metrics endpoint unreachable"
-            cat /tmp/keystone-webhook-pf.log
             exit 1
           fi
 

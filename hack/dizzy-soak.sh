@@ -80,10 +80,12 @@ SOAK_STOP_TIMEOUT=600
 SOAK_POLL_INTERVAL=5
 
 # The scenario file start ships, set by soak_preflight, and a temporary
-# clouds.yaml and CA bundle, removed on exit.
+# clouds.yaml, CA bundle and directory of client certificates, removed on
+# exit.
 SOAK_SCENARIO_FILE=""
 SOAK_CLOUDS_TMP=""
 SOAK_CA_TMP=""
+SOAK_METRICS_TMP=""
 
 # ---------------------------------------------------------------------------
 # soak_usage — Print the subcommands and settings to stderr.
@@ -385,6 +387,60 @@ clouds:
 EOF
 }
 
+# soak_write_operator_metrics — Copy the client certificate of every operator
+# release that the runner scrapes over HTTPS to the directory
+# SOAK_METRICS_TMP, as <namespace>.<fullname>.ca.crt, .tls.crt and .tls.key.
+# The pods of such a release have the name of an operator chart in the label
+# app.kubernetes.io/name, run in a namespace the soak samples, and have a
+# volume metrics-certs from the Secret <fullname>-metrics-cert. The client
+# certificate is the Secret <fullname>-metrics-client-cert beside it. The
+# runner reads no Secret itself.
+soak_write_operator_metrics() {
+  local pods releases ns fullname secret key
+  SOAK_METRICS_TMP="$(mktemp -d "${TMPDIR:-/tmp}/dizzy-soak-metrics.XXXXXX")"
+  if ! pods="$(soak_read kubectl get pods -A -o json)"; then
+    soak_fail "cannot read the pods of the operators" "${pods}"
+  fi
+  # The operators and the namespaces of the runner; sourcing it only defines
+  # its constants and functions.
+  # shellcheck source=hack/dizzy-soak-runner.sh
+  if ! releases="$(source "${SOAK_SCRIPT_DIR}/dizzy-soak-runner.sh" && jq -r \
+      --argjson listed "$(words_json "${DIZZY_SOAK_NAMESPACES}")" \
+      --argjson excluded "$(words_json "${EXCLUDED_NAMESPACES}")" \
+      --argjson operators "$(words_json "${OPERATOR_NAMES}")" \
+      "$(namespace_filter)"'
+      [.items[] | select(keep)
+        | select((.metadata.labels["app.kubernetes.io/name"] // "") | IN($operators[]))
+        | .metadata.namespace as $ns | .spec.volumes[]?
+        # The API server accepts any text as secretName, and the loop below
+        # splits the output at newlines and passes the name to kubectl. The
+        # charts cut <fullname> to 63 characters.
+        | select(.name == "metrics-certs") | .secret.secretName // ""
+        | select(test("\\A[a-z0-9]([a-z0-9.-]{0,61}[a-z0-9])?-metrics-cert\\z"))
+        | $ns + " " + rtrimstr("-metrics-cert")] | unique[]' <<<"${pods}" 2>&1)"; then
+    soak_fail "cannot read the pods of the operators" "${releases}"
+  fi
+  while read -r ns fullname; do
+    [[ -n "${ns}" ]] || continue
+    if ! secret="$(soak_read kubectl get secret "${fullname}-metrics-client-cert" -n "${ns}" -o json)"; then
+      # Whoever can create a pod can give it this label and this volume, so a
+      # Secret that does not exist stops no soak. The runner logs the scrapes
+      # that fail without it.
+      if [[ "${secret}" == *"(NotFound)"* ]]; then
+        log "WARNING: the Secret ${ns}/${fullname}-metrics-client-cert does not exist; the soak cannot scrape the operator pods that need it"
+        continue
+      fi
+      soak_fail "cannot read the Secret ${ns}/${fullname}-metrics-client-cert, the client certificate of the operator metrics" "${secret}"
+    fi
+    for key in ca.crt tls.crt tls.key; do
+      if ! jq -er --arg key "${key}" '.data[$key] | select(. != "")' <<<"${secret}" 2>/dev/null |
+        base64 -d >"${SOAK_METRICS_TMP}/${ns}.${fullname}.${key}" 2>/dev/null; then
+        soak_fail "the Secret ${ns}/${fullname}-metrics-client-cert holds no usable ${key}"
+      fi
+    done
+  done <<<"${releases}"
+}
+
 # ---------------------------------------------------------------------------
 # soak_start — Start the soak: the preflights, then the objects, then the
 # Job, then the wait for its pod.
@@ -392,7 +448,7 @@ EOF
 soak_start() {
   local out
   soak_preflight
-  trap 'rm -f "${SOAK_CLOUDS_TMP:-}" "${SOAK_CA_TMP:-}"' EXIT
+  trap 'rm -rf "${SOAK_CLOUDS_TMP:-}" "${SOAK_CA_TMP:-}" "${SOAK_METRICS_TMP:-}"' EXIT
 
   # A finished soak's Job, and a reader pod a report left behind, which
   # would hold the claim.
@@ -438,8 +494,12 @@ soak_start() {
 
   soak_write_clouds
   soak_write_ca
+  soak_write_operator_metrics
   soak_apply "the Secret dizzy-soak-clouds" secret generic dizzy-soak-clouds \
     --from-file=clouds.yaml="${SOAK_CLOUDS_TMP}" --from-file=ca.crt="${SOAK_CA_TMP}"
+  # Without such a release the directory is empty, and so is the Secret.
+  soak_apply "the Secret dizzy-soak-operator-metrics" secret generic dizzy-soak-operator-metrics \
+    --from-file="${SOAK_METRICS_TMP}"
   soak_apply "the ConfigMap dizzy-soak-runner" configmap dizzy-soak-runner \
     --from-file=dizzy-soak-runner.sh="${SOAK_SCRIPT_DIR}/dizzy-soak-runner.sh"
   soak_apply "the ConfigMap dizzy-soak-scenario" configmap dizzy-soak-scenario \

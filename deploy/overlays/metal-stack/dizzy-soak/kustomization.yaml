@@ -24,16 +24,17 @@
 # scenario, which start ships as the ConfigMap dizzy-soak-scenario. job.yaml
 # is the Job template; start replaces its token DIZZY_VERSION with the pin of
 # hack/dizzy.sh and creates the Job. start also writes the Secrets
-# dizzy-soak-user-password (in openstack, once) and dizzy-soak-clouds and the
-# ConfigMaps dizzy-soak-runner, dizzy-soak-scenario and dizzy-soak-config (in
-# dizzy, on every start).
+# dizzy-soak-user-password (in openstack, once), dizzy-soak-clouds and
+# dizzy-soak-operator-metrics and the ConfigMaps dizzy-soak-runner,
+# dizzy-soak-scenario and dizzy-soak-config (in dizzy, on every start).
 #
 # POSTURE: the ClusterRole reads pods, namespaces, pod metrics and the
 # CobaltCore OpenStack service kinds with get and list, and no Secret. The
 # Keystone user holds admin on its project, because the Legacy persona's
 # migration pre-check needs it; its password lives in a Secret and reaches
 # Keystone over HTTPS, which dizzy verifies with the CA bundle of the
-# ControlPlane.
+# ControlPlane. dizzy-soak-operator-metrics copies the client certificates of
+# the operator metrics, and who reads it scrapes every operator.
 #
 # The teardown, `EXTERNAL_CLUSTER=true make teardown-infra`, deletes the Job
 # and the reader pod first, which ends a running soak with its report, then

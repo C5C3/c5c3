@@ -20,7 +20,7 @@
 #   5. per operator pod, the last 60 log lines of the running containers and
 #      of the previous ones;
 #   6. per operator pod, the workqueue and reconcile families of its metrics
-#      endpoint, read through the API server's pod proxy, for every
+#      endpoint, read through scrape-operator-metrics.sh, for every
 #      controller of the operator. workqueue_longest_running_processor_seconds
 #      is the age of the oldest pass still running, and
 #      controller_runtime_active_workers the number of busy workers.
@@ -31,11 +31,12 @@
 # Usage:
 #   dump-identity-backend-diagnostics.sh <cr-namespace> <keystone-name>
 #
-# The script is a dump, not a check. It only reads, prints kubectl's errors
-# where the output they replace would be, and exits 0 whatever kubectl does.
+# The script is a dump, not a check. It only reads, prints the errors of kubectl
+# and of the scrape where the output they replace would be, and exits 0 whatever
+# they do.
 # A part without output prints one line instead: "(no operator pod in
 # keystone-system)", "(no matching line)", or "(metrics endpoint of <pod>
-# unreachable)" after kubectl's error. Fewer or more than two arguments, or
+# unreachable)" after the scrape's error. Fewer or more than two arguments, or
 # an empty one, print the usage line on stderr and exit 2.
 #
 # Chainsaw runs scripts in the suite directory, so a suite calls this as
@@ -56,10 +57,8 @@ fi
 cr_ns="$1"
 keystone="$2"
 
+lib_dir="$(dirname "${BASH_SOURCE[0]}")"
 operator_ns="keystone-system"
-# The chart's metrics.port. The endpoint serves plain HTTP without
-# authentication.
-metrics_port=8080
 columns='LAST:.lastTimestamp,FIRST:.firstTimestamp,COUNT:.count,TYPE:.type,REASON:.reason,OBJECT:.involvedObject.name,MESSAGE:.message'
 # The families of section 6. Each of their lines carries labels.
 families='^(workqueue_longest_running_processor_seconds|workqueue_unfinished_work_seconds|workqueue_depth|controller_runtime_active_workers|controller_runtime_max_concurrent_reconciles|controller_runtime_reconcile_total|controller_runtime_reconcile_errors_total)\{'
@@ -114,7 +113,7 @@ recent_log() {
 # metrics <pod>: section 6.
 metrics() {
   local body kept
-  if ! body="$(kubectl get --raw "/api/v1/namespaces/$operator_ns/pods/$1:$metrics_port/proxy/metrics" 2>&1)"; then
+  if ! body="$("$lib_dir/scrape-operator-metrics.sh" "$operator_ns" "pod/$1" 2>&1)"; then
     print_nonempty "$body"
     echo "(metrics endpoint of $1 unreachable)"
     return

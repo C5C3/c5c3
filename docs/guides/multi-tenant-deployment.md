@@ -67,6 +67,11 @@ Before deploying the operator in namespace-scoped mode, ensure:
 3. **Infrastructure dependencies are reachable.** MariaDB, Memcached, and
    External Secrets Operator services must be accessible from the tenant
    namespace (see [Multiple instances](#multiple-instances-in-different-namespaces)).
+4. **cert-manager runs on the cluster.** It issues the certificates of the metrics
+   endpoint for every release, also with `webhook.enabled=false`, and the operator
+   pods start once it has done so. `metrics.tls.mode: disabled` does without it
+   and serves the metrics over HTTP without authentication; see
+   [Operator upgrade: metrics TLS](./day-2-operations.md#operator-upgrade-metrics-tls).
 
 ---
 

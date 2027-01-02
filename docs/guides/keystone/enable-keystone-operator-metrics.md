@@ -135,6 +135,11 @@ NAME                AGE
 keystone-operator   3s
 ```
 
+Prometheus scrapes the operator over HTTPS with the client certificate that the
+ServiceMonitor names. cert-manager issues it for the release. To move an operator
+that Prometheus already scrapes over HTTP, follow
+[Operator upgrade: metrics TLS](../day-2-operations.md#operator-upgrade-metrics-tls).
+
 ### 2. Import the reference Grafana dashboard
 
 On the Quick Start devstack, open Grafana by keeping this command running
@@ -228,18 +233,33 @@ keystone_operator_key_rotation_age_seconds{key_type="fernet"} > (7 * 86400)
 ### Raw `/metrics` scrape
 
 If Prometheus is not reporting metrics, rule out the endpoint first by
-scraping the operator Pod directly. Port-forward the metrics port
-(default `8080`):
+scraping the operator Pod directly. The operator asks for the client certificate of
+its release. Fetch it into a directory that only you can read:
+
+```bash
+mkdir -m 700 keystone-metrics
+for key in ca.crt tls.crt tls.key; do
+  kubectl -n keystone-system get secret keystone-operator-metrics-client-cert -o json \
+    | jq -r --arg key "$key" '.data[$key] | @base64d' > "keystone-metrics/$key"
+done
+```
+
+Port-forward the metrics port (default `8080`):
 
 ```bash
 kubectl -n keystone-system port-forward \
   deployment/keystone-operator 8080:8080
 ```
 
-Keep the port-forward running and scrape from another terminal:
+Keep the port-forward running and scrape from another terminal, in the same
+directory. `--connect-to` sends the request into the port-forward, and curl
+checks the certificate of the operator against the name of its Service:
 
 ```bash
-curl -s http://localhost:8080/metrics \
+curl -sS --cacert keystone-metrics/ca.crt \
+  --cert keystone-metrics/tls.crt --key keystone-metrics/tls.key \
+  --connect-to keystone-operator.keystone-system.svc:8080:127.0.0.1:8080 \
+  https://keystone-operator.keystone-system.svc:8080/metrics \
   | grep -E '^# (TYPE|HELP) (keystone_operator_|controller_runtime_reconcile_time_seconds)'
 ```
 
@@ -257,44 +277,52 @@ mismatch is likely in the `serviceMonitorSelector` (see Step 1).
 Also check `serviceMonitorNamespaceSelector`, the ServiceMonitor's Service
 selector, and network access from Prometheus to the metrics port.
 
+`kubectl` ends the port-forward when the operator refuses a request, so start it
+again after a failed one. Delete the directory `keystone-metrics` at the end. A
+target that reports a TLS error can have certificates of two different CAs; see
+[A lost CA and leftover Secrets](../day-2-operations.md#a-lost-ca-and-leftover-secrets).
+With `metrics.tls.mode: disabled` the operator answers
+`curl -s http://localhost:8080/metrics` and needs no certificate.
+
 ---
 
 ## Security & network considerations
 
-The operator's metrics endpoint is bound via the `--metrics-bind-address` flag
-(default `:8080`), wired in
-[`internal/common/bootstrap/manager.go`](https://github.com/c5c3/cobaltcore/blob/main/internal/common/bootstrap/manager.go)
-as `metricsserver.Options{BindAddress: metricsAddr}`. The chart passes the flag from
-the `metrics.port` value (rendered as `--metrics-bind-address=:<metrics.port>`), so the
-*port* is configurable without a code change. What is **not** configurable from the chart is the
-scheme: the endpoint serves **plain HTTP with no authentication and no TLS** on every
-Pod network interface. It is intended for cluster-internal scraping by a Prometheus
-instance that already lives on the same trust boundary (typical kube-prometheus-stack /
-namespaced Prometheus deployments satisfy this).
+The operator serves `/metrics` over HTTPS on every Pod network interface and
+admits only a client certificate that the CA of its own Helm release signed.
+cert-manager issues that CA, the certificate of the operator and the client
+certificate. The chart renders the flags `--metrics-bind-address`,
+`--metrics-cert-dir` and `--metrics-accept-clear-text` from the values
+`metrics.port` and
+[`metrics.tls`](../../reference/backend/helm-values-schema.md#metrics), and
+[`internal/common/bootstrap/metrics.go`](https://github.com/c5c3/cobaltcore/blob/main/internal/common/bootstrap/metrics.go)
+serves the endpoint.
 
-Operators with stricter cluster policies must take extra steps:
+Three groups can read the metrics: whoever can read Secrets in `keystone-system`, where
+cert-manager writes `keystone-operator-metrics-client-cert`, whoever can read
+Secrets in the namespace of the Prometheus, where the Prometheus Operator keeps a
+copy of it for the ServiceMonitor, and whoever can create and read a
+`CertificateRequest` in `keystone-system`. By default cert-manager approves every such
+request, and the Issuer `keystone-operator-metrics-ca` then signs a client certificate for
+the key of the requester. cert-manager's
+[approver-policy](https://cert-manager.io/docs/policy/approval/approver-policy/) can
+restrict the last group.
 
-- **Plain-HTTP NetworkPolicy denial.** Clusters that block plain HTTP
-  east-west traffic by default need an explicit ingress
-  NetworkPolicy permitting the Prometheus Pod's selector to reach the
+Some clusters need one more step:
+
+- **NetworkPolicy.** Clusters that deny east-west traffic by default need an
+  ingress NetworkPolicy permitting the Prometheus Pod's selector to reach the
   operator on port `8080`. The operator chart ships this as
   `networkPolicy.allowMetricsFrom`; see
   [Enable the Keystone Operator NetworkPolicy](./enable-keystone-operator-networkpolicy.md).
   Without it the ServiceMonitor renders successfully but every scrape
   times out and the target reports `Down`.
-- **mTLS service mesh enforcement.** When a service mesh requires mTLS
-  for in-cluster traffic, configure its supported scrape path for this
-  HTTP endpoint. Depending on the mesh, that may mean terminating mTLS
-  at a proxy or exempting metrics traffic from strict-mTLS enforcement.
-- **Required TLS / authn at the controller-runtime level.** Changing the
-  port is a chart value (`metrics.port`), but changing the scheme is not:
-  if the threat model demands the operator itself serve metrics over HTTPS or
-  enforce a token-based AuthN, switch the `metricsserver.Options` in
-  `internal/common/bootstrap/manager.go` to the controller-runtime
-  `SecureServing` configuration and bind a cert/key pair (for example by
-  mounting a cert-manager-issued Secret on the operator Deployment). The chart
-  does not ship this configuration. Implement it by changing the shared
-  controller-runtime bootstrap; no per-operator chart override exists.
+- **Service mesh.** A proxy that ends the TLS connection of Prometheus hides
+  the client certificate, and the operator refuses the scrape. Let the mesh
+  pass the metrics port through as TCP.
+- **No cert-manager.** `metrics.tls.mode: disabled` serves HTTP without
+  authentication. Every workload that reaches the port can then read the
+  metrics, and only a NetworkPolicy limits that.
 
 The metrics endpoint exposes no credential values, Secret contents, or
 OpenStack API payloads. Its per-CR metrics do expose Keystone names,
@@ -344,7 +372,8 @@ ServiceMonitor (and therefore the Prometheus scrape) is removed.
 
 ## Tested by
 
-The chart's ServiceMonitor render-and-remove lifecycle is asserted on the CI
+The chart's ServiceMonitor render-and-remove lifecycle, and that only the client
+certificate gets metrics, are asserted on the CI
 e2e kind cluster by `tests/e2e/keystone/metrics`; the end-to-end
 `WITH_PROMETHEUS` scrape-and-dashboard path is asserted by
 `tests/e2e/keystone/prometheus-stack`:

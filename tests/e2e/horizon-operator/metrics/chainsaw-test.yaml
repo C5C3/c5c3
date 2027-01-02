@@ -102,6 +102,20 @@ spec:
             - port: metrics
               path: /metrics
               interval: 30s
+              scheme: https
+              tlsConfig:
+                serverName: horizon-operator-metrics.horizon-system.svc
+                ca:
+                  secret:
+                    name: horizon-operator-metrics-metrics-client-cert
+                    key: ca.crt
+                cert:
+                  secret:
+                    name: horizon-operator-metrics-metrics-client-cert
+                    key: tls.crt
+                keySecret:
+                  name: horizon-operator-metrics-metrics-client-cert
+                  key: tls.key
     catch:
     - script:
         content: |
@@ -111,13 +125,19 @@ spec:
           kubectl get servicemonitor horizon-operator-metrics -n horizon-system -o yaml 2>&1 || true
           echo "=== Helm values ==="
           helm get values horizon-operator-metrics -n horizon-system 2>&1 || true
-  # ── Step 3: Uninstall the test release (cleanup) ─────────────────────────
+  # ── Step 3: Check who gets metrics from the release ──────────────────────
+  # The release runs with the default metrics.tls values.
+  - try:
+    - script:
+        timeout: 120s
+        content: ../../lib/assert-operator-metrics-tls.sh horizon-system deploy/horizon-operator-metrics
+  # ── Step 4: Uninstall the test release (cleanup) ─────────────────────────
   - try:
     - script:
         timeout: 120s
         content: |
           helm uninstall horizon-operator-metrics -n horizon-system --wait --timeout 60s 2>&1 || true
-  # ── Step 4: Assert the ServiceMonitor is removed ─────────────────────────
+  # ── Step 5: Assert the ServiceMonitor is removed ─────────────────────────
   - try:
     - script:
         content: |

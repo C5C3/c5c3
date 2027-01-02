@@ -53,10 +53,185 @@ tests:
           path: spec.secretName
           value: RELEASE-NAME-operator-library-testbed-webhook-cert
 
-  - it: should not render any documents when webhook is disabled
+  - it: should not render any documents when the webhook and metrics TLS are disabled
+    set:
+      webhook:
+        enabled: false
+      metrics:
+        tls:
+          mode: disabled
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  # ---------------------------------------------------------------------------
+  # Metrics TLS: a CA of the release, and a server and a client certificate.
+  # ---------------------------------------------------------------------------
+  - it: should render the webhook and the metrics certificates by default
+    asserts: &allDocuments
+      - hasDocuments:
+          count: 6
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-operator-library-testbed-webhook
+        documentIndex: 1
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-operator-library-testbed-metrics-ca
+        documentIndex: 2
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-operator-library-testbed-metrics
+        documentIndex: 4
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-operator-library-testbed-metrics-client
+        documentIndex: 5
+
+  # helm upgrade --reuse-values keeps the values of a chart without the block.
+  - it: should render the defaults without the metrics.tls block
+    set:
+      metrics:
+        tls: null
+    asserts: *allDocuments
+
+  - it: should render the metrics certificates in the phase Accept
+    set:
+      metrics:
+        tls:
+          clearText: Accept
+    asserts: *allDocuments
+
+  - it: should render the metrics certificates in the phase Scrape
+    set:
+      metrics:
+        tls:
+          clearText: Scrape
+    asserts: *allDocuments
+
+  - it: should render the webhook certificate alone with metrics.tls.mode disabled
+    set:
+      metrics:
+        tls:
+          mode: disabled
+    asserts:
+      - hasDocuments:
+          count: 2
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-operator-library-testbed-selfsigned
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-operator-library-testbed-webhook
+        documentIndex: 1
+
+  - it: should render the metrics certificates without the webhook
     set:
       webhook:
         enabled: false
     asserts:
       - hasDocuments:
-          count: 0
+          count: 5
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-operator-library-testbed-selfsigned
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-operator-library-testbed-metrics-ca
+        documentIndex: 1
+
+  - it: should sign the metrics CA with the self-signed Issuer and keep its key
+    documentIndex: 2
+    asserts:
+      - isKind:
+          of: Certificate
+      - equal:
+          path: spec
+          value:
+            isCA: true
+            commonName: RELEASE-NAME-operator-library-testbed-metrics-ca
+            duration: 26280h
+            renewBefore: 2160h
+            privateKey:
+              algorithm: ECDSA
+              size: 256
+              rotationPolicy: Never
+            issuerRef:
+              kind: Issuer
+              name: RELEASE-NAME-operator-library-testbed-selfsigned
+            secretName: RELEASE-NAME-operator-library-testbed-metrics-ca-cert
+
+  # A common name holds 64 characters at most, and cert-manager refuses a longer
+  # one. The override is 63 characters long.
+  - it: should cut the common name of the metrics CA to 64 characters
+    documentIndex: 2
+    set:
+      fullnameOverride: aaaaaaaaaabbbbbbbbbbccccccccccddddddddddeeeeeeeeeeffffffffffggg
+    asserts:
+      - equal:
+          path: metadata.name
+          value: aaaaaaaaaabbbbbbbbbbccccccccccddddddddddeeeeeeeeeeffffffffffggg-metrics-ca
+      - matchRegex:
+          path: spec.commonName
+          pattern: ^.{1,64}$
+      - equal:
+          path: spec.commonName
+          value: aaaaaaaaaabbbbbbbbbbccccccccccddddddddddeeeeeeeeeefff-metrics-ca
+
+  - it: should render the Issuer of the metrics CA
+    documentIndex: 3
+    asserts:
+      - isKind:
+          of: Issuer
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-operator-library-testbed-metrics-ca
+      - equal:
+          path: spec.ca.secretName
+          value: RELEASE-NAME-operator-library-testbed-metrics-ca-cert
+
+  - it: should issue the metrics server certificate for the Service names
+    documentIndex: 4
+    asserts:
+      - isKind:
+          of: Certificate
+      - equal:
+          path: spec
+          value:
+            dnsNames:
+              - RELEASE-NAME-operator-library-testbed.NAMESPACE.svc
+              - RELEASE-NAME-operator-library-testbed.NAMESPACE.svc.cluster.local
+            usages:
+              - server auth
+            duration: 2160h
+            renewBefore: 720h
+            privateKey:
+              algorithm: ECDSA
+              size: 256
+            issuerRef:
+              kind: Issuer
+              name: RELEASE-NAME-operator-library-testbed-metrics-ca
+            secretName: RELEASE-NAME-operator-library-testbed-metrics-cert
+
+  - it: should issue the metrics client certificate
+    documentIndex: 5
+    asserts:
+      - isKind:
+          of: Certificate
+      - equal:
+          path: spec
+          value:
+            commonName: metrics-client
+            usages:
+              - client auth
+            duration: 2160h
+            renewBefore: 720h
+            privateKey:
+              algorithm: ECDSA
+              size: 256
+            issuerRef:
+              kind: Issuer
+              name: RELEASE-NAME-operator-library-testbed-metrics-ca
+            secretName: RELEASE-NAME-operator-library-testbed-metrics-client-cert

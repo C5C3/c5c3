@@ -175,9 +175,9 @@ scripts it calls. Nothing runs because Go code changed somewhere else.
 | `go_common` | `internal/**`, `go.work`, `.golangci.yml`, `flake.nix`, `flake.lock`, `nix/lib/operator-image.nix`, `nix/lib/static-image.nix`, `nix/lib/image-defaults.nix`, `hack/ci-nix-build-e2e-images.sh` | every operator's Go gates and operator image, every `e2e-operator` leg, every `e2e-operator-upgrade` job; a push publishes every operator image |
 | `images_base` | `flake.nix`, `flake.lock`, `nix/lib/**`, `nix/pkgs/**`, `releases/**`, `scripts/**`, `overrides/**`, `hack/ci-nix-build-e2e-images.sh`, `hack/ci-service-image-releases.sh` | every service image, every Tempest image (one per release), every service operator's e2e leg |
 | `tempest_src` and `tempest_<svc>` | `images/tempest/**`, `tests/tempest/**`, the Tempest scripts, the Tempest and plugin pins in `releases/*/test-refs.yaml` | `tempest`, narrowed to the services whose configuration changed; a pin bump runs every service |
-| `tests_e2e_<op>` | `tests/e2e/<op>/**` and `tests/e2e/<op>-operator/**` (`tests/e2e/c5c3/**` and `tests/e2e/c5c3-operator/**` for c5c3); `tests/e2e/lib/**` for the seven service operators that run a `namespace-scoped-rbac` suite (keystone, horizon, glance, placement, barbican, cinder, nova); for ovn and neutron the three shared scripts their suites run, `tests/e2e/lib/assert-operator-env-clean.sh`, `assert-operator-metric-families.sh` and `assert-steady-state-events.sh`, and for both also `tests/e2e/lib/assert-networkpolicy-enforced.sh`, the NetworkPolicy probe their `network-policy-egress` suites and neutron's `network-policy` suite run; and the first two of them for c5c3, whose `env-key-material` suite runs the scan and whose `sizing-profile` suite runs the metric-family check | that operator's `e2e-operator` leg |
+| `tests_e2e_<op>` | `tests/e2e/<op>/**` and `tests/e2e/<op>-operator/**` (`tests/e2e/c5c3/**` and `tests/e2e/c5c3-operator/**` for c5c3); `tests/e2e/lib/**` for the seven service operators that run a `namespace-scoped-rbac` suite (keystone, horizon, glance, placement, barbican, cinder, nova); for ovn and neutron the five shared scripts their suites run, `tests/e2e/lib/assert-operator-env-clean.sh`, `assert-operator-metric-families.sh`, `assert-operator-metrics-tls.sh`, `scrape-operator-metrics.sh` and `assert-steady-state-events.sh`, and for both also `tests/e2e/lib/assert-networkpolicy-enforced.sh`, the NetworkPolicy probe their `network-policy-egress` suites and neutron's `network-policy` suite run; and the first four of them for c5c3, whose `env-key-material` suite runs the scan, whose `sizing-profile` suite runs the metric-family check and whose `metrics` suite runs the metrics TLS check | that operator's `e2e-operator` leg |
 | `tests_controlplane`, `tests_controlplane_sso`, `tests_external_keystone` | the three ControlPlane suites; `tests_controlplane` also covers `deploy/overlays/kind/hypervisor-operator-fixtures/**`, whose `fixtures.yaml` the full-chain suite applies, and the two files its Link 7f takes from other suites: `tests/e2e/keystone/error-tracking/00-glitchtip.yaml`, its GlitchTip, and `tests/e2e/lib/assert-networkpolicy-enforced.sh`, its NetworkPolicy probe; `tests_controlplane` and `tests_external_keystone` also cover `tests/e2e/c5c3/completed-job-log.sh`, through which their suites read a completed Job's log, and all three cover `tests/e2e/c5c3/run-pod.sh`, which starts the pods of the MariaDB probe in the keystone-user suite, of the TLS probes `probe-api-tls.sh` and `probe-bus-tls.sh`, and of the External Keystone suite's clients | the job that runs that suite |
-| `tests_chaos`, `tests_multicluster`, `tests_orders_multicluster`, `tests_prometheus` | each suite's own tree; the two multicluster classes also cover `deploy/bases/target-cluster-access/**` | the job that runs it |
+| `tests_chaos`, `tests_multicluster`, `tests_orders_multicluster`, `tests_prometheus` | each suite's own tree; the two multicluster classes also cover `deploy/bases/target-cluster-access/**`, and `tests_prometheus` the sources listed under [`e2e-prometheus`](#e2e-prometheus) | the job that runs it |
 | `tests_chaos_random` | `tests/chaos-random/**`, `hack/chaos-random.sh`, `hack/dizzy-soak.sh`, `hack/dizzy-soak-runner.sh`, `deploy/overlays/metal-stack/dizzy-soak/**`, `tests/e2e-chaos/lib/consistency.sh` | `e2e-chaos-random` |
 | `tests_brownfield_kolla` | `tests/e2e-brownfield-kolla/**`, `.github/workflows/ci-e2e-brownfield-kolla.yaml`, `hack/ci-kolla-*` (the Kolla scripts and their two pin files), `.github/actions/tests/deploy-keystone-controlplane-operators/**` | `e2e-brownfield-kolla`. A `c5c3` change and `ci:controlplane` do not schedule it |
 | `tests_operator_upgrade` | the inputs every operator upgrade suite shares: `tests/e2e-operator-upgrade/chainsaw-config.yaml`, `hack/ci-fetch-released-operator.sh`, `hack/ci-read-chart-version.sh`, `hack/ci-operator-upgrade-leg.sh`, `hack/ci-run-operator-upgrade.sh`, `hack/ci-deploy-operator.sh`, `.github/workflows/e2e-operator-upgrade.yaml`, `hack/install-test-deps.sh` (the `KIND_VERSION` every job creates its cluster with) | every `e2e-operator-upgrade` job |
@@ -2026,10 +2026,13 @@ keystone-operator and horizon-operator images, deploys both alongside the
 monitoring stack, and runs two prometheus suites.
 `tests/e2e/keystone/prometheus-stack/` verifies HelmRelease readiness, the
 kind posture, ServiceMonitor presence, live Prometheus scraping of the
-keystone-operator metrics endpoint and the Grafana dashboard.
+keystone-operator metrics endpoint over HTTPS and the Grafana dashboard. Its last
+step, `metrics-tls-move`, takes a second release from HTTP to HTTPS through the phases
+of [Operator upgrade: metrics TLS](../../guides/day-2-operations.md#operator-upgrade-metrics-tls)
+and reads from Prometheus that the release was up all the way.
 `tests/e2e/horizon/prometheus-stack/` verifies the horizon-operator
 ServiceMonitor in `horizon-system`, that every `horizon-operator` target is
-up, and that Prometheus ingested a `controller_runtime_reconcile_total` series
+up over HTTPS, and that Prometheus ingested a `controller_runtime_reconcile_total` series
 of that job.
 
 **Dependencies:** `needs: [changes, lint, shellcheck, test, test-integration, verify-codegen, chainsaw-lint, build-e2e-images]`
@@ -2074,10 +2077,14 @@ kind-only Quick Start observability story.
 **Path filter:** `tests/e2e/keystone/prometheus-stack/**`,
 `tests/e2e/horizon/prometheus-stack/**`, `deploy/overlays/kind/prometheus/**`,
 `operators/keystone/dashboards/**`,
-`operators/keystone/helm/keystone-operator/templates/servicemonitor.yaml` and
-`operators/horizon/helm/horizon-operator/templates/servicemonitor.yaml` (the
-`tests_prometheus` class). No Go code change and no other E2E test change schedules the
-job, and `ci:full` forces it on.
+`operators/keystone/helm/keystone-operator/templates/servicemonitor.yaml`,
+`operators/horizon/helm/horizon-operator/templates/servicemonitor.yaml`, and the sources
+of the metrics TLS that the suites prove: the templates `_certificate.tpl`,
+`_deployment.tpl`, `_helpers.tpl` and `_servicemonitor.tpl` of
+`operators/shared/helm/operator-library/`, `manager.go` and `metrics.go` of
+`internal/common/bootstrap/`, `tests/e2e/lib/assert-operator-metrics-tls.sh` and
+`tests/e2e/lib/scrape-operator-metrics.sh` (the `tests_prometheus` class). No other Go
+code change and no other E2E test change schedules the job, and `ci:full` forces it on.
 
 ### e2e-controlplane
 

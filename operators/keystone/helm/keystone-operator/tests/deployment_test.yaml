@@ -53,4 +53,5 @@ tests:
             - --leader-elect
             - --max-concurrent-reconciles=2
             - --metrics-bind-address=:8080
+            - --metrics-cert-dir=/tmp/k8s-metrics-server/serving-certs
             - --health-probe-bind-address=:8081

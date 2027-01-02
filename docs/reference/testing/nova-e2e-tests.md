@@ -414,7 +414,7 @@ applies its own labelled namespace.
 | [remote-compute-contract](#remote-compute-contract) | `nova-rc` | The remote compute contract `spec.remoteCompute` publishes: both status refs, the seven keys, the external transport URL, the CA bundle of the public endpoints, a fragment addressed at the public Keystone URL and the public catalog rows that names the bundle, the in-cluster contract unchanged, six keys again without the bundle, and the Secret gone once the block is removed |
 | [invalid-cr](#invalid-cr) | (rejected at admission) | `Nova` rejection corpus: the release pattern and the release floor, the image and database and cache and messaging union rules, the messaging TLS rules, the archive and scheduler bounds, the two cross-database rules, the cell0 name rules, both `extraConfig` guards, the two name rules, the URL fields, the console gateway path, the two `spec.remoteCompute` rules, the `errorTracking` rules, the listener TLS rules and the cache TLS rules. See [Nova CRD](../nova/nova-crd.md#chainsaw-e2e-tests) |
 | [invalid-novacompute-cr](#invalid-novacompute-cr) | (rejected at admission) | `NovaCompute` rejection corpus: the novaRef, selector, name and target rules, the offboarding toleration by key and as a wildcard, the cpuModels rule both ways, the two libvirt enums, a rejected extraConfig key, maxUnavailable under OnDelete, the image pin and the custom-trait rules. See [NovaCompute CRD](../nova/novacompute-crd.md#defaulting-and-validation) |
-| [metrics](#metrics) | — (operator-level) | nova-operator chart renders and removes the ServiceMonitor |
+| [metrics](#metrics) | — (operator-level) | nova-operator chart renders and removes the ServiceMonitor; the operator returns metrics to the client certificate of the release over HTTPS and refuses a client without one and a clear-text request |
 | [env-key-material](#env-key-material) | — (operator-level) | The nova-operator pod reads no Secret into env, and its manager's process environment holds no key material |
 | [network-policy-egress](#network-policy-egress) | — (operator-level) | A nova-operator release with `networkPolicy.enabled=true`: the policy selects only its pod, which starts without a restart; a pod the policy selects is dropped on a port a control pod reaches, then resolves a cluster name and reaches the API server and the Nova, Keystone and Placement API stand-ins on their ports |
 
@@ -1070,16 +1070,18 @@ warning, so it never competes with the rule a fixture pins.
 
 **Purpose:** The nova-operator chart renders, and later removes, a
 `monitoring.coreos.com/v1` ServiceMonitor pointing at the operator's `/metrics`
-endpoint when `monitoring.serviceMonitor.enabled` is toggled.
+endpoint when `monitoring.serviceMonitor.enabled` is toggled. Only a client with the
+certificate of the release gets metrics from it.
 
 **Steps:**
 
 | # | Step Name | Type | Details |
 | --- | --- | --- | --- |
 | 1 | Install nova-operator chart with monitoring enabled | `script` (120s) | `helm install nova-operator-metrics operators/nova/helm/nova-operator/ -n nova-system` with `webhook.enabled=false`, `replicas=1`, `monitoring.serviceMonitor.enabled=true` and `interval=30s` |
-| 2 | Assert the ServiceMonitor exists with the expected spec | `assert` (5m) | ServiceMonitor `nova-operator-metrics` in `nova-system` with the chart's name, instance and managed-by labels, the matching selector, and one endpoint on port `metrics`, path `/metrics`, interval `30s` |
-| 3 | Uninstall the test release (cleanup) | `script` (120s) | `helm uninstall nova-operator-metrics` |
-| 4 | Assert the ServiceMonitor is removed | `script` | Polls up to a minute until `kubectl get servicemonitor nova-operator-metrics` fails |
+| 2 | Assert the ServiceMonitor exists with the expected spec | `assert` (5m) | ServiceMonitor `nova-operator-metrics` in `nova-system` with the chart's name, instance and managed-by labels, the matching selector, and one endpoint on port `metrics`, path `/metrics`, interval `30s`, with `scheme: https` and the client certificate of the Secret `nova-operator-metrics-metrics-client-cert` |
+| 3 | Check who gets metrics from the release | `script` (120s) | `tests/e2e/lib/assert-operator-metrics-tls.sh`: metrics for the client certificate, none without it or over clear text, and a server certificate for the Service name only |
+| 4 | Uninstall the test release (cleanup) | `script` (120s) | `helm uninstall nova-operator-metrics` |
+| 5 | Assert the ServiceMonitor is removed | `script` | Polls up to a minute until `kubectl get servicemonitor nova-operator-metrics` fails |
 
 **Fixtures:** none. The suite drives the Helm chart directly.
 

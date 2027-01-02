@@ -106,6 +106,7 @@ tests:
             - --leader-elect
             - --max-concurrent-reconciles=2
             - --metrics-bind-address=:8080
+            - --metrics-cert-dir=/tmp/k8s-metrics-server/serving-certs
             - --health-probe-bind-address=:8081
 
   - it: should include all ports when webhook is enabled
@@ -149,10 +150,18 @@ tests:
       webhook:
         enabled: false
     asserts:
-      - isNull:
+      - lengthEqual:
           path: spec.template.spec.containers[0].volumeMounts
-      - isNull:
+          count: 1
+      - equal:
+          path: spec.template.spec.containers[0].volumeMounts[0].name
+          value: metrics-certs
+      - lengthEqual:
           path: spec.template.spec.volumes
+          count: 1
+      - equal:
+          path: spec.template.spec.volumes[0].name
+          value: metrics-certs
       - lengthEqual:
           path: spec.template.spec.containers[0].ports
           count: 2
@@ -240,6 +249,7 @@ tests:
             - --enable-controllers=false
             - --max-concurrent-reconciles=2
             - --metrics-bind-address=:8080
+            - --metrics-cert-dir=/tmp/k8s-metrics-server/serving-certs
             - --health-probe-bind-address=:8081
       - contains:
           path: spec.template.spec.containers[0].ports
@@ -306,6 +316,7 @@ tests:
             - --leader-elect
             - --max-concurrent-reconciles=3
             - --metrics-bind-address=:8080
+            - --metrics-cert-dir=/tmp/k8s-metrics-server/serving-certs
             - --health-probe-bind-address=:8081
 
   # Operator logging (zap) configuration tests.
@@ -603,23 +614,30 @@ tests:
           path: spec.template.spec.containers[0].args[-1]
           value: --some-flag=value
 
-  # extraVolumes / extraVolumeMounts: verbatim pass-through after webhook-certs.
-  - it: should render only the webhook certificate volume and mount by default
+  # extraVolumes / extraVolumeMounts: verbatim pass-through after the
+  # certificate volumes.
+  - it: should render only the certificate volumes and mounts by default
     asserts:
       - lengthEqual:
           path: spec.template.spec.volumes
-          count: 1
+          count: 2
       - equal:
           path: spec.template.spec.volumes[0].name
           value: webhook-certs
+      - equal:
+          path: spec.template.spec.volumes[1].name
+          value: metrics-certs
       - lengthEqual:
           path: spec.template.spec.containers[0].volumeMounts
-          count: 1
+          count: 2
       - equal:
           path: spec.template.spec.containers[0].volumeMounts[0].name
           value: webhook-certs
+      - equal:
+          path: spec.template.spec.containers[0].volumeMounts[1].name
+          value: metrics-certs
 
-  - it: should append extraVolumes and extraVolumeMounts after webhook-certs
+  - it: should append extraVolumes and extraVolumeMounts after the certificates
     set:
       extraVolumes:
         - name: extra-ca
@@ -632,33 +650,42 @@ tests:
     asserts:
       - lengthEqual:
           path: spec.template.spec.volumes
-          count: 2
+          count: 3
       - equal:
           path: spec.template.spec.volumes[0].name
           value: webhook-certs
       - equal:
-          path: spec.template.spec.volumes[1]
+          path: spec.template.spec.volumes[1].name
+          value: metrics-certs
+      - equal:
+          path: spec.template.spec.volumes[2]
           value:
             name: extra-ca
             configMap:
               name: extra-ca
       - lengthEqual:
           path: spec.template.spec.containers[0].volumeMounts
-          count: 2
+          count: 3
       - equal:
           path: spec.template.spec.containers[0].volumeMounts[0].name
           value: webhook-certs
       - equal:
-          path: spec.template.spec.containers[0].volumeMounts[1]
+          path: spec.template.spec.containers[0].volumeMounts[1].name
+          value: metrics-certs
+      - equal:
+          path: spec.template.spec.containers[0].volumeMounts[2]
           value:
             name: extra-ca
             mountPath: /etc/extra-ca
             readOnly: true
 
-  - it: should render only the extra entries when the webhook is disabled
+  - it: should render only the extra entries when the webhook and metrics TLS are disabled
     set:
       webhook:
         enabled: false
+      metrics:
+        tls:
+          mode: disabled
       extraVolumes:
         - name: coverage
           hostPath:
@@ -681,10 +708,13 @@ tests:
             - name: coverage
               mountPath: /coverage
 
-  - it: should render neither key when both lists are empty and the webhook is disabled
+  - it: should render neither key when both lists are empty and the webhook and metrics TLS are disabled
     set:
       webhook:
         enabled: false
+      metrics:
+        tls:
+          mode: disabled
       extraVolumes: []
       extraVolumeMounts: []
     asserts:
@@ -692,3 +722,110 @@ tests:
           path: spec.template.spec.volumes
       - notExists:
           path: spec.template.spec.containers[0].volumeMounts
+
+  # metrics.tls: the certificate volume, its flag, and the clear-text flag of the
+  # two phases that take HTTP beside HTTPS.
+  - it: should serve the metrics over HTTPS alone by default
+    asserts: &httpsOnly
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --metrics-cert-dir=/tmp/k8s-metrics-server/serving-certs
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --metrics-accept-clear-text
+      - equal:
+          path: spec.template.spec.volumes[1]
+          value:
+            name: metrics-certs
+            secret:
+              secretName: RELEASE-NAME-operator-library-testbed-metrics-cert
+      - equal:
+          path: spec.template.spec.containers[0].volumeMounts[1]
+          value:
+            name: metrics-certs
+            mountPath: /tmp/k8s-metrics-server/serving-certs
+            readOnly: true
+
+  # helm upgrade --reuse-values keeps the values of a chart without the block.
+  - it: should render the defaults without the metrics.tls block
+    set:
+      metrics:
+        tls: null
+    asserts: *httpsOnly
+
+  - it: should accept clear text with metrics.tls.clearText Accept
+    set:
+      metrics:
+        tls:
+          clearText: Accept
+    asserts: &bothProtocols
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value:
+            - --leader-elect
+            - --max-concurrent-reconciles=2
+            - --metrics-bind-address=:8080
+            - --metrics-cert-dir=/tmp/k8s-metrics-server/serving-certs
+            - --metrics-accept-clear-text
+            - --health-probe-bind-address=:8081
+      - equal:
+          path: spec.template.spec.volumes[1].name
+          value: metrics-certs
+      - equal:
+          path: spec.template.spec.containers[0].volumeMounts[1].name
+          value: metrics-certs
+
+  # No pod rolls between the two phases, so the arguments are the same.
+  - it: should accept clear text with metrics.tls.clearText Scrape
+    set:
+      metrics:
+        tls:
+          clearText: Scrape
+    asserts: *bothProtocols
+
+  - it: should serve the metrics over HTTP with metrics.tls.mode disabled
+    set:
+      metrics:
+        tls:
+          mode: disabled
+          clearText: Accept
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value:
+            - --leader-elect
+            - --max-concurrent-reconciles=2
+            - --metrics-bind-address=:8080
+            - --health-probe-bind-address=:8081
+      - lengthEqual:
+          path: spec.template.spec.volumes
+          count: 1
+      - lengthEqual:
+          path: spec.template.spec.containers[0].volumeMounts
+          count: 1
+
+  - it: should refuse --metrics-cert-dir in extraArgs
+    set:
+      extraArgs:
+        - --some-flag=value
+        - --metrics-cert-dir=
+    asserts:
+      - failedTemplate:
+          errorPattern: "--metrics-cert-dir=.*metrics.tls.mode and metrics.tls.clearText"
+
+  - it: should refuse -metrics-accept-clear-text in extraArgs
+    set:
+      extraArgs:
+        - -metrics-accept-clear-text
+    asserts:
+      - failedTemplate:
+          errorPattern: "-metrics-accept-clear-text.*metrics.tls.mode and metrics.tls.clearText"
+
+  - it: should pass --metrics-bind-address in extraArgs through
+    set:
+      extraArgs:
+        - --metrics-bind-address=:9090
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].args[-1]
+          value: --metrics-bind-address=:9090

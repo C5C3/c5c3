@@ -99,6 +99,26 @@ Create the name of the service account to use.
 {{- end }}
 {{- end }}
 
+{{/*
+How the metrics endpoint is served, as one word:
+
+  disabled  HTTP.
+  Refuse    HTTPS alone; a client needs a certificate of the release's CA.
+  Accept    HTTP beside HTTPS; the ServiceMonitor uses HTTPS.
+  Scrape    HTTP beside HTTPS; the ServiceMonitor uses HTTP.
+
+A missing metrics.tls block counts as the defaults: helm upgrade --reuse-values
+keeps the values of an older chart version.
+*/}}
+{{- define "operator-library.metricsTLS" -}}
+{{- $tls := .Values.metrics.tls | default dict }}
+{{- if eq ($tls.mode | default "verify-full") "disabled" }}
+{{- "disabled" }}
+{{- else }}
+{{- $tls.clearText | default "Refuse" }}
+{{- end }}
+{{- end }}
+
 {{- define "operator-library.chart.args" -}}
 {{- end }}
 

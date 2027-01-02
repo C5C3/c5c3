@@ -99,6 +99,20 @@ spec:
             - port: metrics
               path: /metrics
               interval: 30s
+              scheme: https
+              tlsConfig:
+                serverName: c5c3-operator-metrics.c5c3-system.svc
+                ca:
+                  secret:
+                    name: c5c3-operator-metrics-metrics-client-cert
+                    key: ca.crt
+                cert:
+                  secret:
+                    name: c5c3-operator-metrics-metrics-client-cert
+                    key: tls.crt
+                keySecret:
+                  name: c5c3-operator-metrics-metrics-client-cert
+                  key: tls.key
     catch:
     - script:
         content: |
@@ -109,19 +123,19 @@ spec:
           echo "=== Helm values ==="
           helm get values c5c3-operator-metrics -n c5c3-system 2>&1 || true
   # ── Step 3: Read the exposition through the selected Service ─────────────
-  # The API server's service proxy reaches the Service port the ServiceMonitor
-  # names (metrics) at the path it names (/metrics). The body is matched with a
-  # here-string: printf | grep -q would SIGPIPE under pipefail on a large body.
+  # The script reaches the Service port the ServiceMonitor names (metrics) at the
+  # path it names (/metrics), with the client certificate it names. The body is
+  # matched with a here-string: printf | grep -q would SIGPIPE under pipefail on
+  # a large body.
   - try:
     - script:
         shell: bash
         timeout: 120s
         content: |
           set -euo pipefail
-          path="/api/v1/namespaces/c5c3-system/services/http:c5c3-operator-metrics:metrics/proxy/metrics"
           body=""
           for _ in $(seq 1 12); do
-            body="$(kubectl get --raw "${path}" 2>&1)" || true
+            body="$(../../lib/scrape-operator-metrics.sh c5c3-system svc/c5c3-operator-metrics 2>&1)" || true
             if [ -n "${body}" ] && grep -qE '^rest_client_requests_total\{' <<<"${body}"; then
               echo "OK: Service c5c3-operator-metrics port metrics serves the Prometheus exposition at /metrics"
               exit 0
@@ -135,13 +149,19 @@ spec:
           kubectl get endpointslices -n c5c3-system \
             -l kubernetes.io/service-name=c5c3-operator-metrics -o wide 2>&1 || true
           exit 1
-  # ── Step 4: Uninstall the test release ───────────────────────────────────
+  # ── Step 4: Check who gets metrics from the release ──────────────────────
+  # The release runs with the default metrics.tls values.
+  - try:
+    - script:
+        timeout: 120s
+        content: ../../lib/assert-operator-metrics-tls.sh c5c3-system deploy/c5c3-operator-metrics
+  # ── Step 5: Uninstall the test release ───────────────────────────────────
   - try:
     - script:
         timeout: 120s
         content: |
           helm uninstall c5c3-operator-metrics -n c5c3-system --wait --timeout 60s
-  # ── Step 5: Assert the ServiceMonitor is removed ─────────────────────────
+  # ── Step 6: Assert the ServiceMonitor is removed ─────────────────────────
   # The poll runs up to 60 s, so the script timeout is set above chainsaw's
   # 30 s exec default.
   - try:

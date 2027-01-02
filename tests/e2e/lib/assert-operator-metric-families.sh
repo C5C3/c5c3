@@ -12,8 +12,8 @@
 # runs two replicas and only the leader reconciles, so the script reads every
 # pod of the release and judges checks 3 to 5 on the union of their bodies:
 #   1. the release has at least one pod;
-#   2. every pod's metrics endpoint answers non-empty through the API server's
-#      pod proxy;
+#   2. every pod's metrics endpoint answers non-empty over HTTPS, read through
+#      scrape-operator-metrics.sh;
 #   3. some <prefix>_reconcile_duration_seconds_count line has a value of 1 or
 #      more;
 #   4. no <prefix>_reconcile_errors_total line carries condition_type="UNKNOWN",
@@ -78,10 +78,7 @@ for sample in "$@"; do
   fi
 done
 
-# The chart's metrics.port, which the Deployment passes as
-# --metrics-bind-address. The endpoint serves plain HTTP without
-# authentication.
-metrics_port=8080
+lib_dir="$(dirname "${BASH_SOURCE[0]}")"
 
 # count_lines <text>: the number of non-empty lines. grep -c prints 0 and exits
 # 1 on no match.
@@ -96,7 +93,7 @@ scrape() {
   union=""
   scrape_error=""
   for pod in $pods; do
-    if ! body="$(kubectl get --raw "/api/v1/namespaces/$ns/pods/$pod:$metrics_port/proxy/metrics")"; then
+    if ! body="$("$lib_dir/scrape-operator-metrics.sh" "$ns" "pod/$pod")"; then
       scrape_error="FAIL: metrics endpoint of pod $pod unreachable"
       return 1
     fi

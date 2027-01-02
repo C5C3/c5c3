@@ -43,6 +43,12 @@ interpolation Prometheus uses, so the numbers line up with the
 [reconcile-duration SLOs](../keystone-operator-metrics.md#reconcile-duration-slos)
 and the bundled Grafana dashboard.
 
+The script reads the metrics through a port-forward. When the operator
+Deployment has the volume `metrics-certs`, it uses HTTPS and the client
+certificate of the Secret `<OPERATOR_DEPLOY>-metrics-client-cert`, and your
+account needs the right to read that Secret. A Deployment without the volume,
+as under `metrics.tls.mode: disabled`, is read over HTTP.
+
 ### Usage
 
 ```bash

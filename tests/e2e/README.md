@@ -60,9 +60,12 @@ chainsaw test --config tests/e2e/chainsaw-config.yaml tests/e2e/keystone/<suite>
     suite runs to show that the operator's pod spec and process
     environment hold no key material;
   - `assert-operator-metric-families.sh`, which 18 suites run to read the
-    operator release's own Prometheus families through the API server's
-    pod proxy, with the per-CR samples their Jobs, rotations or re-mints
-    record;
+    operator release's own Prometheus families, with the per-CR samples
+    their Jobs, rotations or re-mints record;
+  - `assert-operator-metrics-tls.sh`, which the ten metrics suites run
+    against the release they install: its metrics endpoint answers over
+    HTTPS with the client certificate, refuses HTTPS without one, refuses
+    clear text, and proves its host name;
   - `assert-steady-state-events.sh`, which ends each of the nine
     `basic-deployment` suites: the Ready CR may gain no event in a
     120-second window. `horizon/events` runs it in a step before its last
@@ -71,16 +74,22 @@ chainsaw test --config tests/e2e/chainsaw-config.yaml tests/e2e/keystone/<suite>
     catch block of the keystone `oidc-federation`, `saml-federation` and
     `ldap-domain-backend` suites runs: the events of the backends and of
     the Keystone, the operator log lines of the backend controller, and
-    the operator's workqueue metrics.
+    the operator's workqueue metrics;
+  - `scrape-operator-metrics.sh`, which prints the metrics of an operator
+    pod, Deployment or Service. The endpoint admits only the client
+    certificate of the release, so the script takes it from the Secret
+    `<fullname>-metrics-client-cert` and calls `curl` through a
+    port-forward. The other scripts read metrics through it, and a suite
+    that needs the metrics of an operator calls it too.
 
   Chainsaw runs script steps in the suite directory, so a suite calls them
   by relative path (`../../lib/<script>.sh`). Each script is unit-tested
-  under `tests/unit/ci/` against a stubbed `kubectl`. The `tests_e2e_<op>`
-  path filter of every operator whose suites run a script lists it, so an
-  edit to a script runs those `e2e-operator` jobs. The seven operators
-  that run the proof list `tests/e2e/lib/**`. ovn and neutron list the
-  scan, the metric check and the event budget, and c5c3 lists the scan
-  and the metric check.
+  under `tests/unit/ci/` against a stubbed `kubectl` and `curl`. The
+  `tests_e2e_<op>` path filter of every operator whose suites run a script
+  lists it, so an edit to a script runs those `e2e-operator` jobs. The
+  seven operators that run the proof list `tests/e2e/lib/**`. ovn and
+  neutron list the scan, the three metrics scripts and the event budget,
+  and c5c3 lists the scan and the three metrics scripts.
 - **Replay without a cluster.** A test under `tests/unit/ci/` can run a
   suite's script against declared answers of `kubectl` and `curl`, such as
   a dropped response or a late event, in seconds.
