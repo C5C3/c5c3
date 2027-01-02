@@ -288,12 +288,13 @@ Without a ControlPlane there is nothing to project the Glance child, the service
 account, or the catalog entries, so you own them. This is where `isDefault` sits
 directly on each `GlanceBackend` CR.
 
-Create the service user and grant it the `service` role, then register the image
-service in the catalog. `--insecure` accepts the self-signed certificate of the
-devstack's Gateway; leave it out for an endpoint whose certificate your client
-trusts:
+Create the `service` project and the service user, grant the user the `service`
+role, then register the image service in the catalog. `--insecure` accepts the
+self-signed certificate of the devstack's Gateway; leave it out for an endpoint
+whose certificate your client trusts:
 
 ```bash
+openstack --insecure project create --domain Default --or-show service
 openstack --insecure user create --domain Default --project service \
   --password-prompt glance
 openstack --insecure role add --user glance --project service service
