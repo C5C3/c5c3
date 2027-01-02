@@ -23,13 +23,14 @@
 #   - each of those seven suites calls it for its own release, controller and
 #     resource, the glance and cinder suites for their backend controller too,
 #     and no other namespace-scoped-rbac suite exists
-#   - the startup line and the metrics port it reads match the shared
-#     bootstrap and the seven charts, and each of the seven operators names
-#     its instrumenter <op>_operator and its API probe step HealthCheck
+#   - the startup line it reads matches the shared bootstrap, and each of the
+#     seven operators names its instrumenter <op>_operator and its API probe
+#     step HealthCheck
 # Usage: bin/bats tests/unit/ci/assert_namespace_scoped_operator.bats
 
 load '../../lib/bats/common'
 load '../../lib/bats/stubs'
+load '../../lib/bats/operator_metrics'
 
 CI_YAML="$PROJECT_ROOT/.github/workflows/ci.yaml"
 
@@ -42,9 +43,9 @@ PLURAL="keystones.keystone.openstack.c5c3.io"
 # compares the list with the suites on disk.
 NS_SCOPED_OPS="barbican cinder glance horizon keystone nova placement"
 
-# The kubectl rules answer the five calls the script makes. setup declares
-# the answers of reset_stub, and a test declares the rules it changes after
-# them, so that its own rule answers:
+# The rules answer the calls the script makes. setup declares the answers of
+# reset_stub, and a test declares the rules it changes after them, so that its
+# own rule answers:
 #   get pods           STUB_PODS, the "<pod> <restartCount>" lines; or fails
 #                      with Forbidden
 #   get pod            STUB_POD_RESTARTS, the restartCount check 8 re-reads;
@@ -52,11 +53,12 @@ NS_SCOPED_OPS="barbican cinder glance horizon keystone nova placement"
 #   get <resource>     STUB_CRS, the names of the CRs; or fails
 #   logs               STUB_LOGS, the manager log; or fails with NotFound
 #   logs --previous    STUB_PREVIOUS_LOGS
-#   get --raw          STUB_METRICS, the body of the metrics; or fails with
-#                      ServiceUnavailable. A test whose later reads answer
+#   curl               STUB_METRICS, the body of the metrics; or fails to
+#                      connect. A test whose later reads answer
 #                      STUB_METRICS_LATER declares that as a lasting rule
 #                      and STUB_METRICS after it with --times 1.
-# Every other call exits 0. A sleep stub beside it returns at once, so check
+# stub_operator_metrics declares the kubectl calls behind that read, and every
+# other call exits 0. A sleep stub beside it returns at once, so check
 # 8's re-reads cost no time.
 
 MODE_LINE='{"level":"info","ts":"2026-10-08T10:00:00Z","logger":"setup","msg":"namespace-scoped mode enabled","namespace":"openstack"}'
@@ -88,7 +90,8 @@ reset_stub() {
   stub_on kubectl 'get *' --out "$STUB_CRS"
   stub_on kubectl 'get pods *' --out "$STUB_PODS"
   stub_on kubectl 'get pod *' --out-raw "$STUB_POD_RESTARTS"
-  stub_on kubectl 'get --raw *' --out-raw "$STUB_METRICS"
+  stub_operator_metrics
+  stub_on curl '*' --out-raw "$STUB_METRICS"
   stub_on kubectl 'logs *' --out "$STUB_LOGS"
   stub_on kubectl 'logs * --previous *' --out "$STUB_PREVIOUS_LOGS"
 }
@@ -243,18 +246,19 @@ run_check() {
 }
 
 # --- Test 8: check 7, the metrics endpoint ---
-@test "a metrics endpoint the API server cannot reach fails" {
-  stub_on kubectl 'get --raw *' --rc 1 --err "Error from server (ServiceUnavailable): the server is currently unable to handle the request"
+@test "a metrics endpoint curl cannot reach fails" {
+  stub_on curl '*' --rc 7 --err "curl: (7) Failed to connect"
   run_check
   assert_eq "the script exits 1" "1" "$status"
   assert_contains "it says the endpoint is unreachable" "$output" \
     "FAIL: metrics endpoint of pod op-0 unreachable"
-  assert_contains "kubectl's own error reaches stderr" "$stderr" "ServiceUnavailable"
+  assert_contains "the error of the scrape reaches stderr" "$stderr" \
+    "cannot scrape pod/op-0 in openstack: curl: (7) Failed to connect"
 }
 
 @test "an empty metrics body fails" {
   STUB_METRICS=""
-  stub_on kubectl 'get --raw *' --out-raw "$STUB_METRICS"
+  stub_on curl '*' --out-raw "$STUB_METRICS"
   run_check
   assert_eq "the script exits 1" "1" "$status"
   assert_contains "it says the endpoint returned nothing" "$output" \
@@ -268,7 +272,7 @@ run_check() {
   # step, nor the success line of a controller whose name starts with the one
   # asked for.
   STUB_METRICS="$ERROR_LINE"$'\n'"$REQUEUE_AFTER_LINE"$'\n'"$ZERO_SUCCESS_LINE"$'\n''keystone_operator_reconcile_duration_seconds_count{sub_reconciler="Deployment"} 9'$'\n''controller_runtime_reconcile_total{controller="keystoneidentitybackend",result="success"} 5'
-  stub_on kubectl 'get --raw *' --out-raw "$STUB_METRICS"
+  stub_on curl '*' --out-raw "$STUB_METRICS"
   run_check
   assert_eq "the script exits 1" "1" "$status"
   assert_contains "it says the controller finished no pass" "$output" \
@@ -282,7 +286,7 @@ run_check() {
 
 @test "a success counter and a HealthCheck count at 0 fail" {
   STUB_METRICS="$ERROR_LINE"$'\n'"$ZERO_SUCCESS_LINE"$'\n''keystone_operator_reconcile_duration_seconds_count{sub_reconciler="HealthCheck"} 0'
-  stub_on kubectl 'get --raw *' --out-raw "$STUB_METRICS"
+  stub_on curl '*' --out-raw "$STUB_METRICS"
   run_check
   assert_eq "the script exits 1" "1" "$status"
   assert_contains "it says the controller finished no pass" "$output" \
@@ -294,7 +298,7 @@ run_check() {
 @test "a success counter passes without a HealthCheck run" {
   # A backend controller has no probe step and converges with a zero result.
   STUB_METRICS="$ERROR_LINE"$'\n'"$SUCCESS_LINE"
-  stub_on kubectl 'get --raw *' --out-raw "$STUB_METRICS"
+  stub_on curl '*' --out-raw "$STUB_METRICS"
   run_check
   assert_eq "the script exits 0" "0" "$status"
   assert_contains "check 8 passes on the success counter" "$output" \
@@ -307,7 +311,7 @@ run_check() {
   STUB_CRS="cinderbackend.cinder.openstack.c5c3.io/ns-scoped-nfs1"
   STUB_METRICS='controller_runtime_reconcile_total{controller="cinderbackend",result="success"} 0'$'\n''cinder_operator_reconcile_duration_seconds_count{sub_reconciler="HealthCheck"} 4'
   stub_on kubectl 'get cinderbackends.cinder.openstack.c5c3.io *' --out "$STUB_CRS"
-  stub_on kubectl 'get --raw *' --out-raw "$STUB_METRICS"
+  stub_on curl '*' --out-raw "$STUB_METRICS"
   run_check openstack cinder-operator-ns-scoped cinderbackend cinderbackends.cinder.openstack.c5c3.io
   assert_eq "the script exits 1" "1" "$status"
   assert_contains "it says the backend controller finished no pass" "$output" \
@@ -321,8 +325,8 @@ run_check() {
   # a requeue for a dependency, so the first read can still lack the run.
   STUB_METRICS="$ERROR_LINE"$'\n'"$REQUEUE_AFTER_LINE"
   STUB_METRICS_LATER="$ERROR_LINE"$'\n'"$REQUEUE_AFTER_LINE"$'\n'"$PROBE_LINE"
-  stub_on kubectl 'get --raw *' --out-raw "$STUB_METRICS_LATER"
-  stub_on kubectl 'get --raw *' --out-raw "$STUB_METRICS" --times 1
+  stub_on curl '*' --out-raw "$STUB_METRICS_LATER"
+  stub_on curl '*' --out-raw "$STUB_METRICS" --times 1
   RECONCILE_WAIT=10
   run_check
   assert_eq "the script exits 0" "0" "$status"
@@ -333,8 +337,8 @@ run_check() {
 @test "a HealthCheck run that appears only after the wait fails" {
   STUB_METRICS="$ERROR_LINE"$'\n'"$REQUEUE_AFTER_LINE"
   STUB_METRICS_LATER="$ERROR_LINE"$'\n'"$REQUEUE_AFTER_LINE"$'\n'"$PROBE_LINE"
-  stub_on kubectl 'get --raw *' --out-raw "$STUB_METRICS_LATER"
-  stub_on kubectl 'get --raw *' --out-raw "$STUB_METRICS" --times 1
+  stub_on curl '*' --out-raw "$STUB_METRICS_LATER"
+  stub_on curl '*' --out-raw "$STUB_METRICS" --times 1
   run_check
   assert_eq "the script exits 1" "1" "$status"
   assert_contains "it names the wait" "$output" \
@@ -347,9 +351,9 @@ run_check() {
   STUB_METRICS="$ERROR_LINE"
   STUB_METRICS_LATER="$ERROR_LINE"$'\n'"$PROBE_LINE"
   STUB_POD_RESTARTS=1
-  stub_on kubectl 'get --raw *' --out-raw "$STUB_METRICS_LATER"
-  stub_on kubectl 'get --raw *' --out-raw "$STUB_METRICS" --times 1
-  stub_on kubectl 'get pod *' --out-raw "$STUB_POD_RESTARTS"
+  stub_on curl '*' --out-raw "$STUB_METRICS_LATER"
+  stub_on curl '*' --out-raw "$STUB_METRICS" --times 1
+  stub_on kubectl 'get pod *restartCount*' --out-raw "$STUB_POD_RESTARTS"
   RECONCILE_WAIT=10
   run_check
   assert_eq "the script exits 1" "1" "$status"
@@ -362,7 +366,7 @@ run_check() {
 
   # A pod the Deployment replaced during the wait is gone by name.
   reset_stub
-  stub_on kubectl 'get pod *' --rc 1 --err 'Error from server (NotFound): pods "op-0" not found'
+  stub_on kubectl 'get pod *restartCount*' --rc 1 --err 'Error from server (NotFound): pods "op-0" not found'
   run_check
   assert_eq "a pod gone by name exits 1" "1" "$status"
   assert_contains "it says the count cannot be re-read" "$output" \
@@ -371,7 +375,7 @@ run_check() {
 
 @test "a success counter in exponent form counts" {
   STUB_METRICS='controller_runtime_reconcile_total{controller="keystone",result="success"} 1.2e+06'
-  stub_on kubectl 'get --raw *' --out-raw "$STUB_METRICS"
+  stub_on curl '*' --out-raw "$STUB_METRICS"
   run_check
   assert_eq "the script exits 0" "0" "$status"
   assert_contains "check 8 passes" "$output" \
@@ -440,27 +444,18 @@ run_check() {
 }
 
 # --- Test 13: the operator side of the proof ---
-@test "the startup line and the metrics port the proof reads match the operator" {
+@test "the startup line and the counters the proof reads match the operator" {
   # Check 5 greps the message and the key of this call.
   assert_file_contains_fixed "the shared bootstrap logs the startup line of check 5" \
     "$PROJECT_ROOT/internal/common/bootstrap/manager.go" \
     'setupLog.Info("namespace-scoped mode enabled", "namespace", opts.namespace)'
-
-  # Check 7 reads the port each chart passes as --metrics-bind-address.
-  local op port
-  port="$(sed -n 's/^metrics_port=//p' "$SCRIPT")"
-  assert_not_empty "the script names its metrics port" "$port"
-  for op in $NS_SCOPED_OPS; do
-    soft assert_eq "the $op chart serves metrics on the script's port" "$port" \
-      "$(yq '.metrics.port' "$PROJECT_ROOT/operators/$op/helm/$op-operator/values.yaml")"
-  done
 
   # Check 8 counts the runs of the HealthCheck step through the histogram the
   # shared instrumenter names <prefix>_reconcile_duration_seconds, labelled by
   # sub_reconciler. Each operator passes <op>_operator as the prefix, and its
   # service controller, whose converged pass requeues for the next probe, runs
   # the probe step under that name.
-  local instrumentation="$PROJECT_ROOT/internal/common/instrumentation/instrumentation.go"
+  local op instrumentation="$PROJECT_ROOT/internal/common/instrumentation/instrumentation.go"
   assert_file_contains_fixed "the instrumenter names its histogram <prefix>_reconcile_duration_seconds" \
     "$instrumentation" 'Name:    prefix + "_reconcile_duration_seconds",'
   assert_file_contains_fixed "the histogram is labelled by sub_reconciler" \

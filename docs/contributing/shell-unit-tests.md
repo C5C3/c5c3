@@ -359,13 +359,14 @@ load '../../lib/bats/dump_diagnostics'
 | `kustomize_render.bash` | `render <dir>` writes `kustomize build <dir>` to `RENDERED`, skips without kustomize or yq, and records a soft failure for a failed or empty build; `val <kind> <name> <expression>` and `count_named <kind> <name>` read an object of `RENDERED`; `resource_entries <file>` prints the `resources:` entries of a kustomization; `have <tool>` | `RENDERED` |
 | `markdown.bash` | `headings <file> [<level>]` prints `<line>:<text>` for each heading outside fenced code, or for the headings of one level such as `##`; `subsection <file> <heading>` prints the lines below the heading up to the next heading of any level outside fenced code; `section <file> <heading>` prints the lines below the heading up to the next heading of the same or a higher level; `section_body <file> <heading>` prints the lines between `## <heading>` and the next `## `, and nothing for a file that does not exist; `count_lines <text> <line>` prints how many lines of the text equal the line once leading blanks are cut | nothing |
 | `doc_fixture.bash` | `rewrite <file> <sed-script>` applies a sed script to a file in place | nothing |
+| `operator_metrics.bash` | `stub_operator_metrics` declares the `kubectl` answers that `tests/e2e/lib/scrape-operator-metrics.sh` needs before it calls `curl`, which then gets a URL that names the pod | nothing |
 | `chainsaw.bash` | `suite_script`, `run_suite_script` and `suite_scripts` print, run and write the scripts of an end-to-end suite; see [Replaying a suite script](#replaying-a-suite-script) | `STUB_DIR` |
 
 A helper joins one of these files, or a new one, when three or more test files need it
 with the same body. A helper that two files share, or one whose body differs, stays in
 its test file. A helper that no single family owns goes into `common.bash` or
 `stubs.bash`. Each file names its callers in its header, and
-`tests/unit/lib/bats_family_helpers.bats` tests all ten.
+`tests/unit/lib/bats_family_helpers.bats` tests all eleven.
 
 ## Replaying a suite script
 

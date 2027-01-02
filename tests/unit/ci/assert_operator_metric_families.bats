@@ -24,7 +24,6 @@
 #     read that failed in between, and a duration count without labels
 #   - fewer than three arguments, an empty argument or a malformed sample
 #     exits 2 with the usage line
-#   - the metrics port it reads matches the ten charts
 #   - an edit to the script runs the e2e-operator jobs of every operator
 #   - the 18 suites call it with exactly the arguments of their table row,
 #     each in a step with a 120s timeout, and no other suite calls it
@@ -32,6 +31,7 @@
 
 load '../../lib/bats/common'
 load '../../lib/bats/stubs'
+load '../../lib/bats/operator_metrics'
 
 CI_YAML="$PROJECT_ROOT/.github/workflows/ci.yaml"
 
@@ -39,20 +39,19 @@ CI_YAML="$PROJECT_ROOT/.github/workflows/ci.yaml"
 source "$PROJECT_ROOT/tests/lib/ci_yaml.sh"
 
 SCRIPT="$PROJECT_ROOT/tests/e2e/lib/assert-operator-metric-families.sh"
-# The ten operators whose charts the script reads metrics from.
-OPERATORS="barbican c5c3 cinder glance horizon keystone neutron nova ovn placement"
 
-# kubectl_raw_body
-# Prints the --exec body of the kubectl rule for get --raw, which
-# make_kubectl_stub describes. It keeps its read counters and finds its
-# bodies under $STUB_DIR/state, which the tests know as STUBS.
-kubectl_raw_body() {
+# metrics_body
+# Prints the --exec body of the curl rule, which make_kubectl_stub describes.
+# It keeps its read counters and finds its bodies under $STUB_DIR/state, which
+# the tests know as STUBS.
+metrics_body() {
   cat <<'STUB'
 dir="$STUB_DIR/state"
-pod="$(sed -n 's|^/api/v1/namespaces/keystone-system/pods/\([^:/]*\):8080/proxy/metrics$|\1|p' <<<"$3")"
+for url in "$@"; do :; done
+pod="$(sed -n 's|^https://\([^./]*\)\.keystone-system\.svc:8080/metrics$|\1|p' <<<"$url")"
 if [ -z "$pod" ]; then
-  echo "Error from server (NotFound): the server could not find the requested resource" >&2
-  exit 1
+  echo "curl: (6) Could not resolve host" >&2
+  exit 6
 fi
 reads=0
 if [ -e "$dir/raw/$pod.reads" ]; then reads="$(cat "$dir/raw/$pod.reads")"; fi
@@ -65,7 +64,7 @@ elif [ "$reads" -gt 1 ] && [ -e "$dir/raw-later/$pod" ]; then
   src="$dir/raw-later"
 fi
 if [ -e "$src/$pod.rc" ]; then
-  echo "Error from server (ServiceUnavailable): the server is currently unable to handle the request" >&2
+  echo "curl: (7) Failed to connect" >&2
   exit "$(cat "$src/$pod.rc")"
 fi
 if [ -e "$src/$pod" ]; then cat "$src/$pod"; fi
@@ -74,24 +73,25 @@ STUB
 }
 
 # make_kubectl_stub
-# Declares the kubectl rules for the two calls the script makes; every other
-# call exits 0:
+# Declares the rules for the calls the script makes; every other kubectl call
+# exits 0:
 #   get pods   reset_stub declares the answer, one "<name> <restart count>..."
 #              line per pod. A test declares a list that kubectl cannot read
 #              with --rc 1 and kubectl's Forbidden error, and a first list
 #              that differs from the later ones as a --times 1 rule after
 #              the lasting one.
-#   get --raw  serves the metrics of the pod in the path, which must be
-#              /api/v1/namespaces/keystone-system/pods/<pod>:8080/proxy/metrics:
-#              on the pod's n-th read since the last reset_stub,
-#              $STUBS/raw-<n>/<pod> when that body or its .rc file exists,
-#              else $STUBS/raw-later/<pod> from the second read on when that
-#              file exists, else $STUBS/raw/<pod>. A <pod>.rc file beside the
-#              body makes the read fail with its content as the exit code.
+#   curl       serves the metrics of the pod in the URL, which
+#              stub_operator_metrics puts there: on the pod's n-th read since
+#              the last reset_stub, $STUBS/raw-<n>/<pod> when that body or its
+#              .rc file exists, else $STUBS/raw-later/<pod> from the second
+#              read on when that file exists, else $STUBS/raw/<pod>. A
+#              <pod>.rc file beside the body makes the read fail with its
+#              content as the exit code.
 # A sleep stub beside it returns at once, so the re-reads cost no time.
 make_kubectl_stub() {
   stub_on kubectl '*'
-  stub_on kubectl 'get --raw *' --exec "$(kubectl_raw_body)"
+  stub_operator_metrics
+  stub_on curl '*' --exec "$(metrics_body)"
   stub_on sleep '*'
 }
 
@@ -239,7 +239,8 @@ setup() {
   run_check
   assert_eq "the script exits 1" "1" "$status"
   assert_contains "it names the pod" "$output" "FAIL: metrics endpoint of pod op-1 unreachable"
-  assert_contains "kubectl's own error reaches stderr" "$stderr" "ServiceUnavailable"
+  assert_contains "the error of the scrape reaches stderr" "$stderr" \
+    "cannot scrape pod/op-1 in keystone-system: curl: (7) Failed to connect"
 }
 
 @test "a pod that answers an empty body fails check 2 and is named" {
@@ -291,7 +292,7 @@ STUB
   METRICS_WAIT=10
   run_check
   assert_eq "the script exits 0" "0" "$status"
-  assert_contains "the second read did fail" "$stderr" "ServiceUnavailable"
+  assert_contains "the second read did fail" "$stderr" "curl: (7)"
   assert_contains "the sample passes" "$output" "OK: sample $DB_SYNC_SAMPLE"
   assert_not_contains "it prints no FAIL: line" "$output" "FAIL:"
 }
@@ -511,18 +512,7 @@ STUB
   assert_eq "bash -n passes" "0" "$status"
 }
 
-# --- Test 9: the metrics port ---
-@test "the metrics port the script reads matches the ten charts" {
-  local op port
-  port="$(sed -n 's/^metrics_port=//p' "$SCRIPT")"
-  assert_not_empty "the script names its metrics port" "$port"
-  for op in $OPERATORS; do
-    soft assert_eq "the $op chart serves metrics on the script's port" "$port" \
-      "$(yq '.metrics.port' "$PROJECT_ROOT/operators/$op/helm/$op-operator/values.yaml")"
-  done
-}
-
-# --- Test 10: the path filters ---
+# --- Test 9: the path filters ---
 @test "an edit to the script runs every leg" {
   local op block script=assert-operator-metric-families.sh
   # These seven list the whole directory.
@@ -537,7 +527,7 @@ STUB
   done
 }
 
-# --- Test 11: the callers ---
+# --- Test 10: the callers ---
 @test "the 18 suites call the script with the tabled arguments in a 120s step, and no other suite calls it" {
   local suite args file expected found calls
   while IFS='|' read -r suite args; do

@@ -21,7 +21,8 @@
 #   6. the log carries no "Failed to watch" line for a forbidden list, which
 #      the reflector writes on every retry of a cluster-scoped list the Role
 #      does not grant;
-#   7. the metrics endpoint answers through the API server's pod proxy;
+#   7. the metrics endpoint answers over HTTPS, read through
+#      scrape-operator-metrics.sh;
 #   8. the controller records a pass of its own within RECONCILE_WAIT_SECONDS
 #      (default 60): a successful reconcile, or a run of its HealthCheck step,
 #      which a manager stuck in its cache sync never records, and the manager
@@ -56,10 +57,7 @@ release="$2"
 controller="$3"
 resource="$4"
 
-# The chart's metrics.port, which the Deployment passes as
-# --metrics-bind-address. The endpoint serves plain HTTP without
-# authentication.
-metrics_port=8080
+lib_dir="$(dirname "${BASH_SOURCE[0]}")"
 
 # count_lines <text>: the number of non-empty lines. grep -c prints 0 and exits
 # 1 on no match.
@@ -147,7 +145,7 @@ fi
 echo "OK: pod $pod logged no forbidden 'Failed to watch' line"
 
 # ── Check 7: the metrics endpoint answers ─────────────────────────────────
-if ! metrics="$(kubectl get --raw "/api/v1/namespaces/$ns/pods/$pod:$metrics_port/proxy/metrics")"; then
+if ! metrics="$("$lib_dir/scrape-operator-metrics.sh" "$ns" "pod/$pod")"; then
   echo "FAIL: metrics endpoint of pod $pod unreachable"
   exit 1
 fi
@@ -203,7 +201,7 @@ until has_count "$success_prefix" || has_count "$probe_prefix"; do
     exit 1
   fi
   sleep 5
-  metrics="$(kubectl get --raw "/api/v1/namespaces/$ns/pods/$pod:$metrics_port/proxy/metrics")" || metrics=""
+  metrics="$("$lib_dir/scrape-operator-metrics.sh" "$ns" "pod/$pod")" || metrics=""
 done
 # The wait can end a minute after check 2, and a restarted container keeps the
 # pod name, so the counter read above may belong to a later incarnation. The

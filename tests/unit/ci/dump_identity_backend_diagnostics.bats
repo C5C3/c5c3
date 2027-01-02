@@ -13,8 +13,8 @@
 #     of the KeystoneIdentityBackend controller and the lines that name the
 #     Keystone, and the last 300 of those; section 5 reads 60 lines of the
 #     running and the previous containers
-#   - section 6 reads each pod's metrics through the pod proxy and keeps the
-#     seven workqueue and reconcile families only
+#   - section 6 reads each pod's metrics over HTTPS and keeps the seven
+#     workqueue and reconcile families only
 #   - no event, no operator pod and a log without a kept line print their
 #     placeholders; a failing kubectl call prints its error, leaves the other
 #     sections alone, and the script still exits 0
@@ -29,6 +29,7 @@
 
 load '../../lib/bats/common'
 load '../../lib/bats/stubs'
+load '../../lib/bats/operator_metrics'
 
 CI_YAML="$PROJECT_ROOT/.github/workflows/ci.yaml"
 
@@ -66,7 +67,7 @@ CALLS
 #               STUB_KEYSTONE_EVENTS for the Keystone selector, STUB_EVENTS
 #               otherwise
 #   get pods    STUB_PODS
-#   get --raw   STUB_METRICS
+#   curl        STUB_METRICS, behind the calls stub_operator_metrics declares
 #   logs        STUB_SINCE_LOG for --since=30m, STUB_PREVIOUS_LOG for
 #               --previous, STUB_RECENT_LOG otherwise
 # A test declares what it changes: kubectl's "No resources found" line on
@@ -115,8 +116,8 @@ METRICS
 # reset_stub
 # Two operator pods, 40 backend events, one Keystone event, 40 namespace
 # events, a log with each kind of line, and a metrics body with the kept and
-# the dropped families interleaved, declared as the newest kubectl rules; and
-# an empty call log. setup calls it, and a test calls it again to start over
+# the dropped families interleaved, declared as the newest rules; and an empty
+# call log. setup calls it, and a test calls it again to start over
 # from these answers.
 reset_stub() {
   STUB_BACKEND_EVENTS="$(numbered '2026-11-14T18:14:05Z 2026-11-14T18:14:05Z 1 Normal FederationObjectsDeleted keycloak-cobaltcore backend-event-' 1 40)"
@@ -131,11 +132,12 @@ reset_stub() {
   stub_on kubectl 'get events *involvedObject.kind=Keystone,*' --out "$STUB_KEYSTONE_EVENTS"
   stub_on kubectl 'get events *involvedObject.kind=KeystoneIdentityBackend*' --out "$STUB_BACKEND_EVENTS"
   stub_on kubectl 'get pods *' --out "$STUB_PODS"
-  stub_on kubectl 'get --raw *' --out "$STUB_METRICS"
+  stub_operator_metrics
+  stub_on curl '*' --out "$STUB_METRICS"
   stub_on kubectl 'logs *' --out "$STUB_RECENT_LOG"
   stub_on kubectl 'logs *--since=30m*' --out "$STUB_SINCE_LOG"
   stub_on kubectl 'logs *--previous*' --out "$STUB_PREVIOUS_LOG"
-  rm -f "$STUB_DIR/calls/kubectl"
+  rm -f "$STUB_DIR/calls/kubectl" "$STUB_DIR/calls/curl"
 }
 
 # run_check [args...]
@@ -264,12 +266,12 @@ setup() {
   local pod
   run_check
   for pod in keystone-operator-aaa keystone-operator-bbb; do
-    soft assert_eq "section 6 reads $pod's metrics once, through the pod proxy" "1" \
-      "$(log_count "get --raw /api/v1/namespaces/keystone-system/pods/$pod:8080/proxy/metrics")"
+    soft assert_eq "section 6 reads $pod's metrics once, over HTTPS" "1" \
+      "$(stub_calls curl | grep -cF -- "https://$pod.keystone-system.svc:8080/metrics" || true)"
     soft assert_eq "section 6 keeps a line of each of the seven families for $pod" "$KEPT_METRICS" \
       "$(pod_part "$(section 6)" "$pod")"
   done
-  assert_eq "no proxy path carries the pod/ prefix" "0" "$(log_count "pods/pod/")"
+  assert_eq "no target carries the pod/ prefix twice" "0" "$(log_count "pod/pod/")"
   assert_not_contains "workqueue_adds_total is dropped" "$(section 6)" "workqueue_adds_total"
   assert_not_contains "the reconcile time histogram is dropped" "$(section 6)" \
     "controller_runtime_reconcile_time_seconds_bucket"
@@ -305,7 +307,7 @@ setup() {
       "(no operator pod in keystone-system)" "$(section "$i")"
   done
   assert_eq "no log is read" "0" "$(log_count "logs ")"
-  assert_eq "no metrics are read" "0" "$(log_count "get --raw")"
+  assert_eq "no metrics are read" "" "$(stub_calls curl)"
 }
 
 @test "a log without a kept line prints the no-match line" {
@@ -319,7 +321,7 @@ setup() {
 
 @test "a metrics body without a kept family prints the no-match line" {
   STUB_METRICS="$DROPPED_METRICS"
-  stub_on kubectl 'get --raw *' --out "$STUB_METRICS"
+  stub_on curl '*' --out "$STUB_METRICS"
   run_check
   assert_eq "the script exits 0" "0" "$status"
   assert_eq "the pod's part says no line matched" "(no matching line)" \
@@ -327,7 +329,7 @@ setup() {
 }
 
 # --- Test 6: the failing calls ---
-@test "a failing kubectl call prints its error and the script exits 0" {
+@test "a failing call prints its error and the script exits 0" {
   stub_on kubectl 'get events *' --rc 1 --err "Error from server (Forbidden): events is forbidden"
   run_check
   assert_eq "failing events exit 0" "0" "$status"
@@ -371,12 +373,12 @@ setup() {
     "$(pod_part "$(section 5)" keystone-operator-bbb)"
 
   reset_stub
-  stub_on kubectl 'get --raw *' --rc 1 --err "Error from server (ServiceUnavailable): the server is currently unable to handle the request"
+  stub_on curl '*' --rc 7 --err "curl: (7) Failed to connect"
   run_check
   assert_eq "an unreachable metrics endpoint exits 0" "0" "$status"
   assert_eq "an unreachable metrics endpoint prints the six titles" "$TITLES" "$(titles)"
-  assert_eq "section 6 prints kubectl's error and names the pod" \
-    $'Error from server (ServiceUnavailable): the server is currently unable to handle the request\n(metrics endpoint of keystone-operator-aaa unreachable)' \
+  assert_eq "section 6 prints the error of the scrape and names the pod" \
+    $'cannot scrape pod/keystone-operator-aaa in keystone-system: curl: (7) Failed to connect\n(metrics endpoint of keystone-operator-aaa unreachable)' \
     "$(pod_part "$(section 6)" keystone-operator-aaa)"
 }
 

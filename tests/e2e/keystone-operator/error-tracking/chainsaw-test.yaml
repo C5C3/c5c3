@@ -206,7 +206,7 @@ spec:
           # count <series>: the value of a counter of the second release, 0
           # while the series does not exist.
           count() {
-            kubectl get --raw "/api/v1/namespaces/$NS/pods/$POD:8080/proxy/metrics" \
+            ../../lib/scrape-operator-metrics.sh "$NS" "pod/$POD" \
               | LC_ALL=C awk -v p="$1 " 'index($0, p) == 1 { n = $2 } END { print n + 0 }'
           }
           ERRORS='controller_runtime_reconcile_errors_total{controller="keystone"}'
