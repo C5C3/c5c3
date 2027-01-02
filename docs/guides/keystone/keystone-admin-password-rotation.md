@@ -344,12 +344,14 @@ kubectl -n openstack get externalsecret controlplane-keystone-admin-credentials 
 
 ## 7. Post-rotation smoke check
 
-Confirm the new password authenticates and the old one no longer does. With the
-new password exported as `OS_PASSWORD` (plus the usual `OS_AUTH_URL`,
+Confirm the new password authenticates and the old one no longer does.
+`--insecure` accepts the self-signed certificate of the devstack's Gateway; leave
+it out for an endpoint whose certificate your client trusts. With the new
+password exported as `OS_PASSWORD` (plus the usual `OS_AUTH_URL`,
 `OS_USERNAME=admin`, `OS_USER_DOMAIN_NAME=Default`, `OS_PROJECT_NAME`):
 
 ```bash
-openstack token issue -f value -c expires
+openstack --insecure token issue -f value -c expires
 ```
 
 An expiry timestamp confirms the new credential authenticated without printing
@@ -362,7 +364,7 @@ a `401`:
 printf 'old admin password: '
 IFS= read -r -s OLD_OS_PASSWORD
 printf '\n'
-OS_PASSWORD="$OLD_OS_PASSWORD" openstack token issue -f value -c expires
+OS_PASSWORD="$OLD_OS_PASSWORD" openstack --insecure token issue -f value -c expires
 unset OLD_OS_PASSWORD
 # The request was not authorized to perform this action. (HTTP 401)
 ```

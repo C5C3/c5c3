@@ -289,16 +289,18 @@ account, or the catalog entries, so you own them. This is where `isDefault` sits
 directly on each `GlanceBackend` CR.
 
 Create the service user and grant it the `service` role, then register the image
-service in the catalog:
+service in the catalog. `--insecure` accepts the self-signed certificate of the
+devstack's Gateway; leave it out for an endpoint whose certificate your client
+trusts:
 
 ```bash
-openstack user create --domain Default --project service \
+openstack --insecure user create --domain Default --project service \
   --password-prompt glance
-openstack role add --user glance --project service service
+openstack --insecure role add --user glance --project service service
 
-openstack service create --name glance image
-openstack endpoint create glance public   http://glance.openstack.svc.cluster.local:9292
-openstack endpoint create glance internal http://glance.openstack.svc.cluster.local:9292
+openstack --insecure service create --name glance image
+openstack --insecure endpoint create glance public   http://glance.openstack.svc.cluster.local:9292
+openstack --insecure endpoint create glance internal http://glance.openstack.svc.cluster.local:9292
 ```
 
 Store the service user's password in a Secret the Glance CR reads:
