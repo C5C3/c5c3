@@ -259,6 +259,31 @@ func TestRotation_ReMintLatchedToGeneration(t *testing.T) {
 		"the latched reMint must leave the re-stamped annotation untouched (no second nudge)")
 }
 
+// TestRotation_ReMintFiresAgainOnNewGeneration covers the other half of the latch:
+// an edit to a CredentialRotation whose reMint already fired starts a new spec
+// generation, and that generation nudges once more and is recorded in turn.
+func TestRotation_ReMintFiresAgainOnNewGeneration(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	cp := korcControlPlane()
+	cr := credentialRotation()
+	cr.Spec.ReMint = true
+	// The reMint fired for generation 3; the spec was edited since.
+	cr.Status.LastTriggeredGeneration = 3
+	cr.Generation = 4
+	// Annotation matches the current password so only the reMint can nudge.
+	ac := existingAC(cp, testPasswordHash())
+
+	got, c := runRotationReconcile(t, cp, cr, ac, adminPasswordSecret())
+
+	g.Expect(rotationReadyCondition(got).Reason).To(Equal("RotationTriggered"),
+		"a new spec generation must fire the reMint again")
+	g.Expect(got.Status.LastTriggeredGeneration).To(Equal(int64(4)),
+		"the reMint must latch on the new spec generation")
+	g.Expect(getAC(t, c, cp).Annotations[adminPasswordHashAnnotation]).To(BeEmpty(),
+		"the second reMint must clear the password-hash annotation")
+}
+
 func TestRotation_PasswordHashChangeTriggersNudge(t *testing.T) {
 	g := NewGomegaWithT(t)
 
@@ -885,6 +910,28 @@ func TestRotation_ServiceAccountReMintLatchedToGeneration(t *testing.T) {
 
 	g.Expect(getSAUser(t, c, ks, cp).Annotations[serviceAccountPasswordGenerationAnnotation]).To(Equal("2"),
 		"a latched reMint must leave the re-stamped generation annotation untouched (no second nudge)")
+}
+
+// TestRotation_ServiceAccountReMintFiresAgainOnNewGeneration is the sibling of
+// TestRotation_ReMintFiresAgainOnNewGeneration for the service-account path.
+func TestRotation_ServiceAccountReMintFiresAgainOnNewGeneration(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := ksControlPlane()
+	ks := saKeystoneService()
+	cr := saRotationCR()
+	cr.Spec.ReMint = true
+	// The reMint fired for generation 3; the spec was edited since.
+	cr.Status.LastTriggeredGeneration = 3
+	cr.Generation = 4
+
+	got, c := runRotationReconcile(t, cp, ks, cr, managedSAUser(ks, cp, "2"))
+	g.Expect(rotationReadyCondition(got).Reason).To(Equal("RotationTriggered"),
+		"a new spec generation must fire the reMint again")
+	g.Expect(got.Status.LastTriggeredGeneration).To(Equal(int64(4)),
+		"the reMint must latch on the new spec generation")
+
+	g.Expect(getSAUser(t, c, ks, cp).Annotations[serviceAccountPasswordGenerationAnnotation]).To(BeEmpty(),
+		"the second reMint must clear the generation annotation")
 }
 
 // TestRotation_ServiceAccountWaitsWhenUserAbsent covers the non-bootstrap

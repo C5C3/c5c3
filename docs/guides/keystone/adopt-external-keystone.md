@@ -452,12 +452,22 @@ If you rotate the password at the installation but do not update the Secret, the
 old password stops authenticating. `KORCReady` reports `AuthenticationFailed`.
 The operator does not discover the new password automatically.
 
-To replace the credential without changing the admin password, create a
-`CredentialRotation` with `reMint: true`. The field forces a fresh credential.
-Without it, an unchanged password hash produces `Ready=True` with reason
-`NoRotationNeeded`. The rotation request targets the ControlPlane in its own
-namespace; the one-ControlPlane-per-namespace rule means it needs no reference
-field:
+#### Request a one-shot rotation
+
+To replace a credential without changing the admin password, create a
+`CredentialRotation` with `reMint: true`. The field asks the operator to discard
+the current credential and create a new one, even if the current one is still
+valid. What is replaced depends on `target`:
+
+- `adminApplicationCredential`: K-ORC revokes the admin application credential
+  in Keystone and creates a new one. The admin password does not change.
+- `serviceAccountPassword`: the operator generates a new password for the
+  account of a `KeystoneService`. The Keystone user stays and keeps its project
+  and roles.
+
+This request replaces the admin application credential. It targets the
+ControlPlane in its own namespace; the one-ControlPlane-per-namespace rule means
+it needs no reference field:
 
 ```yaml
 apiVersion: c5c3.io/v1alpha1
@@ -470,14 +480,23 @@ spec:
   reMint: true
 ```
 
-The request acts once per spec generation. Leaving `reMint: true` in the spec
-does not trigger another rotation during resync.
+For a service-account password, set `target: serviceAccountPassword` and
+`keystoneService: <name>`, the name of a `KeystoneService` registration in the
+namespace of the `CredentialRotation`. This target always needs `reMint: true`,
+because the operator has no password hash to compare for it. For
+`adminApplicationCredential`, a request without `reMint` replaces the credential
+only if the admin password hash changed. A request that replaces nothing reports
+`Ready=True` with reason `NoRotationNeeded`.
 
-A service-account password rotates the same way, with
-`target: serviceAccountPassword` and `keystoneService: <name>` naming the
-`KeystoneService` registration in the `CredentialRotation` namespace. Set
-`reMint: true` for this target. The reconciler has no password-hash detection for
-service-account passwords.
+Each request fires once. The operator records the `metadata.generation` it acted
+on in `status.lastTriggeredGeneration` and does not act on that generation
+again. You can leave `reMint: true` in the spec: applying the same manifest
+again or restarting the operator does not trigger another rotation. The request
+first reports `RotationTriggered`, and `NoRotationNeeded` on a later check.
+
+To rotate again, delete the `CredentialRotation` and create it again. An edit to
+its spec starts a new generation, so it also triggers a rotation while
+`reMint: true` is set.
 
 The `CredentialRotation` field `spec.serviceAccount` was replaced by
 `spec.keystoneService`, which names a `KeystoneService` CR. Because the resource
