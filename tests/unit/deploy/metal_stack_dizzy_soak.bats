@@ -235,9 +235,9 @@ names_no_version() {
   assert_eq "it requests 100m and 256Mi" "100m 256Mi" \
     "$(job_value "$pod.containers[0].resources.requests | .cpu + \" \" + .memory")"
   assert_eq "it sets no limits" "absent" "$(job_value "$pod.containers[0].resources.limits // \"absent\"")"
-  assert_eq "it mounts the five volumes" "tools:/tools runner:/runner scenario:/scenario clouds:/etc/openstack reports:/reports" \
+  assert_eq "it mounts the six volumes" "tools:/tools runner:/runner scenario:/scenario clouds:/etc/openstack operator-metrics:/etc/operator-metrics reports:/reports" \
     "$(job_value "$pod.containers[0].volumeMounts | map(.name + \":\" + .mountPath) | join(\" \")")"
-  assert_eq "the runner, scenario and clouds mounts are read-only" "runner scenario clouds" \
+  assert_eq "every mount but tools and reports is read-only" "runner scenario clouds operator-metrics" \
     "$(job_value "$pod.containers[0].volumeMounts | map(select(.readOnly == true) | .name) | join(\" \")")"
 
   local c
@@ -258,6 +258,9 @@ names_no_version() {
   assert_eq "clouds is the clouds.yaml and the CA bundle of dizzy-soak-clouds" "dizzy-soak-clouds clouds.yaml ca.crt" \
     "$(job_value "$pod.volumes[] | select(.name == \"clouds\") | .secret.secretName + \" \" +
       (.secret.items | map(.key) | join(\" \"))")"
+  assert_eq "operator-metrics is the whole Secret dizzy-soak-operator-metrics, mode 0440" "dizzy-soak-operator-metrics 0440 absent" \
+    "$(job_value "$pod.volumes[] | select(.name == \"operator-metrics\") | .secret |
+      .secretName + \" \" + (.defaultMode | tostring) + \" \" + (.items // \"absent\")")"
   assert_eq "reports is the claim dizzy-soak-reports" "dizzy-soak-reports" \
     "$(job_value "$pod.volumes[] | select(.name == \"reports\") | .persistentVolumeClaim.claimName")"
 

@@ -28,9 +28,15 @@
 #      does not make it Available, and otherwise applies the clouds.yaml (the
 #      keys of the soak's cloud, a ' doubled, mode 600, removed after a
 #      successful and a failed start) with the CA bundle of the ControlPlane,
-#      without which it stops, the runner, the scenario and the
+#      without which it stops, the client certificates of the operators that
+#      serve their metrics over HTTPS, the runner, the scenario and the
 #      settings, creates the Job with the dizzy image of DIZZY_VERSION, and
-#      waits for its pod.
+#      waits for its pod. The Secret of the client certificates is empty when
+#      no operator serves HTTPS. It holds nothing of a pod that is no operator
+#      or runs in a namespace the soak does not sample. A client Secret that
+#      does not exist is logged and left out. One that cannot be read or lacks
+#      a key stops start with its name, and so does a pod list that cannot be
+#      read.
 #   4. status prints none, running, complete or failed and exits 1 only for
 #      none; a Job without a Complete or Failed condition is running for
 #      status, start and stop alike. stop sends TERM to the runner, waits for
@@ -137,6 +143,13 @@ pods_json() {
 #                          start created, else s3cr3t)
 #   KUBECTL_CA             the CA bundle of the ControlPlane (default ca-pem),
 #                          or missing: its Secret is NotFound
+#   KUBECTL_OPERATORS      http (default): no operator pod has the volume
+#                          metrics-certs; https: the two pods of the release
+#                          keystone-operator and the one of nova-operator
+#                          have it
+#   KUBECTL_CLIENT_SECRET  the client Secret of keystone-operator: whole
+#                          (default), nokey (without tls.key), missing or
+#                          forbidden
 #   KUBECTL_WAIT_RC        non-empty: the wait for the identity times out
 #   KUBECTL_CREATE_FAIL    the name whose `create --dry-run` fails
 #   KUBECTL_POD_PHASE      the phase of the soak's pod (default Running; in
@@ -158,7 +171,7 @@ kubectl_rules() {
   local KUBECTL_VERSION_RC KUBECTL_NO_NAMESPACE KUBECTL_CP KUBECTL_NO_KORC_SECRET KUBECTL_FIXTURES KUBECTL_JOB \
     KUBECTL_STOP_RESULT KUBECTL_PASSWORD_SECRET KUBECTL_CA=ca-pem KUBECTL_WAIT_RC KUBECTL_CREATE_FAIL KUBECTL_POD_PHASE \
     KUBECTL_PODS_RC KUBECTL_RUNS="20261012T081500Z 20261013T081500Z" KUBECTL_CP_RC KUBECTL_CP_NO_VERDICT \
-    KUBECTL_STDERR_NOISE
+    KUBECTL_STDERR_NOISE KUBECTL_OPERATORS=http KUBECTL_CLIENT_SECRET=whole volumes='[]' nova_volumes='[]' client_key=',"tls.key":"a2V5LXBlbQ=="'
   for assignment in "$@"; do
     case "$assignment" in KUBECTL_*) local "${assignment?}" ;; esac
   done
@@ -209,6 +222,10 @@ job='${KUBECTL_JOB:-none}' stop_result='${KUBECTL_STOP_RESULT:-complete}' pod_ph
       case "$arg" in
         --from-file=*)
           spec="${arg#--from-file=}"
+          if [ -d "$spec" ]; then
+            cp -R "$spec" "$cap/$name.files"
+            continue
+          fi
           cp "${spec#*=}" "$cap/$name.${spec%%=*}"
           ls -l "${spec#*=}" | cut -c1-10 >"$cap/$name.${spec%%=*}.mode"
           echo "${spec#*=}" >"$cap/$name.${spec%%=*}.path"
@@ -237,6 +254,39 @@ job='${KUBECTL_JOB:-none}' stop_result='${KUBECTL_STOP_RESULT:-complete}' pod_ph
   if [ "$KUBECTL_CA" = missing ]; then
     refuse 'get secret controlplane-trust-bundle *' 'Error from server (NotFound): secrets "controlplane-trust-bundle" not found'
   fi
+  # Two releases, the first with a second pod, and pods whose Secrets start has
+  # to leave alone: one without volumes, one whose volume metrics-certs is of
+  # another chart, one that is no operator, an operator in a namespace the soak
+  # does not sample, three whose secretName is no name of a Secret, and one
+  # whose <fullname> has 64 characters, one more than a chart gives it.
+  if [ "$KUBECTL_OPERATORS" = https ]; then
+    volumes='[{"name":"webhook-certs","secret":{"secretName":"keystone-operator-webhook-cert"}},{"name":"metrics-certs","secret":{"secretName":"keystone-operator-metrics-cert"}}]'
+    nova_volumes='[{"name":"metrics-certs","secret":{"secretName":"nova-operator-metrics-cert"}}]'
+  fi
+  rule 'get pods -A -o json' --out '{"items":[
+    {"metadata":{"namespace":"keystone-system","name":"keystone-operator-0","labels":{"app.kubernetes.io/name":"keystone-operator"}},"spec":{"volumes":'"$volumes"'}},
+    {"metadata":{"namespace":"keystone-system","name":"keystone-operator-1","labels":{"app.kubernetes.io/name":"keystone-operator"}},"spec":{"volumes":'"$volumes"'}},
+    {"metadata":{"namespace":"nova-system","name":"nova-operator-0","labels":{"app.kubernetes.io/name":"nova-operator"}},"spec":{"volumes":'"$nova_volumes"'}},
+    {"metadata":{"namespace":"kube-system","name":"kube-proxy-0"},"spec":{}},
+    {"metadata":{"namespace":"other","name":"other-0","labels":{"app.kubernetes.io/name":"glance-operator"}},"spec":{"volumes":[{"name":"metrics-certs","secret":{"secretName":"other-tls"}}]}},
+    {"metadata":{"namespace":"tenant","name":"tenant-0","labels":{"app.kubernetes.io/name":"tenant-app"}},"spec":{"volumes":[{"name":"metrics-certs","secret":{"secretName":"tenant-metrics-cert"}}]}},
+    {"metadata":{"namespace":"default","name":"ovn-operator-0","labels":{"app.kubernetes.io/name":"ovn-operator"}},"spec":{"volumes":[{"name":"metrics-certs","secret":{"secretName":"ovn-operator-metrics-cert"}}]}},
+    {"metadata":{"namespace":"tenant","name":"tenant-1","labels":{"app.kubernetes.io/name":"keystone-operator"}},"spec":{"volumes":[{"name":"metrics-certs","secret":{"secretName":"a/b-metrics-cert"}}]}},
+    {"metadata":{"namespace":"tenant","name":"tenant-2","labels":{"app.kubernetes.io/name":"keystone-operator"}},"spec":{"volumes":[{"name":"metrics-certs","secret":{"secretName":"--server=https://tenant.example/x-metrics-cert"}}]}},
+    {"metadata":{"namespace":"tenant","name":"tenant-3","labels":{"app.kubernetes.io/name":"keystone-operator"}},"spec":{"volumes":[{"name":"metrics-certs","secret":{"secretName":"x\ndefault injected-metrics-cert"}}]}},
+    {"metadata":{"namespace":"tenant","name":"tenant-4","labels":{"app.kubernetes.io/name":"keystone-operator"}},"spec":{"volumes":[{"name":"metrics-certs","secret":{"secretName":"'"$(printf '%064d' 0)"'-metrics-cert"}}]}}]}'
+  if [ "$KUBECTL_CLIENT_SECRET" = nokey ]; then client_key=''; fi
+  rule 'get secret keystone-operator-metrics-client-cert -n keystone-system -o json' \
+    --out '{"data":{"ca.crt":"Y2EtcGVt","tls.crt":"Y2VydC1wZW0="'"$client_key"'}}'
+  if [ "$KUBECTL_CLIENT_SECRET" = missing ]; then
+    refuse 'get secret keystone-operator-metrics-client-cert *' \
+      'Error from server (NotFound): secrets "keystone-operator-metrics-client-cert" not found'
+  elif [ "$KUBECTL_CLIENT_SECRET" = forbidden ]; then
+    refuse 'get secret keystone-operator-metrics-client-cert *' \
+      'Error from server (Forbidden): secrets "keystone-operator-metrics-client-cert" is forbidden'
+  fi
+  rule 'get secret nova-operator-metrics-client-cert -n nova-system -o json' \
+    --out '{"data":{"ca.crt":"bm92YS1jYQ==","tls.crt":"bm92YS1jZXJ0","tls.key":"bm92YS1rZXk="}}'
   rule 'get -f *' --out 'NAME                                     READY   STATUS
 user.openstack.k-orc.cloud/dizzy-soak     False   Waiting for Project/dizzy-soak to be ready'
   if [ -n "${KUBECTL_WAIT_RC:-}" ]; then
@@ -525,11 +575,11 @@ preflight_fails() {
   assert_contains "the overlay is applied" "$calls" "kubectl apply -k $OVERLAY/dizzy-soak"
   assert_contains "the identity is waited for" "$calls" \
     "kubectl wait -f $OVERLAY/dizzy-soak/identity.yaml --for=condition=Available --timeout=300s"
-  assert_eq "the password, the four objects and the Job are created in this order" \
-    "create secret generic dizzy-soak-user-password|apply -k|wait -f|create secret generic dizzy-soak-clouds|create configmap dizzy-soak-runner|create configmap dizzy-soak-scenario|create configmap dizzy-soak-config|create -f -" \
+  assert_eq "the password, the five objects and the Job are created in this order" \
+    "create secret generic dizzy-soak-user-password|apply -k|wait -f|create secret generic dizzy-soak-clouds|create secret generic dizzy-soak-operator-metrics|create configmap dizzy-soak-runner|create configmap dizzy-soak-scenario|create configmap dizzy-soak-config|create -f -" \
     "$(grep -oE '^kubectl (create secret generic [a-z-]+|create configmap [a-z-]+|apply -k|wait -f|create -f -)' "$STUB_DIR/calls.log" |
       sed 's/^kubectl //' | paste -sd '|' -)"
-  assert_eq "each object goes through a server-side apply, which copies nothing into an annotation" "4" \
+  assert_eq "each object goes through a server-side apply, which copies nothing into an annotation" "5" \
     "$(grep -c '^kubectl apply --server-side --force-conflicts -f -$' "$STUB_DIR/calls.log")"
 
   # The clouds.yaml.
@@ -554,6 +604,11 @@ preflight_fails() {
   assert_eq "and is gone after start" "false" \
     "$([[ -e "$(cat "$tmp/capture/dizzy-soak-clouds.clouds.yaml.path")" ]] && echo true || echo false)"
   assert_eq "no temporary file is left" "" "$(ls "$tmp/tmpdir")"
+
+  # No operator serves HTTPS, so the Secret of the client certificates is
+  # empty.
+  assert_eq "dizzy-soak-operator-metrics is created from an empty directory" "" \
+    "$(ls "$tmp/capture/dizzy-soak-operator-metrics.files")"
 
   # The runner, the scenario and the settings.
   assert_eq "the runner ConfigMap holds hack/dizzy-soak-runner.sh" "$(cat "$PROJECT_ROOT/hack/dizzy-soak-runner.sh")" \
@@ -625,6 +680,69 @@ preflight_fails() {
   run run_soak "$tmp" start -- KUBECTL_JOB=failed
   assert_eq "a second start creates the password Secret no second time" "1" \
     "$(grep -c 'create secret generic dizzy-soak-user-password' "$STUB_DIR/calls.log")"
+}
+
+@test "start copies the client certificate of every operator that serves HTTPS" {
+  local tmp files nova_files
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
+  files="$tmp/capture/dizzy-soak-operator-metrics.files"
+  nova_files="nova-system.nova-operator.ca.crt nova-system.nova-operator.tls.crt nova-system.nova-operator.tls.key"
+
+  new_case "$tmp"
+  run run_soak "$tmp" start -- KUBECTL_OPERATORS=https
+  assert_eq "start exits 0" "0" "$status"
+  assert_eq "the Secret holds the three files of each release and of no other pod" \
+    "keystone-system.keystone-operator.ca.crt keystone-system.keystone-operator.tls.crt keystone-system.keystone-operator.tls.key $nova_files" \
+    "$(cd "$files" && echo *)"
+  assert_eq "with the content of the client Secret of keystone-operator" "ca-pem cert-pem key-pem" \
+    "$(cd "$files" && cat ./keystone-*.ca.crt <(echo " ") ./keystone-*.tls.crt <(echo " ") ./keystone-*.tls.key | tr -d '\n')"
+  assert_eq "and of nova-operator" "nova-ca nova-cert nova-key" \
+    "$(cd "$files" && cat ./nova-*.ca.crt <(echo " ") ./nova-*.tls.crt <(echo " ") ./nova-*.tls.key | tr -d '\n')"
+  assert_not_contains "no Secret of a pod that is no operator is read" "$(stub_calls)" "tenant-metrics-client-cert"
+  assert_not_contains "no Secret of a namespace the soak leaves out is read" "$(stub_calls)" "ovn-operator-metrics-client-cert"
+  assert_not_contains "a secretName with a slash reaches no kubectl call" "$(stub_calls)" "a/b-metrics-client-cert"
+  assert_not_contains "nor does one that is an option of kubectl" "$(stub_calls)" "--server="
+  assert_not_contains "nor does the second line of one with a newline" "$(stub_calls)" "injected-metrics-client-cert"
+  assert_not_contains "nor does one longer than a chart makes it" "$(stub_calls)" "$(printf '%064d' 0)-metrics-client-cert"
+  assert_eq "the client Secret is read once for the two pods" "1" \
+    "$(grep -c 'get secret keystone-operator-metrics-client-cert' "$STUB_DIR/calls.log")"
+  assert_eq "no temporary file is left" "" "$(ls "$tmp/tmpdir")"
+
+  new_case "$tmp"
+  run run_soak "$tmp" start -- KUBECTL_OPERATORS=https DIZZY_SOAK_NAMESPACES="openstack nova-system"
+  assert_eq "start exits 0 with a list of namespaces" "0" "$status"
+  assert_eq "the Secret holds the release of a listed namespace alone" "$nova_files" "$(cd "$files" && echo *)"
+
+  new_case "$tmp"
+  run run_soak "$tmp" start -- KUBECTL_OPERATORS=https KUBECTL_CLIENT_SECRET=missing
+  assert_eq "a client Secret that does not exist stops no soak" "0" "$status"
+  assert_contains "it is logged with its name" "$(cat "$tmp/stdout")" \
+    "WARNING: the Secret keystone-system/keystone-operator-metrics-client-cert does not exist"
+  assert_eq "the Secret holds the other release" "$nova_files" "$(cd "$files" && echo *)"
+
+  new_case "$tmp"
+  run run_soak "$tmp" start -- KUBECTL_PODS_RC=1
+  assert_eq "a pod list kubectl cannot read exits 1" "1" "$status"
+  assert_eq "with the cause" "ERROR: cannot read the pods of the operators" "$(errors "$tmp")"
+  assert_eq "no temporary file is left after it" "" "$(ls "$tmp/tmpdir")"
+  assert_not_contains "no Job is created without the pod list" "$(stub_calls)" "create -f -"
+
+  new_case "$tmp"
+  run run_soak "$tmp" start -- KUBECTL_OPERATORS=https KUBECTL_CLIENT_SECRET=forbidden
+  assert_eq "a client Secret kubectl cannot read exits 1" "1" "$status"
+  assert_eq "with its name" \
+    "ERROR: cannot read the Secret keystone-system/keystone-operator-metrics-client-cert, the client certificate of the operator metrics" \
+    "$(errors "$tmp")"
+  assert_contains "and kubectl's message" "$(cat "$tmp/stdout")" "(Forbidden)"
+  assert_eq "no temporary file is left after it" "" "$(ls "$tmp/tmpdir")"
+  assert_not_contains "no Job is created" "$(stub_calls)" "create -f -"
+
+  new_case "$tmp"
+  run run_soak "$tmp" start -- KUBECTL_OPERATORS=https KUBECTL_CLIENT_SECRET=nokey
+  assert_eq "a client Secret without a key exits 1" "1" "$status"
+  assert_eq "with its name and the key" \
+    "ERROR: the Secret keystone-system/keystone-operator-metrics-client-cert holds no usable tls.key" "$(errors "$tmp")"
+  assert_not_contains "no Job is created for it" "$(stub_calls)" "create -f -"
 }
 
 @test "start stops on an identity K-ORC does not make Available and on a pod that does not run" {

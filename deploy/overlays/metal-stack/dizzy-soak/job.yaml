@@ -4,9 +4,9 @@
 
 # The Job of the dizzy soak, a template that the kustomization does not list.
 # hack/dizzy-soak.sh start creates it after it has applied the directory and
-# written the Secret and the three ConfigMaps the pod mounts. The dizzy image
-# carries the token DIZZY_VERSION in place of a tag: start replaces it with
-# the pin of hack/dizzy.sh, the one dizzy version of the repository.
+# written the two Secrets and the three ConfigMaps the pod reads. The dizzy
+# image carries the token DIZZY_VERSION in place of a tag: start replaces it
+# with the pin of hack/dizzy.sh, the one dizzy version of the repository.
 #
 # The init container copies the dizzy binary of the upstream image onto an
 # emptyDir. The container runner runs hack/dizzy-soak-runner.sh from the
@@ -17,6 +17,10 @@
 # nothing restarts it. The grace period of 540 seconds, below the 600 of the
 # teardown's TEARDOWN_TIMEOUT, is the time dizzy has to remove its resources
 # and the runner to write the report after a TERM.
+#
+# The Secret dizzy-soak-operator-metrics holds the client certificates the
+# runner scrapes the operators with. It is empty when no operator serves its
+# metrics over HTTPS.
 #
 # The runner's image is the kubectl release of the lab's Kubernetes minor,
 # with bash, jq, awk and tar; Renovate moves its patch release and digest.
@@ -88,6 +92,9 @@ spec:
             - name: clouds
               mountPath: /etc/openstack
               readOnly: true
+            - name: operator-metrics
+              mountPath: /etc/operator-metrics
+              readOnly: true
             - name: reports
               mountPath: /reports
       volumes:
@@ -111,6 +118,10 @@ spec:
                 path: clouds.yaml
               - key: ca.crt
                 path: ca.crt
+        - name: operator-metrics
+          secret:
+            secretName: dizzy-soak-operator-metrics
+            defaultMode: 0440
         - name: reports
           persistentVolumeClaim:
             claimName: dizzy-soak-reports

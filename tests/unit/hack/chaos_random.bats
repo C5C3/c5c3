@@ -750,8 +750,8 @@ STUB
     printf '%s\tflux-system\tsource-0\tmanager\t1\t%s\n' "$ts" "$(((50 + 8 * i) * 1048576))" >>"$p/usage.tsv"
     # keystone-operator-0 is a target whose heap climbs by 3 MiB a sample;
     # nova-operator-0 stays flat.
-    printf '%s\tkeystone-system\tkeystone-operator-0\t2026-01-01T00:00:00Z\t10.0.0.1\t8080\n' "$ts" >>"$p/operator-pods.tsv"
-    printf '%s\tnova-system\tnova-operator-0\t2026-01-01T00:00:00Z\t10.0.0.2\t8080\n' "$ts" >>"$p/operator-pods.tsv"
+    printf '%s\tkeystone-system\tkeystone-operator-0\t2026-01-01T00:00:00Z\t10.0.0.1\t8080\t-\n' "$ts" >>"$p/operator-pods.tsv"
+    printf '%s\tnova-system\tnova-operator-0\t2026-01-01T00:00:00Z\t10.0.0.2\t8080\t-\n' "$ts" >>"$p/operator-pods.tsv"
     printf '%s\tkeystone-system\tkeystone-operator-0\t300\t%s\t104857600\t1\n' "$ts" "$(((25 + 3 * i) * 1048576))" >>"$p/operators.tsv"
     printf '%s\tnova-system\tnova-operator-0\t280\t52428800\t104857600\t1\n' "$ts" >>"$p/operators.tsv"
   done

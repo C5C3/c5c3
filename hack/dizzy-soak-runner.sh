@@ -48,6 +48,11 @@ REPORTS_DIR="/reports"
 DIZZY_BIN="/tools/dizzy"
 SCENARIO_FILE="/scenario/scenario.yaml"
 CLOUDS_FILE="/etc/openstack/clouds.yaml"
+# The client certificates of the operators that serve their metrics over
+# HTTPS, as <namespace>.<fullname>.ca.crt, .tls.crt and .tls.key.
+# hack/dizzy-soak.sh start copies them, and the copy ends with the
+# certificates, which are valid for 30 days or more at that time.
+OPERATOR_METRICS_DIR="/etc/operator-metrics"
 # 512 MiB: a run of six hours writes a few MB, an unbounded one about 45 MB a
 # day on a cluster of 150 containers.
 MIN_FREE_KIB=524288
@@ -182,7 +187,10 @@ words_json() {
 # timestamp to platform/pod-samples.log, also when it lists no container.
 # It sets OPERATOR_PODS to one line per Running operator pod with a pod IP
 # and a container port named metrics: timestamp, namespace, pod, creation
-# time, pod IP and that port, and appends them to platform/operator-pods.tsv.
+# time, pod IP, that port and, for a pod that serves its metrics over HTTPS,
+# the <fullname> of its release, else -, and appends them to
+# platform/operator-pods.tsv. The <fullname> comes from the Secret
+# <fullname>-metrics-cert of the volume metrics-certs.
 # ---------------------------------------------------------------------------
 sample_pods() {
   local ts out err lines operators
@@ -219,7 +227,9 @@ sample_pods() {
           and ((.metadata.labels["app.kubernetes.io/name"] // "") | IN($operators[])))
       | ([.spec.containers[]?.ports[]? | select(.name == "metrics") | .containerPort] | first) as $port
       | select($port != null)
-      | [$ts, .metadata.namespace, .metadata.name, .metadata.creationTimestamp, .status.podIP, ($port | tostring)]
+      | ([.spec.volumes[]? | select(.name == "metrics-certs") | .secret.secretName // ""
+          | select(endswith("-metrics-cert")) | rtrimstr("-metrics-cert")] | first // "-") as $fullname
+      | [$ts, .metadata.namespace, .metadata.name, .metadata.creationTimestamp, .status.podIP, ($port | tostring), $fullname]
       | @tsv' 2>&1)"; then
     record_error pods "cannot parse the pod list: ${operators}"
     return 1
@@ -301,9 +311,13 @@ sample_usage() {
 }
 
 # ---------------------------------------------------------------------------
-# sample_operators — Fetch http://<pod IP>:<port>/metrics of every operator
-# pod of OPERATOR_PODS with curl and append one line per pod to
-# platform/operators.tsv: timestamp, namespace, pod, go_goroutines,
+# sample_operators — Fetch the metrics of every operator pod of OPERATOR_PODS
+# with curl and append one line per pod to platform/operators.tsv. A pod
+# without a <fullname> answers http://<pod IP>:<port>/metrics. One with it
+# serves HTTPS: curl connects to the pod IP, checks the certificate against
+# <fullname>.<namespace>.svc and presents the client certificate of the
+# release from OPERATOR_METRICS_DIR.
+# The line holds timestamp, namespace, pod, go_goroutines,
 # go_memstats_heap_inuse_bytes and process_resident_memory_bytes as whole
 # numbers, and the leader: 1 when the sum of leader_election_master_status
 # is above 0, 0 when it is 0, - without the gauge. A failed fetch, or a body
@@ -313,17 +327,25 @@ sample_usage() {
 # final sample scrapes every pod.
 # ---------------------------------------------------------------------------
 sample_operators() {
-  local ts ns pod ip port host body msg rc row
+  local ts ns pod ip port fullname host service files body msg rc row
+  local -a request
   [[ -n "${OPERATOR_PODS}" ]] || return 0
   ts="$(now)"
-  while IFS=$'\t' read -r _ ns pod _ ip port; do
+  while IFS=$'\t' read -r _ ns pod _ ip port fullname; do
     host="${ip}"
     if [[ "${ip}" == *:* ]]; then
       host="[${ip}]"
     fi
+    request=("http://${host}:${port}/metrics")
+    if [[ "${fullname}" != "-" ]]; then
+      service="${fullname}.${ns}.svc"
+      files="${OPERATOR_METRICS_DIR}/${ns}.${fullname}"
+      request=(--cacert "${files}.ca.crt" --cert "${files}.tls.crt" --key "${files}.tls.key"
+        --connect-to "${service}:${port}:${host}:${port}" "https://${service}:${port}/metrics")
+    fi
     body="$(mktemp "${TMPDIR:-/tmp}/dizzy-soak-metrics.XXXXXX")"
     msg="$(curl -sS --fail --connect-timeout "${OPERATOR_CONNECT_TIMEOUT}" --max-time "${OPERATOR_SCRAPE_TIMEOUT}" \
-      -o "${body}" "http://${host}:${port}/metrics" 2>&1)"
+      "${request[@]}" 2>&1 >"${body}")"
     rc=$?
     if ((rc != 0)); then
       record_error operators "${ns}/${pod}: ${msg:-curl exited ${rc}}"

@@ -127,9 +127,8 @@ teardown() {
 # otherwise an empty list, keystones one Keystone with a transition inside the
 # run.
 # df prints DF_FREE_KIB (default 10 GiB) as the available KiB.
-# curl copies CURL_METRICS (default operator-metrics.prom) to the file of its
-# -o; with CURL_RC non-empty it prints curl's refused connection to stderr and
-# exits 7.
+# curl prints CURL_METRICS (default operator-metrics.prom); with CURL_RC
+# non-empty it prints curl's refused connection to stderr and exits 7.
 # dizzy appends `<argv>` and the three settings of its environment to
 # $DIZZY_CALLS and, for chaos, runs FAKE_DIZZY_SECONDS (default 0) unless a
 # TERM comes, which it records in $DIZZY_SIGNALS and answers after a second
@@ -187,11 +186,7 @@ if [ -n "${CURL_RC:-}" ]; then
   echo "curl: (7) Failed to connect to 10.0.0.5 port 8080 after 0 ms: Couldn't connect to server" >&2
   exit 7
 fi
-while [ $# -gt 0 ]; do
-  if [ "$1" = "-o" ]; then cp "${CURL_METRICS:-$STUB_DIR/state/operator-metrics.prom}" "$2"; fi
-  shift
-done
-exit 0
+cat "${CURL_METRICS:-$STUB_DIR/state/operator-metrics.prom}"
 STUB
   stub_script --no-log dizzy <<'STUB'
 echo "dizzy $* | OS_CLIENT_CONFIG_FILE=${OS_CLIENT_CONFIG_FILE:-} OTEL_EXPORTER_OTLP_METRICS_ENDPOINT=${OTEL_EXPORTER_OTLP_METRICS_ENDPOINT:-} OTEL_METRIC_EXPORT_INTERVAL=${OTEL_METRIC_EXPORT_INTERVAL:-}" >>"$DIZZY_CALLS"
@@ -554,7 +549,7 @@ errors_of() {
   operator_sample "$tmp"
   pods="$tmp/run/platform/operator-pods.tsv"
   assert_eq "operator-pods.tsv holds the one operator pod" \
-    $'keystone-system\tkeystone-operator-0\t2026-01-01T00:00:00Z\t10.0.0.5\t8080' "$(cut -f 2- "$pods")"
+    $'keystone-system\tkeystone-operator-0\t2026-01-01T00:00:00Z\t10.0.0.5\t8080\t-' "$(cut -f 2- "$pods")"
   assert_eq "after the sample's timestamp" "1" \
     "$(grep -cE '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z'$'\t' "$pods")"
   assert_not_contains "a pod with another app.kubernetes.io/name is not listed" "$(cat "$pods")" "keystone-0"
@@ -562,8 +557,8 @@ errors_of() {
     $'keystone-system\tkeystone-operator-0\t152\t104857600\t157286400\t1' \
     "$(cut -f 2- "$tmp/run/platform/operators.tsv")"
   assert_eq "curl fetches the pod's metrics port directly, bounded by 3 seconds to connect and 10 in all" \
-    "curl -sS --fail --connect-timeout 3 --max-time 10 -o <file> http://10.0.0.5:8080/metrics" \
-    "$(stub_calls_matching '^curl ' | sed "s# -o $tmp/tmpdir/[^ ]* # -o <file> #")"
+    "curl -sS --fail --connect-timeout 3 --max-time 10 http://10.0.0.5:8080/metrics" \
+    "$(stub_calls_matching '^curl ')"
   assert_eq "the body goes to a temporary file that is removed" "" "$(ls -A "$tmp/tmpdir")"
   assert_eq "nothing is logged as an error" "" "$(cat "$tmp/run/platform/errors.log")"
 
@@ -669,6 +664,40 @@ errors_of() {
   assert_contains "an IPv6 pod IP is bracketed in the URL" "$(stub_calls_matching '^curl ')" " http://[fd00::5]:8080/metrics"
 }
 
+@test "an operator pod with the volume metrics-certs is scraped over HTTPS" {
+  local tmp pods files="/etc/operator-metrics/keystone-system.keystone-operator" service=keystone-operator.keystone-system.svc
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
+  new_case "$tmp"
+  pods="$tmp/run/platform/operator-pods.tsv"
+  local volume='.spec.volumes = [{name: "webhook-certs", secret: {secretName: "keystone-operator-webhook-cert"}},
+    {name: "metrics-certs", secret: {secretName: "keystone-operator-metrics-cert"}}]'
+
+  operator_pod_variant "$tmp" https "$volume"
+  operator_sample "$tmp" KUBECTL_PODS_FIRST="$tmp/https.json"
+  assert_eq "the seventh column names the release" "keystone-operator" "$(cut -f 7 "$pods")"
+  assert_eq "curl connects to the pod IP, checks the Service name and presents the client certificate" \
+    "curl -sS --fail --connect-timeout 3 --max-time 10 --cacert $files.ca.crt --cert $files.tls.crt --key $files.tls.key --connect-to $service:8080:10.0.0.5:8080 https://$service:8080/metrics" \
+    "$(stub_calls_matching '^curl ')"
+  assert_eq "operators.tsv gains its line" $'keystone-system\tkeystone-operator-0\t152\t104857600\t157286400\t1' \
+    "$(cut -f 2- "$tmp/run/platform/operators.tsv")"
+
+  operator_pod_variant "$tmp" https-ipv6 "$volume | .status.podIP = \"fd00::5\""
+  operator_sample "$tmp" KUBECTL_PODS_FIRST="$tmp/https-ipv6.json"
+  assert_contains "an IPv6 pod IP is bracketed in --connect-to" "$(stub_calls_matching '^curl ')" \
+    " --connect-to $service:8080:[fd00::5]:8080 https://$service:8080/metrics"
+
+  operator_sample "$tmp" KUBECTL_PODS_FIRST="$tmp/https.json" CURL_RC=1
+  assert_eq "a failed scrape writes no line" "" "$(cat "$tmp/run/platform/operators.tsv")"
+  assert_contains "and logs curl's message" "$(errors_of "$tmp")" \
+    "operators: keystone-system/keystone-operator-0: curl: (7) Failed to connect"
+
+  # A volume of that name from a Secret of another chart.
+  operator_pod_variant "$tmp" other '.spec.volumes = [{name: "metrics-certs", secret: {secretName: "other-tls"}}]'
+  operator_sample "$tmp" KUBECTL_PODS_FIRST="$tmp/other.json"
+  assert_eq "a Secret that is not <fullname>-metrics-cert names no release" "-" "$(cut -f 7 "$pods")"
+  assert_contains "and the pod is scraped over HTTP" "$(stub_calls_matching '^curl ')" " http://10.0.0.5:8080/metrics"
+}
+
 @test "OPERATOR_NAMES names every operator chart" {
   local charts listed
   charts="$(awk '/^name:/ { print $2 }' "$PROJECT_ROOT"/operators/*/helm/*-operator/Chart.yaml | sort)"
@@ -696,7 +725,7 @@ leak_case() {
 # operator_pod <tmp> <namespace/pod> [created] — List the pod in
 # operator-pods.tsv, created at [created] (default before the run).
 operator_pod() {
-  printf '2026-01-02T00:00:00Z\t%s\t%s\t%s\t10.0.0.5\t8080\n' "${2%/*}" "${2#*/}" "${3:-2026-01-01T00:00:00Z}" \
+  printf '2026-01-02T00:00:00Z\t%s\t%s\t%s\t10.0.0.5\t8080\t-\n' "${2%/*}" "${2#*/}" "${3:-2026-01-01T00:00:00Z}" \
     >>"$1/run/platform/operator-pods.tsv"
 }
 
