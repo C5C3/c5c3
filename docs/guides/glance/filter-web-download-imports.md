@@ -254,8 +254,8 @@ import task instead of as the synchronous `400` above. Use an administrator
 token to find and inspect the failed task:
 
 ```bash
-openstack image task list --type import --status failure
-openstack image task show <task-id>
+openstack --insecure image task list --type import --status failure
+openstack --insecure image task show <task-id>
 ```
 
 Clean up:

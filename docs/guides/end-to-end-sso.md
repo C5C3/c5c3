@@ -331,10 +331,12 @@ directly after enumerating every domain your users live in.
 
 LDAP authentication alone is not enough to get a scoped token: a fresh domain
 carries no role assignments, and Keystone answers `401` for a scope the user
-holds no role on. Grant the role before asking users to log in:
+holds no role on. Grant the role before asking users to log in. `--insecure`
+accepts the self-signed certificate of the devstack's Gateway; leave it out for
+an endpoint whose certificate your client trusts:
 
 ```bash
-openstack role add --domain corp --user alice --user-domain corp member
+openstack --insecure role add --domain corp --user alice --user-domain corp member
 ```
 
 A `403` on `/project/` right after login is expected on this devstack. The

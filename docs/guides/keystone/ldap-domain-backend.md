@@ -174,13 +174,15 @@ credentials change.
 Use the admin credentials from the Quick Start to list users and grant
 `professor` the `member` role on the LDAP domain. The role assignment is stored
 in SQL and does not modify LDAP. A domain-scoped token requires a role
-assignment on that domain.
+assignment on that domain. `--insecure` accepts the self-signed certificate of
+the devstack's Gateway; leave it out for an endpoint whose certificate your
+client trusts.
 
 ```bash
 # List the LDAP-backed users through the Keystone API (admin credentials):
-openstack user list --domain planetexpress
+openstack --insecure user list --domain planetexpress
 
-openstack role add --user professor --user-domain planetexpress \
+openstack --insecure role add --user professor --user-domain planetexpress \
   --domain planetexpress member
 
 # Issue a token as an LDAP user (docker-test-openldap seeds password == uid):
@@ -188,7 +190,7 @@ openstack role add --user professor --user-domain planetexpress \
   # Clear inherited project/system scope without changing the admin shell:
   unset OS_PROJECT_ID OS_PROJECT_NAME OS_PROJECT_DOMAIN_ID OS_PROJECT_DOMAIN_NAME
   unset OS_SYSTEM_SCOPE
-  openstack --os-username professor --os-password professor \
+  openstack --insecure --os-username professor --os-password professor \
     --os-user-domain-name planetexpress \
     --os-domain-name planetexpress token issue
 )
