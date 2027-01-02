@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The node-reachability addon: agents that find a node with partly broken
+# pod-to-pod connections, and a controller that takes the control plane off it.
+# docs/reference/infrastructure/node-reachability.md describes both.
+#
+# The Service and the ServiceMonitor of the metrics are in monitoring/, a
+# kustomization of their own, so this one applies on a cluster without the CRDs
+# of the Prometheus Operator.
+#
+# An installation pins the image in its own kustomization:
+#
+#   images:
+#     - name: ghcr.io/c5c3/c5c3-operator
+#       newTag: <version>
+
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - namespace.yaml
+  - rbac.yaml
+  - admission-policies.yaml
+  - agents.yaml
+  - controller.yaml

@@ -657,6 +657,8 @@ bases it lists under `resources`.
 | `deploy/bases/infrastructure` | `deploy/bases/tls`, `deploy/bases/eso-store` | a person, once the operators have installed their CRDs |
 | `deploy/bases/messaging` | none | included by environment overlays; shared definitions |
 | `deploy/bases/nfs` | none | included by environment overlays; shared definitions |
+| `deploy/bases/node-reachability` | none | included by environment overlays; shared definitions |
+| `deploy/bases/node-reachability/monitoring` | none | included by environment overlays; the Service and ServiceMonitor of the addon |
 | `deploy/bases/operators` | `deploy/bases/operators/sources`, `deploy/bases/operators/releases` | Flux after its controllers/APIs exist; owns namespaces, sources and operator reconciliation objects |
 | `deploy/bases/operators/releases` | none | included by the operator base; controller releases only |
 | `deploy/bases/operators/sources` | none | included by the operator base; canonical source catalog |
@@ -680,6 +682,7 @@ bases it lists under `resources`.
 | `deploy/overlays/kind/messaging` | `deploy/bases/messaging` | after the apply of Step 5 under `WITH_MESSAGING=true`, in both cluster modes |
 | `deploy/overlays/kind/metrics-server` | none | Step 3 under `WITH_METRICS_SERVER=true` or `WITH_VPA=true`, in kind mode only |
 | `deploy/overlays/kind/nfs` | `deploy/bases/nfs` | Step 3 under `WITH_NFS=true` |
+| `deploy/overlays/kind/node-reachability` | `deploy/bases/node-reachability`, `deploy/bases/node-reachability/monitoring` | after the apply of Step 5 under `WITH_NODE_REACHABILITY=true` |
 | `deploy/overlays/kind/prometheus` | `deploy/bases/prometheus` | direct consumers that need the Namespace; included by `prometheus-managed` |
 | `deploy/overlays/kind/prometheus-managed` | `deploy/bases/prometheus` | Step 3 under `WITH_PROMETHEUS=true`, leaving Namespace ownership to the base |
 | `deploy/overlays/kind/vpa` | none | Step 3 under `WITH_VPA=true`, in kind mode only |
@@ -696,6 +699,7 @@ bases it lists under `resources`.
 | `deploy/overlays/metal-stack/infrastructure` | `deploy/bases/devstack/infrastructure` | Step 5 under `EXTERNAL_CLUSTER=true` |
 | `deploy/overlays/metal-stack/migration-ports` | none | a person, and as the base of `hypervisor/` |
 | `deploy/overlays/metal-stack/nfs` | `deploy/bases/nfs` | Step 3 under `EXTERNAL_CLUSTER=true` and `WITH_NFS=true` |
+| `deploy/overlays/metal-stack/node-reachability` | `deploy/bases/node-reachability`, `deploy/bases/node-reachability/monitoring` | after the apply of Step 5 under `EXTERNAL_CLUSTER=true` and `WITH_NODE_REACHABILITY=true` |
 | `deploy/overlays/metal-stack/probe` | none | a person ([Node probe](infrastructure-manifests.md#node-probe)) |
 | `deploy/overlays/metal-stack/prometheus` | `deploy/bases/prometheus` | Step 3 under `EXTERNAL_CLUSTER=true` and `WITH_PROMETHEUS=true` |
 

@@ -1,0 +1,105 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# What RBAC cannot express about the writes of the two commands. Both policies
+# look at one ServiceAccount each and never at anybody else's request.
+
+# An agent writes the report named like its own pod and no other, so the agents
+# of one node cannot speak for another node. The API server puts the name of the
+# pod into the request when the token is bound to one, as every projected token
+# is.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: node-reachability-agent-own-report
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["configmaps"]
+  matchConditions:
+    - name: agent
+      expression: request.userInfo.username == 'system:serviceaccount:node-reachability-system:node-reachability-agent'
+  validations:
+    - expression: >-
+        request.userInfo.?extra[?'authentication.kubernetes.io/pod-name'].orValue([]) == [object.metadata.name]
+      message: an agent writes only the report named like its own pod
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: node-reachability-agent-own-report
+spec:
+  policyName: node-reachability-agent-own-report
+  validationActions: [Deny]
+---
+# patch on nodes is enough to lift the taint of the control plane. This policy
+# leaves the controller the cordon, its two labels and its condition. It names
+# every other field of the status, and one that a later Kubernetes adds stays
+# open until it is named here.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: node-reachability-controller-node-writes
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["nodes", "nodes/status"]
+  matchConditions:
+    - name: controller
+      expression: request.userInfo.username == 'system:serviceaccount:node-reachability-system:node-reachability-controller'
+  variables:
+    - name: own
+      expression: "['openstack.c5c3.io/peers-unreachable', 'node.kubernetes.io/exclude-from-external-load-balancers']"
+    - name: newLabels
+      expression: object.metadata.?labels.orValue({})
+    - name: oldLabels
+      expression: oldObject.metadata.?labels.orValue({})
+  validations:
+    - expression: >-
+        variables.newLabels.all(k, k in variables.own ||
+        (k in variables.oldLabels && variables.oldLabels[k] == variables.newLabels[k])) &&
+        variables.oldLabels.all(k, k in variables.own || k in variables.newLabels)
+      message: the node-reachability controller changes no label but its own two
+    - expression: >-
+        object.metadata.?annotations == oldObject.metadata.?annotations &&
+        object.metadata.?finalizers == oldObject.metadata.?finalizers &&
+        object.metadata.?ownerReferences == oldObject.metadata.?ownerReferences &&
+        object.spec.?taints == oldObject.spec.?taints &&
+        object.spec.?providerID == oldObject.spec.?providerID &&
+        object.spec.?podCIDR == oldObject.spec.?podCIDR &&
+        object.spec.?podCIDRs == oldObject.spec.?podCIDRs
+      message: the node-reachability controller changes nothing of a Node's metadata and spec but the cordon
+    - expression: >-
+        object.status.?conditions.orValue([]).filter(c, c.type != 'openstack.c5c3.io/PeersUnreachable') ==
+        oldObject.status.?conditions.orValue([]).filter(c, c.type != 'openstack.c5c3.io/PeersUnreachable') &&
+        object.status.?addresses == oldObject.status.?addresses &&
+        object.status.?daemonEndpoints == oldObject.status.?daemonEndpoints &&
+        object.status.?capacity == oldObject.status.?capacity &&
+        object.status.?allocatable == oldObject.status.?allocatable &&
+        object.status.?phase == oldObject.status.?phase &&
+        object.status.?nodeInfo == oldObject.status.?nodeInfo &&
+        object.status.?images == oldObject.status.?images &&
+        object.status.?volumesInUse == oldObject.status.?volumesInUse &&
+        object.status.?volumesAttached == oldObject.status.?volumesAttached &&
+        object.status.?config == oldObject.status.?config &&
+        object.status.?runtimeHandlers == oldObject.status.?runtimeHandlers &&
+        object.status.?features == oldObject.status.?features &&
+        object.status.?declaredFeatures == oldObject.status.?declaredFeatures
+      message: the node-reachability controller changes nothing of a Node's status but its own condition
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: node-reachability-controller-node-writes
+spec:
+  policyName: node-reachability-controller-node-writes
+  validationActions: [Deny]

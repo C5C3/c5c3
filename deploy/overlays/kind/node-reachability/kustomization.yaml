@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The node-reachability addon on kind, with its scrape target.
+# hack/deploy-infra.sh applies it under WITH_NODE_REACHABILITY=true.
+
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../../bases/node-reachability
+  - ../../../bases/node-reachability/monitoring
