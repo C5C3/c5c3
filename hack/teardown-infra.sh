@@ -205,14 +205,15 @@ resume_installed_flux_objects() {
 # stack_namespaces — The namespaces the stack creates, one per line: every
 # Namespace of deploy/bases/operators/namespaces.yaml, the two the kind base files
 # declare (envoy-gateway-system, headlamp-system), chaos-mesh and dizzy, which
-# the opt-in Chaos Mesh and dizzy overlays declare, rook-ceph, which the lab's
+# the opt-in Chaos Mesh and dizzy overlays declare, node-reachability-system,
+# which deploy/bases/node-reachability declares, rook-ceph, which the lab's
 # Ceph overlay declares, and flux-system. No other namespace is ever deleted.
 # Fails when yq cannot read the file.
 # ---------------------------------------------------------------------------
 stack_namespaces() {
   yq -N -r 'select(.kind == "Namespace") | .metadata.name' \
     "${REPO_ROOT}/deploy/bases/operators/namespaces.yaml" || return 1
-  printf '%s\n' envoy-gateway-system headlamp-system chaos-mesh dizzy rook-ceph flux-system
+  printf '%s\n' envoy-gateway-system headlamp-system chaos-mesh dizzy node-reachability-system rook-ceph flux-system
 }
 
 # ---------------------------------------------------------------------------
@@ -664,7 +665,60 @@ unseal_openbao() {
 }
 
 # ---------------------------------------------------------------------------
-# teardown_chaos_mesh — The first step of teardown_external_cluster, before
+# teardown_node_reachability — The first step of teardown_external_cluster:
+# remove the node-reachability/ of the overlay, which hack/deploy-infra.sh
+# applies under WITH_NODE_REACHABILITY=true, and clear the nodes. It runs
+# before everything else, because its controller would cordon a node and evict
+# pods while the later steps wait for finalizers. A no-op unless
+# ${OVERLAY_ROOT}/node-reachability/kustomization.yaml exists.
+#   1. the render without its Namespace, which step 7 deletes with the other
+#      stack namespaces. The ClusterRole goes with it, so a controller pod that
+#      still terminates writes to no Node any more. A render that fails exits 1
+#      before the delete;
+#   2. the nodes. They belong to the platform and stay, so each is left as the
+#      addon found it: the cordon goes where the controller set it (its label
+#      has the value cordoned), the exclusion from external load balancing where
+#      it has the value of the controller, then the label and the condition. The
+#      label goes after the cordon, which is found by it, so a second run
+#      finishes what a first one did not.
+# On a cluster that never had the addon, no selector matches a node and nothing
+# is written.
+# ---------------------------------------------------------------------------
+teardown_node_reachability() {
+  if [[ ! -f "${OVERLAY_ROOT}/node-reachability/kustomization.yaml" ]]; then
+    return 0
+  fi
+
+  local render
+  if ! render="$(kubectl kustomize "${OVERLAY_ROOT}/node-reachability")"; then
+    log "ERROR: cannot render ${OVERLAY_ROOT}/node-reachability (kustomize's error is above)."
+    exit 1
+  fi
+  printf '%s\n' "${render}" |
+    yq 'select(.kind != "Namespace")' |
+    delete_and_wait "the node-reachability overlay (agents, controller, rights and policies)" -f -
+
+  log "Removing the cordon, the labels and the condition of the node-reachability controller from the nodes..."
+  kubectl uncordon -l openstack.c5c3.io/peers-unreachable=cordoned >/dev/null
+  kubectl label nodes -l node.kubernetes.io/exclude-from-external-load-balancers=peers-unreachable \
+    node.kubernetes.io/exclude-from-external-load-balancers- >/dev/null
+  kubectl label nodes -l openstack.c5c3.io/peers-unreachable openstack.c5c3.io/peers-unreachable- >/dev/null
+
+  local nodes node
+  if ! nodes="$(kubectl get nodes -o json |
+    yq -r '.items[] | select((.status.conditions // []) | any_c(.type == "openstack.c5c3.io/PeersUnreachable")) | .metadata.name')"; then
+    log "ERROR: cannot read the conditions of the nodes (the error is above)."
+    exit 1
+  fi
+  while IFS= read -r node; do
+    [[ -n "${node}" ]] || continue
+    kubectl patch node "${node}" --subresource=status --type strategic \
+      -p '{"status":{"conditions":[{"type":"openstack.c5c3.io/PeersUnreachable","$patch":"delete"}]}}' >/dev/null
+  done <<<"${nodes}"
+}
+
+# ---------------------------------------------------------------------------
+# teardown_chaos_mesh — The second step of teardown_external_cluster, before
 # step 0: release every Chaos Mesh fault and remove the overlay's chaos-mesh/,
 # which hack/deploy-infra.sh applies under WITH_CHAOS_MESH=true. It runs while
 # chaos-controller-manager, chaos-daemon and the helm-controller still run. A
@@ -1429,7 +1483,9 @@ teardown_dizzy() {
 # The order makes every finalizer run while the controller that clears it still
 # exists. Before any delete, a sealed shared OpenBao is unsealed
 # (unseal_openbao), since the ESO finalizers of steps 1 and 2 go through it.
-# First, when the overlay has chaos-mesh/, Chaos Mesh goes
+# First, when the overlay has node-reachability/, that addon goes
+# (teardown_node_reachability), and the nodes lose what its controller wrote.
+# Then, when the overlay has chaos-mesh/, Chaos Mesh goes
 # (teardown_chaos_mesh): its schedules and workflows, then its experiments,
 # while chaos-controller-manager still releases their faults, then the overlay
 # without its Namespace, so the helm-controller uninstalls the chart. Next,
@@ -1489,12 +1545,12 @@ teardown_dizzy() {
 #      chart is uninstalled;
 #   5. the FluxInstance, so the flux-operator uninstalls the toolkit;
 #   6. the flux-system namespace and the flux-operator's cluster-scoped RBAC;
-#   7. the stack namespaces (stack_namespaces), by name, chaos-mesh, dizzy and
-#      rook-ceph among them, then the objects of STACK_CHART_OBJECT_KINDS whose
-#      helm.toolkit.fluxcd.io/namespace label names one of them: Helm hook
-#      objects, which no uninstall removes, then the two Leases
-#      cert-manager's leader election leaves in kube-system, once no
-#      cert-manager pod is left to renew them;
+#   7. the stack namespaces (stack_namespaces), by name, chaos-mesh, dizzy,
+#      node-reachability-system and rook-ceph among them, then the objects of
+#      STACK_CHART_OBJECT_KINDS whose helm.toolkit.fluxcd.io/namespace label
+#      names one of them: Helm hook objects, which no uninstall removes, then
+#      the two Leases cert-manager's leader election leaves in kube-system, once
+#      no cert-manager pod is left to renew them;
 #   8. the CRDs of STACK_CRD_GROUPS, chaos-mesh.org and the groups of the
 #      rook-ceph chart among them.
 # It ends with the count of stack CRDs, stack namespaces and cluster-scoped
@@ -1545,6 +1601,10 @@ teardown_external_cluster() {
   # OpenBao, before the first delete: the ESO finalizers of steps 1 and 2 go
   # through it.
   unseal_openbao
+
+  # node-reachability, before anything else is deleted: its controller must not
+  # cordon and evict during the steps below.
+  teardown_node_reachability
 
   # Chaos Mesh, before step 0: every fault is released while its controller
   # runs.
