@@ -5,19 +5,21 @@
 
 # Node faults of the multinode chaos leg: the commands that prepare its kind
 # cluster of one control-plane node and two workers
-# (hack/kind-config-multinode.yaml), and that kill, freeze and restore a
-# worker.
+# (hack/kind-config-multinode.yaml), and that kill, freeze, half disconnect and
+# restore a worker.
 #
 # A kind node is a Docker container on the runner, so a node fault is a
-# runner-side docker call and no Chaos Mesh resource. Its blast radius is one
-# whole worker: every pod on it, its kubelet, kindnet, kube-proxy and
-# chaos-daemon. The control-plane node is never faulted; it runs the API
+# runner-side docker call and no Chaos Mesh resource. The blast radius of a kill
+# and a pause is one whole worker: every pod on it, its kubelet, kindnet,
+# kube-proxy and chaos-daemon. An uplink loss hits the pods alone. The
+# control-plane node is never faulted; it runs the API
 # server and, on this leg, every singleton of the stack.
 #
 # Usage:
 #   nodes.sh prepare
 #   nodes.sh victim | survivor
 #   nodes.sh kill <node> | pause <node>
+#   nodes.sh uplink-loss <node> [<seed>]
 #   nodes.sh restore <node>
 #   nodes.sh restore-all
 #   nodes.sh zones | zones-clear
@@ -36,10 +38,21 @@
 #              back from a kill, hence the first wait.
 # pause        The same with docker pause: the node's processes freeze, and its
 #              kernel still answers ICMP and completes TCP handshakes.
-# restore      Unpauses a paused container, starts an exited one, leaves a
-#              running one alone, and waits for Ready=True.
+# uplink-loss  Waits for Ready=True and adds the nftables table
+#              chaos_uplink to the node, which drops what its pods send to
+#              other nodes for half of the address pairs, as a broken link
+#              behind a hash over source and destination address does. Half
+#              of the connections between a pod of the node and a pod elsewhere
+#              time out, in both directions and always the same ones. The
+#              kubelet sends from the host network, so the node stays Ready.
+#              <seed>, a decimal or 0x number, picks the pairs (0x1); a second
+#              call replaces the rule. Needs the kernel module nft_hash on the
+#              host of the kind node.
+# restore      Unpauses a paused container, starts an exited one, lifts the
+#              uplink loss of a running one, and waits for Ready=True.
 # restore-all  Prints the Docker state and the Ready condition of every
-#              worker and restores each one that is not running and Ready.
+#              worker, lifts the uplink loss of each running one and restores
+#              each one that is not running and Ready.
 #              Exits 0 when every worker ends Ready, and 1 when the workers
 #              cannot be listed.
 # zones        Labels every node topology.kubernetes.io/zone=chaos-zone-<n>,
@@ -48,15 +61,16 @@
 # open         Uncordons both workers.
 # close        Cordons both workers, or the one named.
 #
-# kill, pause and restore are the only commands that touch a container. They
-# refuse, with exit 1 and "refusing to fault <node>: <reason>" and before any
+# kill, pause, uplink-loss, restore and restore-all are the only commands that
+# touch a container. They refuse, with exit 1 and "refusing to fault <node>: <reason>" and before any
 # other docker call, a name whose container carries no io.x-k8s.kind.cluster
 # label, the control-plane node, and a name that is no worker Node of the
 # cluster. The script holds a docker kill on a runner that is reused between
 # jobs, and this guard is its trust boundary. A usage error exits 2.
 #
 # Environment overrides:
-#   CHAOS_NODES_FAULT_SECONDS    the Ready waits of kill and pause (120)
+#   CHAOS_NODES_FAULT_SECONDS    the Ready waits of kill, pause and
+#                                uplink-loss (120)
 #   CHAOS_NODES_RESTORE_SECONDS  the Ready wait of restore (300)
 #   CHAOS_NODES_PREPARE_SECONDS  how long prepare waits for the nodes (300)
 #   CHAOS_NODES_POLL_SECONDS     the poll interval of every wait (5)
@@ -80,6 +94,7 @@ usage() {
   echo "usage: nodes.sh prepare" >&2
   echo "       nodes.sh victim|survivor" >&2
   echo "       nodes.sh kill|pause|restore <node>" >&2
+  echo "       nodes.sh uplink-loss <node> [<seed>]" >&2
   echo "       nodes.sh restore-all" >&2
   echo "       nodes.sh zones|zones-clear" >&2
   echo "       nodes.sh open|close [<node>]" >&2
@@ -236,6 +251,46 @@ cmd_fault() {
   esac
 }
 
+# The nftables commands that remove the table of uplink-loss. The add in front
+# makes the delete pass on a node that has none.
+LIFT_UPLINK_LOSS="add table ip chaos_uplink
+delete table ip chaos_uplink"
+
+# lift_uplink_loss <node>: remove the table of uplink-loss from the node.
+lift_uplink_loss() {
+  local err
+  err="$(docker exec -i "$1" nft -f - 2>&1 <<<"$LIFT_UPLINK_LOSS")" || {
+    echo "FAIL: removing the uplink loss of $1 failed: ${err}"
+    return 1
+  }
+}
+
+# cmd_uplink_loss <node> [<seed>]
+cmd_uplink_loss() {
+  local node="${1:-}" seed="${2-0x1}" rules err
+  [ -n "$node" ] && [ $# -le 2 ] && [[ "$seed" =~ ^(0x[0-9a-fA-F]+|[0-9]+)$ ]] || usage
+  guard "$node" || exit 1
+  if ! wait_ready "$node" True "$FAULT_SECONDS"; then
+    echo "FAIL: ${node} is not Ready within ${FAULT_SECONDS}s (Ready ${LAST_READY:-unknown}), so it is not faulted"
+    exit 1
+  fi
+  # A pod reaches another node through the forward hook and eth0. What the node
+  # itself sends passes the output hook, which this chain does not touch.
+  rules="${LIFT_UPLINK_LOSS}
+table ip chaos_uplink {
+  chain out {
+    type filter hook forward priority -10; policy accept;
+    oifname \"eth0\" jhash ip saddr . ip daddr mod 2 seed ${seed} == 0 counter drop
+  }
+}"
+  err="$(docker exec -i "$node" nft -f - 2>&1 <<<"$rules")" || {
+    echo "FAIL: nft on ${node} refused the uplink loss: ${err}"
+    echo "      Its rule hashes the addresses, which needs the kernel module nft_hash: sudo modprobe nft_hash"
+    exit 1
+  }
+  echo "UPLINK LOSS on ${node}: half of the address pairs of its pods lose their packets to other nodes (seed ${seed})"
+}
+
 # restore_node <node>: bring the container back and wait for Ready; returns 1
 # with the reason printed.
 restore_node() {
@@ -251,7 +306,7 @@ restore_node() {
       echo "FAIL: docker start ${node} failed: ${err}"
       return 1
     } ;;
-    running) ;;
+    running) lift_uplink_loss "$node" || return 1 ;;
     *)
       echo "FAIL: ${node} is in Docker state ${state}, which restore cannot bring back"
       return 1
@@ -285,6 +340,8 @@ cmd_restore_all() {
     echo "${node} docker=${state} ready=${ready:-unknown}"
     if [ "$state" != running ] || [ "$ready" != True ]; then
       restore_node "$node" || failed=1
+    elif ! guard "$node" || ! lift_uplink_loss "$node"; then
+      failed=1
     fi
   done
   if [ "$failed" -ne 0 ]; then
@@ -348,6 +405,7 @@ case "$command" in
   victim) cmd_pick 1 "$@" ;;
   survivor) cmd_pick 2 "$@" ;;
   kill | pause) cmd_fault "$command" "$@" ;;
+  uplink-loss) cmd_uplink_loss "$@" ;;
   restore) cmd_restore "$@" ;;
   restore-all) cmd_restore_all "$@" ;;
   zones) cmd_zones "$@" ;;
