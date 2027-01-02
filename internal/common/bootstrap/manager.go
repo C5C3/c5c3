@@ -20,7 +20,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
-	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	mcmanager "sigs.k8s.io/multicluster-runtime/pkg/manager"
 	mcruntime "sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 
@@ -254,6 +253,8 @@ func zapOptions() zap.Options {
 // separate from manager construction so each can be tested in isolation.
 type runOptions struct {
 	metricsAddr              string
+	metricsCertDir           string
+	metricsAcceptClearText   bool
 	probeAddr                string
 	enableLeaderElection     bool
 	enableWebhooks           bool
@@ -279,6 +280,13 @@ func parseRunOptions(cfg ManagerConfig, args []string) (runOptions, error) {
 	var o runOptions
 	fs.StringVar(&o.metricsAddr, "metrics-bind-address", ":8080",
 		"The address the metric endpoint binds to.")
+	fs.StringVar(&o.metricsCertDir, "metrics-cert-dir", "",
+		"Directory with tls.crt, tls.key and ca.crt of the metric endpoint. "+
+			"If set, the endpoint serves HTTPS and requires a client certificate "+
+			"signed by ca.crt. Empty serves HTTP.")
+	fs.BoolVar(&o.metricsAcceptClearText, "metrics-accept-clear-text", false,
+		"Serve HTTP beside HTTPS on the metric endpoint, without authentication "+
+			"for HTTP. Requires --metrics-cert-dir.")
 	fs.StringVar(&o.probeAddr, "health-probe-bind-address", ":8081",
 		"The address the probe endpoint binds to.")
 	fs.BoolVar(&o.enableLeaderElection, "leader-elect", false,
@@ -334,6 +342,11 @@ func parseRunOptions(cfg ManagerConfig, args []string) (runOptions, error) {
 		err := fmt.Errorf("invalid --default-image-pull-policy %q: must be one of Always, IfNotPresent, Never", v)
 		// The caller's logger does not exist yet, so print the error the way
 		// the flag package prints its own parse errors.
+		_, _ = fmt.Fprintln(fs.Output(), err)
+		return runOptions{}, err
+	}
+	if o.metricsAcceptClearText && o.metricsCertDir == "" {
+		err := errors.New("--metrics-accept-clear-text requires --metrics-cert-dir")
 		_, _ = fmt.Fprintln(fs.Output(), err)
 		return runOptions{}, err
 	}
@@ -405,18 +418,27 @@ func run(cfg ManagerConfig, opts runOptions) (err error) {
 		provider = clusters
 	}
 
+	metricsOptions, metricsRunnables, err := metricsEndpoint(opts)
+	if err != nil {
+		return fmt.Errorf("unable to set up metrics endpoint: %w", err)
+	}
+
 	mgr, err := mcmanager.New(ctrl.GetConfigOrDie(), provider, ctrl.Options{
-		Scheme: cfg.Scheme,
-		Cache:  localCacheOptions(cfg, opts.syncPeriod, opts.namespace, clustersNamespace),
-		Metrics: metricsserver.Options{
-			BindAddress: opts.metricsAddr,
-		},
+		Scheme:                 cfg.Scheme,
+		Cache:                  localCacheOptions(cfg, opts.syncPeriod, opts.namespace, clustersNamespace),
+		Metrics:                metricsOptions,
 		HealthProbeBindAddress: opts.probeAddr,
 		LeaderElection:         leaderElectionEnabled(opts),
 		LeaderElectionID:       cfg.LeaderElectionID,
 	})
 	if err != nil {
 		return fmt.Errorf("unable to start manager: %w", err)
+	}
+
+	for _, r := range metricsRunnables {
+		if err := mgr.GetLocalManager().Add(r); err != nil {
+			return fmt.Errorf("unable to add metrics server: %w", err)
+		}
 	}
 
 	// GOCOVERDIR is set only on the coverage-instrumented images of the e2e

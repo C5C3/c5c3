@@ -105,6 +105,10 @@ func TestParseRunOptions_defaults(t *testing.T) {
 	if opts.metricsAddr != ":8080" {
 		t.Fatalf("metricsAddr = %q, want :8080", opts.metricsAddr)
 	}
+	if opts.metricsCertDir != "" || opts.metricsAcceptClearText {
+		t.Fatalf("metricsCertDir, metricsAcceptClearText = %q, %t, want the metrics over HTTP",
+			opts.metricsCertDir, opts.metricsAcceptClearText)
+	}
 	if opts.probeAddr != ":8081" {
 		t.Fatalf("probeAddr = %q, want :8081", opts.probeAddr)
 	}
@@ -297,6 +301,38 @@ func TestParseRunOptions_noControllersNoWebhooks(t *testing.T) {
 	}
 }
 
+// TestParseRunOptions_metricsClearTextWithoutCertDir verifies that the clear-text
+// flag alone is refused: the endpoint would serve HTTP only, where the flag
+// promises HTTPS beside it. The error is printed, because the caller has no
+// logger yet.
+func TestParseRunOptions_metricsClearTextWithoutCertDir(t *testing.T) {
+	cfg := ManagerConfig{Scheme: runtime.NewScheme(), LeaderElectionID: "test.c5c3.io"}
+	const want = "--metrics-accept-clear-text requires --metrics-cert-dir"
+
+	output, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	if err != nil {
+		t.Fatalf("creating the output file: %v", err)
+	}
+	stderr := os.Stderr
+	os.Stderr = output
+	_, parseErr := parseRunOptions(cfg, []string{"--metrics-accept-clear-text", "--metrics-cert-dir="})
+	os.Stderr = stderr
+	if err := output.Close(); err != nil {
+		t.Fatalf("closing the output file: %v", err)
+	}
+
+	if parseErr == nil || parseErr.Error() != want {
+		t.Fatalf("error = %v, want %q", parseErr, want)
+	}
+	printed, err := os.ReadFile(output.Name())
+	if err != nil {
+		t.Fatalf("reading the output: %v", err)
+	}
+	if string(printed) != want+"\n" {
+		t.Fatalf("printed = %q, want the error", printed)
+	}
+}
+
 // TestParseRunOptions_injectedArgs verifies that flag values are read from the
 // supplied args, and that --namespace overrides ManagerConfig.Namespace.
 func TestParseRunOptions_injectedArgs(t *testing.T) {
@@ -304,6 +340,8 @@ func TestParseRunOptions_injectedArgs(t *testing.T) {
 
 	args := []string{
 		"--metrics-bind-address=:9090",
+		"--metrics-cert-dir=/certs",
+		"--metrics-accept-clear-text",
 		"--health-probe-bind-address=:9091",
 		"--leader-elect=true",
 		"--enable-webhooks=false",
@@ -318,6 +356,10 @@ func TestParseRunOptions_injectedArgs(t *testing.T) {
 	}
 	if opts.metricsAddr != ":9090" || opts.probeAddr != ":9091" {
 		t.Fatalf("addresses = %q/%q, want :9090/:9091", opts.metricsAddr, opts.probeAddr)
+	}
+	if opts.metricsCertDir != "/certs" || !opts.metricsAcceptClearText {
+		t.Fatalf("metricsCertDir, metricsAcceptClearText = %q, %t, want /certs, true",
+			opts.metricsCertDir, opts.metricsAcceptClearText)
 	}
 	// An explicit --max-concurrent-reconciles wins over the cfg default.
 	if opts.maxConcurrentReconciles != 8 {
