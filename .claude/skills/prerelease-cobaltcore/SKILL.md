@@ -46,7 +46,8 @@ The planner analyzes distribution inputs since the preceding release. It
 bootstraps at `v0.0.0`, checks the planned series, and skips publication
 when there is no qualifying change. For the first series, expect the GitHub
 prerelease `v0.1.0-rc.1`. CI verifies the signed pins, renders the selected
-charts, and attaches the lock, installation bundle, and verification files.
+charts, signs and verifies `sboms.tar.gz`, and attaches the archive and
+`sboms.tar.gz.sigstore.json` alongside the lock and installation bundle.
 For an interrupted upload, rerun the failed jobs of the original run.
 
 Record the RC tag and commit. Follow the prerelease’s `COMPONENTS.md` for

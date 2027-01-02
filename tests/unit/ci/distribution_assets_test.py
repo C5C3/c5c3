@@ -7,11 +7,13 @@ Check asset reuse on promotion and rejection of drift or untrusted artifacts.
 """
 
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 
@@ -20,8 +22,10 @@ SCRIPT = ROOT / "hack/ci-distribution-assets.py"
 RC = "0.9.0-rc.2"
 COMMIT = "a" * 40
 INVENTORY = Path(".github/actions/semantic-release/components.mjs")
+ARCHIVE = "sboms.tar.gz"
+SIGNATURE = ARCHIVE + ".sigstore.json"
 
-# Each mock below implements only the exact read commands assembly is allowed.
+# The only signing operation in distribution assembly is the candidate archive.
 REGISTRY = '''#!/usr/bin/env python3
 import base64, json, os, re, sys
 from pathlib import Path
@@ -34,13 +38,51 @@ if cmd.endswith("crane"):
     elif verb == "manifest":
         p = pins[ref]
         annotations = {"org.opencontainers.image.revision":p["revision"]} if "revision" in p else {}
-        print(json.dumps({"annotations":annotations,
+        print(json.dumps({"annotations":annotations, "manifests":p.get("manifests", []),
             "config":{"mediaType":"application/vnd.cncf.helm.config.v1+json","digest":p["config"]},
             "layers":[{"mediaType":"application/vnd.cncf.helm.chart.content.v1.tar+gzip"}]}))
     elif verb == "blob":
         print(json.dumps(pins[ref]))
     else: sys.exit(9)
+elif cmd.endswith("syft"):
+    import uuid
+    verb, ref, platform_flag, platform, output_flag, fmt = args
+    assert [verb, platform_flag, output_flag, fmt] == ["scan", "--platform", "--output", "cyclonedx-json"]
+    assert ref.startswith("registry:")
+    name, version = ref.removeprefix("registry:").split("@")
+    if os.environ.get("SYFT_FAIL"): sys.exit(9)
+    if os.environ.get("SYFT_WRONG_IMAGE"): version = "sha256:" + "0" * 64
+    print(json.dumps({"bomFormat":"CycloneDX", "specVersion":"1.7", "version":1,
+        "serialNumber":uuid.uuid4().urn, "metadata":{"timestamp":str(os.getpid()),
+            "component":{"type":"container", "name":name, "version":version}},
+        "components":[{"type":"library","name":"package-" + platform}]}))
 elif cmd.endswith("cosign"):
+    if args[0] in ("sign-blob", "verify-blob"):
+        import hashlib, uuid
+        def option(name):
+            return args[args.index("--" + name) + 1]
+        bundle = Path(option("bundle"))
+        archive = Path(args[-1])
+        assert archive.name == "sboms.tar.gz" and bundle.name == "sboms.tar.gz.sigstore.json"
+        digest = "sha256:" + hashlib.sha256(archive.read_bytes()).hexdigest()
+        with open("blob.log", "a") as log: print(args[0], file=log)
+        if args[0] == "sign-blob":
+            assert args[1:-1] == ["--yes", "--bundle", str(bundle)]
+            if os.environ.get("SIGN_FAIL"): sys.exit(9)
+            bundle.write_text(json.dumps({"nonce":uuid.uuid4().hex, "digest":digest,
+                "identity":"https://github.com/C5C3/c5c3/.github/workflows/ci.yaml@refs/heads/release/0.9",
+                "issuer":"https://token.actions.githubusercontent.com", "sha":os.environ["GITHUB_SHA"]}))
+        else:
+            signed = json.loads(bundle.read_bytes())
+            assert option("certificate-github-workflow-repository") == "C5C3/c5c3"
+            assert option("certificate-github-workflow-ref") == "refs/heads/release/0.9"
+            assert option("certificate-github-workflow-trigger") == "workflow_dispatch"
+            if (os.environ.get("VERIFY_FAIL") or signed["digest"] != digest
+                or signed["identity"] != option("certificate-identity")
+                or signed["issuer"] != option("certificate-oidc-issuer")
+                or signed["sha"] != option("certificate-github-workflow-sha")):
+                sys.exit("untrusted SBOM signature")
+        sys.exit(0)
     p = pins[args[-1]]
     signatures = p["signatures"] if "signatures" in p else [(p["signer"], p["revision"])]
     if args[:2] == ["download", "signature"]:
@@ -84,6 +126,11 @@ elif cmd.endswith("gh"):
 
 def shasum(content):
     return "sha256:" + hashlib.sha256(content).hexdigest()
+
+
+def checksums(files):
+    return (f"# Source commit {COMMIT}\n" + "".join(
+        f"{shasum(files[name])[7:]}  {name}\n" for name in sorted(files) if name != "SHA256SUMS")).encode()
 
 
 class Distribution(unittest.TestCase):
@@ -153,7 +200,7 @@ class Distribution(unittest.TestCase):
               "import sys, pathlib\npathlib.Path('rendered').write_bytes(sys.stdin.buffer.read())")
         self.save_registry()
         (self.cwd / "bin").mkdir()
-        for tool in ("crane", "cosign", "openssl", "gh", "git"):
+        for tool in ("crane", "cosign", "openssl", "gh", "git", "syft"):
             script = self.cwd / "bin" / tool
             script.write_text(REGISTRY)
             script.chmod(0o755)
@@ -166,16 +213,25 @@ class Distribution(unittest.TestCase):
     def register(self, repo, version, digest, revision, signer):
         config = shasum((repo + version).encode())
         record = {"digest": digest, "revision": revision, "config": config, "signer": signer}
+        if "/charts/" not in repo:
+            record["manifests"] = [{"platform": {"os": "linux", "architecture": arch},
+                                    "digest": shasum((digest + arch).encode())}
+                                   for arch in ("arm64", "amd64")]
         self.registry[repo + ":" + version] = self.registry[repo + "@" + digest] = record
         self.registry[repo + "@" + config] = {"name": repo.split("/")[-1], "version": version}
 
     def save_registry(self):
         (self.cwd / "registry.json").write_text(json.dumps(self.registry))
 
-    def cli(self, *args, ok=True):
+    def publish(self, files):
+        assets = [{"name": name, "digest": shasum(data)} for name, data in files.items()]
+        (self.cwd / "release.json").write_text(json.dumps({"isDraft": False, "isPrerelease": True, "assets": assets}))
+
+    def cli(self, *args, ok=True, **env):
         result = subprocess.run([sys.executable, SCRIPT, *args], cwd=self.cwd, capture_output=True,
-                                env=dict(self.env, EXPECTED_VERSION="0.9.0" if args[0] == "stable" else RC))
+                                env=dict(self.env, EXPECTED_VERSION="0.9.0" if args[0] == "stable" else RC, **env))
         self.assertEqual(result.returncode == 0, ok, result.stderr.decode())
+        return result.stderr.decode()
 
     def openbao_record(self, kind):
         pin = self.pins["upstream"]["openbao-operator"]
@@ -249,6 +305,33 @@ class Distribution(unittest.TestCase):
         self.save_registry()
         self.cli("candidate", ok=False)
 
+    def assert_image_sboms(self, original, manifest):
+        self.assertEqual(original.keys(), {"components.lock.json", "release-manifest.json", "install.yaml",
+                                           "COMPONENTS.md", "RELEASE_NOTES.md", "SHA256SUMS", ARCHIVE, SIGNATURE})
+        self.assertEqual(manifest["sbomArchive"], ARCHIVE)
+        self.assertEqual(manifest["sbomSignature"], SIGNATURE)
+        self.assertEqual(original["SHA256SUMS"], checksums(original))
+        with tarfile.open(fileobj=io.BytesIO(original[ARCHIVE]), mode="r:gz") as archive:
+            self.assertEqual(archive.getnames(), sorted(manifest["sboms"]))
+            self.assertTrue(all(m.isfile() and m.mtime == 0 for m in archive))
+            documents = {m.name: json.load(archive.extractfile(m)) for m in archive}
+        sboms = {}
+        for ref, record in self.registry.items():
+            if "@" not in ref:
+                continue
+            for child in record.get("manifests", []):
+                repo = ref.split("@")[0]
+                arch = child["platform"]["architecture"]
+                filename = f"sboms/sbom-{repo.split('/')[-1]}-linux-{arch}.cyclonedx.json"
+                subject = repo + "@" + child["digest"]
+                sboms[filename] = {"image": ref, "subject": subject, "platform": "linux/" + arch}
+                bom = documents[filename]
+                component = bom["metadata"]["component"]
+                self.assertEqual(component["name"] + "@" + component["version"], subject)
+                self.assertEqual(bom["components"][0]["name"], "package-linux/" + arch)
+        self.assertEqual(len(sboms), 12)  # Two operators and four OpenBao images on two platforms.
+        self.assertEqual(manifest["sboms"], sboms)
+
     def test_candidate_retry_frozen_pins_and_promotion(self):
         self.cli("capture-upstream")
         self.assertEqual(json.loads(self.plan.read_bytes())["upstream"], self.pins["upstream"])
@@ -256,7 +339,9 @@ class Distribution(unittest.TestCase):
         directory = self.cwd / "assets"
         original = {p.name: p.read_bytes() for p in directory.iterdir()}
         self.assertEqual(json.loads(original["components.lock.json"]), self.pins)
-        self.assertEqual(json.loads(original["release-manifest.json"])["candidate"], "v" + RC)
+        manifest = json.loads(original["release-manifest.json"])
+        self.assertEqual(manifest["candidate"], "v" + RC)
+        self.assert_image_sboms(original, manifest)
         # The bundle pins the Git-sourced release to its signed chart, whatever source deploy/ names.
         items = json.loads(original["install.yaml"])["items"]
         keystone = next(i for i in items if i["kind"] == "HelmRelease" and i["metadata"]["name"] == "keystone-operator")
@@ -264,12 +349,15 @@ class Distribution(unittest.TestCase):
                          {"kind": "OCIRepository", "name": "keystone-operator", "namespace": "flux-system"})
         self.assertNotIn("chart", keystone["spec"])
         self.assertEqual([i for i in items if i["kind"] == "GitRepository"], [])
+        # A clean retry restores the signed archive and bundle without rescanning.
+        for path in directory.iterdir():
+            if path.name not in (ARCHIVE, SIGNATURE):
+                path.unlink()
+        self.env.update(SIGN_FAIL="1", SYFT_FAIL="1")
         self.cli("candidate")
         self.assertEqual(original, {p.name: p.read_bytes() for p in directory.iterdir()})
         directory.rename(self.cwd / "published")
-        release = {"isDraft": False, "isPrerelease": True, "assets": [
-            {"name": n, "digest": shasum(data)} for n, data in original.items()]}
-        (self.cwd / "release.json").write_text(json.dumps(release))
+        self.publish(original)
         # A later commit landed on the release branch after this RC passed testing.
         self.env.update(GITHUB_SHA="d" * 40, CHECKOUT_SHA=COMMIT, COMPONENT_SOURCE=COMMIT)
         promotion = {"nextRelease": {"gitTag": "v0.9.0", "gitHead": COMMIT}}
@@ -277,13 +365,93 @@ class Distribution(unittest.TestCase):
         self.cli("stable", ok=False)
         self.plan.write_text(json.dumps({**promotion, "candidateTag": "v" + RC}))
         self.cli("stable")
+        self.assertEqual((self.cwd / "blob.log").read_text().splitlines(),
+                         ["sign-blob", "verify-blob", "verify-blob", "verify-blob"])
         self.assertEqual(original, {p.name: p.read_bytes() for p in directory.iterdir()})
         self.assertEqual((self.cwd / "env").read_text(), "CANDIDATE_TAG=v" + RC + "\n")
-        self.env["RC_SOURCE"] = "c" * 40
-        self.cli("stable", ok=False)
-        self.env["RC_SOURCE"] = COMMIT
+        self.cli("stable", ok=False, RC_SOURCE="c" * 40)
         (self.cwd / "published/install.yaml").write_text("modified")
         self.cli("stable", ok=False)
+
+    def test_candidate_requires_both_platforms_valid_scans_and_verified_signature(self):
+        self.cli("capture-upstream")
+        for failure in ("SYFT_FAIL", "SYFT_WRONG_IMAGE", "SIGN_FAIL", "VERIFY_FAIL"):
+            with self.subTest(failure=failure):
+                self.cli("candidate", ok=False, **{failure: "1"})
+                self.assertFalse((self.cwd / "assets").exists())
+        self.openbao_record("backup")["manifests"].pop()
+        self.save_registry()
+        self.cli("candidate", ok=False)
+        self.assertFalse((self.cwd / "assets").exists())
+
+    def test_candidate_rechecks_restored_sboms(self):
+        self.cli("capture-upstream")
+        self.cli("candidate")
+        saved = self.cwd / "assets" / SIGNATURE
+        saved.write_text(json.dumps({**json.loads(saved.read_bytes()), "sha": "c" * 40}))
+        self.assertIn("untrusted SBOM signature", self.cli("candidate", ok=False))
+        saved.unlink()
+        self.assertIn("Incomplete signed SBOM artifact", self.cli("candidate", ok=False))
+
+    def test_stable_rejects_invalid_signatures_and_members_even_with_fresh_checksums(self):
+        self.cli("capture-upstream")
+        self.cli("candidate")
+        published = (self.cwd / "assets").rename(self.cwd / "published")
+        self.plan.write_text(json.dumps({"candidateTag": "v" + RC,
+                                        "nextRelease": {"gitTag": "v0.9.0", "gitHead": COMMIT}}))
+
+        def promote():
+            assets = {p.name: p.read_bytes() for p in published.iterdir()}
+            assets["SHA256SUMS"] = checksums(assets)
+            (published / "SHA256SUMS").write_bytes(assets["SHA256SUMS"])
+            self.publish(assets)
+            return self.cli("stable", ok=False)
+
+        bundle = published / ARCHIVE
+        signature = published / SIGNATURE
+        signed = json.loads(signature.read_bytes())
+        signature.unlink()
+        self.assertIn("Unexpected candidate asset set", promote())
+        for field, value in (("issuer", "https://untrusted.example"),
+                             ("identity", signed["identity"].replace("release/0.9", "release/0.8")),
+                             ("identity", signed["identity"].replace("ci.yaml", "component-release.yaml")),
+                             ("sha", "c" * 40)):
+            with self.subTest(field=field, value=value):
+                signature.write_text(json.dumps({**signed, field: value}))
+                self.assertIn("untrusted SBOM signature", promote())
+        signature.write_text(json.dumps(signed))
+        path = published / "release-manifest.json"
+        manifest = json.loads(path.read_bytes())
+        for change in ({"sboms": {}}, {"installation": "wrong.yaml"}):
+            path.write_text(json.dumps({**manifest, **change}))
+            self.assertIn("Candidate manifest differs", promote())
+        path.write_text(json.dumps(manifest))
+        with tarfile.open(bundle, "r:gz") as archive:
+            files = {m.name: archive.extractfile(m).read() for m in archive}
+        bundle.write_bytes(b"tampered")
+        self.assertIn("untrusted SBOM signature", promote())
+
+        def repack(entries):
+            with tarfile.open(bundle, "w:gz") as archive:
+                for name, data in entries:
+                    member = tarfile.TarInfo(name)
+                    member.size = len(data)
+                    archive.addfile(member, io.BytesIO(data))
+            # Exercise the member checks independently of signature verification.
+            signature.write_text(json.dumps({**signed, "digest": shasum(bundle.read_bytes())}))
+
+        amd = "sboms/sbom-openbao-init-linux-amd64.cyclonedx.json"
+        arm = "sboms/sbom-openbao-init-linux-arm64.cyclonedx.json"
+        bundle.unlink()
+        self.assertIn("Unexpected candidate asset set", promote())
+        repack([(name, data) for name, data in files.items() if name != amd])
+        self.assertIn("Missing SBOM archive members", promote())
+        repack([*files.items(), (amd, files[amd])])
+        self.assertIn("Unexpected or duplicate SBOM archive member", promote())
+        files[amd] = files[arm]
+        repack(files.items())
+        self.assertIn("Expected a CycloneDX image SBOM", promote())
+        self.assertFalse((self.cwd / "assets").exists())
 
     def test_select_new_signed_version_from_plan(self):
         name = "keystone-operator"

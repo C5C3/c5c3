@@ -10,12 +10,16 @@ Keep each build reproducible and reuse the candidate bundle for stable promotion
 import argparse
 import base64
 import concurrent.futures
+import functools
+import gzip
 import hashlib
+import io
 import json
 import os
 import re
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 from pathlib import Path
@@ -23,8 +27,11 @@ from pathlib import Path
 LOCK = Path("components.lock.json")
 ASSETS = Path("assets")
 MANIFEST = "release-manifest.json"
+SBOM_ARCHIVE = "sboms.tar.gz"
+SBOM_SIGNATURE = SBOM_ARCHIVE + ".sigstore.json"
+SBOM_FILES = (SBOM_ARCHIVE, SBOM_SIGNATURE)
 SUMS = "SHA256SUMS"
-FILES = {LOCK.name, MANIFEST, "install.yaml", "COMPONENTS.md", "RELEASE_NOTES.md"}
+FILES = {LOCK.name, MANIFEST, *SBOM_FILES, "install.yaml", "COMPONENTS.md", "RELEASE_NOTES.md"}
 TARGET = "target-cluster-access"
 RELEASES = Path("deploy/bases/operators/releases")
 NAMESPACES = RELEASES.parent / "namespaces.yaml"
@@ -67,6 +74,12 @@ def inventory():
     return set(json.loads(run("node", ".github/actions/semantic-release/components.mjs", "inventory")))
 
 
+@functools.cache
+def oci_manifest(ref):
+    # Signature verification and SBOM selection use the same digest-pinned index.
+    return json.loads(run("crane", "manifest", ref))
+
+
 def verify_signature(ref, revision, identity):
     args = ["cosign", "verify", "--certificate-identity-regexp", "^" + identity + "$",
             "--certificate-oidc-issuer", ISSUER, "--certificate-github-workflow-sha", revision]
@@ -102,7 +115,7 @@ def resolve(repository, version, kind, identity, pin=None, *, expected_revision=
         require(pin.get("repository") == repository and actual == pin.get("digest"),
                 f"Repository or digest differs for {tag}: registry returned {actual}")
     ref = f"{repository}@{actual}"
-    manifest = json.loads(run("crane", "manifest", ref))
+    manifest = oci_manifest(ref)
     annotation = manifest.get("annotations", {}).get("org.opencontainers.image.revision")
     if pin is None:
         revision = expected_revision or annotation or signing_revision(ref, identity)
@@ -326,13 +339,112 @@ def checksums(content, commit):
         f"{digest(data)[7:]}  {name}\n" for name, data in sorted(content.items()))).encode()
 
 
-def release_manifest(lock_bytes, tag, commit):
+def sbom_index(lock):
+    """Link each SBOM to a platform manifest in its signed image index."""
+    images = {name: pin["image"] for name, pin in lock["components"].items() if name != TARGET}
+    upstream = lock["upstream"]["openbao-operator"]
+    images.update({name: upstream[key] for key, name in OPENBAO_IMAGES.items()})
+    result = {}
+    for name, image in images.items():
+        ref = image["repository"] + "@" + image["digest"]
+        manifests = oci_manifest(ref)["manifests"]
+        for arch in ("amd64", "arm64"):
+            children = [m["digest"] for m in manifests if m.get("platform", {}).get("os") == "linux"
+                        and m["platform"].get("architecture") == arch]
+            require(len(children) == 1 and re.fullmatch(DIGEST, children[0]),
+                    f"Expected one linux/{arch} manifest in {ref}")
+            path = f"sboms/sbom-{name}-linux-{arch}.cyclonedx.json"
+            result[path] = {"image": ref, "platform": "linux/" + arch,
+                            "subject": image["repository"] + "@" + children[0]}
+    return result
+
+
+def check_sbom(bom, subject):
+    component = bom["metadata"]["component"]
+    require(bom["bomFormat"] == "CycloneDX" and bom["specVersion"]
+            and isinstance(bom.get("components"), list) and bom["components"]
+            and component["type"] == "container"
+            and component["name"] + "@" + component["version"] == subject,
+            f"Expected a CycloneDX image SBOM for {subject}")
+
+
+def scan_image(entry):
+    subject = entry["subject"]
+    print(f"Generating {entry['platform']} SBOM for {subject}", flush=True)
+    bom = json.loads(run("syft", "scan", "registry:" + subject, "--platform", entry["platform"],
+                         "--output", "cyclonedx-json"))
+    check_sbom(bom, subject)
+    # Omit Syft's per-scan UUID and timestamp for reproducible output.
+    bom.pop("serialNumber", None)
+    bom["metadata"].pop("timestamp", None)
+    return encoded(bom)
+
+
+def sbom_archive(index):
+    # Fix the order, gzip settings and member metadata across publication retries.
+    compressed = io.BytesIO()
+    with gzip.GzipFile(fileobj=compressed, mode="wb", mtime=0, compresslevel=9) as gz:
+        with tarfile.open(fileobj=gz, mode="w", format=tarfile.GNU_FORMAT) as archive:
+            for path, entry in sorted(index.items()):
+                data = scan_image(entry)
+                member = tarfile.TarInfo(path)
+                member.size = len(data)
+                archive.addfile(member, io.BytesIO(data))
+    return compressed.getvalue()
+
+
+def verify_sbom_signature(directory, tag, commit):
+    # Derive the signer from the planned release series, never from the bundle.
+    major, minor, _ = tag.removeprefix("v").split(".", 2)
+    ref = f"refs/heads/release/{major}.{minor}"
+    run("cosign", "verify-blob", "--bundle", directory / SBOM_SIGNATURE,
+        "--certificate-identity", WORKFLOWS + "ci.yaml@" + ref, "--certificate-oidc-issuer", ISSUER,
+        "--certificate-github-workflow-repository", "C5C3/c5c3", "--certificate-github-workflow-ref", ref,
+        "--certificate-github-workflow-trigger", "workflow_dispatch",
+        "--certificate-github-workflow-sha", commit, directory / SBOM_ARCHIVE)
+
+
+def verify_sbom_archive(data, index):
+    # Read each expected regular file once, without extracting paths to disk.
+    remaining = dict(index)
+    with tarfile.open(fileobj=io.BytesIO(gzip.decompress(data)), mode="r:") as archive:
+        for member in archive:
+            require(member.isfile() and member.name in remaining,
+                    f"Unexpected or duplicate SBOM archive member: {member.name}")
+            entry = remaining.pop(member.name)
+            check_sbom(json.load(archive.extractfile(member)), entry["subject"])
+    require(not remaining, f"Missing SBOM archive members: {sorted(remaining)}")
+
+
+def candidate_sboms(index, tag, commit):
+    # A fresh keyless signature would change SHA256SUMS on a publication retry.
+    restored = any((ASSETS / name).exists() for name in SBOM_FILES)
+    with tempfile.TemporaryDirectory() as tmp:
+        directory = ASSETS if restored else Path(tmp)
+        archive = directory / SBOM_ARCHIVE
+        bundle = directory / SBOM_SIGNATURE
+        if restored:
+            require(archive.is_file() and bundle.is_file(), "Incomplete signed SBOM artifact")
+        else:
+            archive.write_bytes(sbom_archive(index))
+            run("cosign", "sign-blob", "--yes", "--bundle", bundle, archive)
+        verify_sbom_signature(directory, tag, commit)
+        files = {name: (directory / name).read_bytes() for name in SBOM_FILES}
+        if restored:
+            verify_sbom_archive(files[SBOM_ARCHIVE], index)
+        return files
+
+
+def verified_manifest(lock_bytes, tag, commit):
+    lock = json.loads(lock_bytes)
+    verify_lock(lock)
     series = {}
     for path in sorted(Path("releases").glob("*/source-refs.yaml")):
         series[path.parent.name] = {"sourceRefs": yaml_file(path), "sourceFile": path.as_posix(),
                                     "sourceFileDigest": digest(path.read_bytes())}
-    return {**json.loads(lock_bytes), "candidate": tag, "sourceRevision": commit,
+    return {**lock, "candidate": tag, "sourceRevision": commit,
             "lockDigest": digest(lock_bytes), "installation": "install.yaml",
+            "sbomArchive": SBOM_ARCHIVE, "sbomSignature": SBOM_SIGNATURE, "sboms": sbom_index(lock),
             "configuredWorkloadSeries": series}
 
 
@@ -341,12 +453,12 @@ def candidate(tag, commit):
     require(plan["nextRelease"]["gitHead"] == commit and plan["nextRelease"]["gitTag"] == tag,
             "Candidate checkout differs from the saved plan")
     lock = {"schemaVersion": 1, "components": plan["components"], "upstream": plan["upstream"]}
-    verify_lock(lock)
     lock_bytes = encoded(lock)
-    manifest = release_manifest(lock_bytes, tag, commit)
+    manifest = verified_manifest(lock_bytes, tag, commit)
     install = installation(lock)
     content = {LOCK.name: lock_bytes, MANIFEST: encoded(manifest), "install.yaml": install,
                "COMPONENTS.md": component_list(lock, install), "RELEASE_NOTES.md": plan["nextRelease"]["notes"].encode()}
+    content.update(candidate_sboms(manifest["sboms"], tag, commit))
     content[SUMS] = checksums(content, commit)
     write_assets(content)
 
@@ -373,18 +485,16 @@ def stable(tag, commit):
     with tempfile.TemporaryDirectory() as tmp:
         run("gh", "release", "download", rc, "--dir", tmp)
         content = {name: (Path(tmp) / name).read_bytes() for name in assets}
-    require(all(digest(content[n]) == d for n, d in assets.items()), "Candidate asset digest differs")
+        require(all(digest(content[n]) == d for n, d in assets.items()), "Candidate asset digest differs")
+        verify_sbom_signature(Path(tmp), rc, commit)
     # GitHub reports a digest for each uploaded file. The candidate's own
     # checksum file binds the generated lock and bundle to the tested commit.
     sums = content.pop(SUMS)
     require(sums == checksums(content, commit), "Candidate checksums or source commit differ")
-    lock = json.loads(content[LOCK.name])
-    manifest = json.loads(content[MANIFEST])
-    require(manifest["candidate"] == rc and manifest["sourceRevision"] == commit
-            and manifest["lockDigest"] == digest(content[LOCK.name])
-            and all(manifest[key] == value for key, value in lock.items()),
-            "Candidate manifest and generated lock differ")
-    verify_lock(lock)
+    # The checkout is the tested RC, so every manifest field is reproducible.
+    manifest = verified_manifest(content[LOCK.name], rc, commit)
+    require(json.loads(content[MANIFEST]) == manifest, "Candidate manifest differs from the verified release inputs")
+    verify_sbom_archive(content[SBOM_ARCHIVE], manifest["sboms"])
     write_assets({**content, SUMS: sums})
     with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as env:
         env.write(f"CANDIDATE_TAG={rc}\n")
@@ -414,5 +524,5 @@ if __name__ == "__main__":
             suffix = r"-rc\.[1-9][0-9]*" if args.mode == "candidate" else ""
             require(re.fullmatch(VERSION + suffix, version), f"Invalid {args.mode} version")
             (candidate if args.mode == "candidate" else stable)("v" + version, commit)
-    except (ValueError, KeyError, OSError, subprocess.CalledProcessError) as error:
+    except (ValueError, KeyError, OSError, EOFError, tarfile.TarError, subprocess.CalledProcessError) as error:
         raise SystemExit(str(error)) from error
