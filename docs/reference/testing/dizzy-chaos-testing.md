@@ -183,6 +183,14 @@ K-ORC to make the soak's Keystone objects Available. It writes the Secret
 image of the pin in `hack/dizzy.sh`, and waits up to 300 seconds for its pod
 to run.
 
+`start` also writes the Secret `dizzy-soak-operator-metrics` with a copy of the
+client certificate of every operator release that serves its metrics over HTTPS in a
+namespace the soak samples, and empty when no release does. It reads them from the Secrets
+`<fullname>-metrics-client-cert` and stops with the name of one that it cannot read or
+that holds no usable certificate, before it creates the Job. It logs a warning for one
+that does not exist and goes on. The runner cannot scrape the pods of that release, and
+`operator-leak` fails them.
+
 `status` prints `soak: none`, `running`, `complete` or `failed` and exits 1
 only for `none`. `stop` sends TERM to the runner, waits up to 600 seconds for
 the Job to finish, fetches the report, and exits 0 when the Job is Complete,
@@ -267,7 +275,7 @@ such as `20261012T081500Z`. `report` copies it to `_output/dizzy/soak/<run>/`.
 | `platform/restarts.tsv` | Per pod UID and container: the restarts during the run (the last `restartCount` minus the first sample's, or minus 0 for a pod created during the run) and the OOM kills (a last termination `OOMKilled` with `finishedAt` inside the run). |
 | `platform/usage-summary.tsv` | Per container: the sample count, CPU mean and maximum, the memory mean of its first and of its last tenth of samples, the maximum, and the growth between the two means in MiB and percent. |
 | `platform/memory-growth.tsv` | Per container: the sample count, the memory in MiB as the mean of its samples around the run's midpoint (index `ceil(0.45 n)` to `floor(0.55 n)`, the sample at `round(n/2)` when that range is empty) and as the mean of its last tenth, the growth between the two in MiB and percent, and `judged`: `yes`, or the reason `memory-growth` does not judge the container. |
-| `platform/operator-pods.tsv` | One line per operator pod and pod sample: timestamp, namespace, pod, creation time, pod IP and the port of its container port `metrics`. An operator pod is a Running pod with a pod IP whose label `app.kubernetes.io/name` is one of the operator chart names, such as `keystone-operator`, and which has a container port named `metrics`. |
+| `platform/operator-pods.tsv` | One line per operator pod and pod sample: timestamp, namespace, pod, creation time, pod IP, the port of its container port `metrics`, and the name of its Service when it serves the metrics over HTTPS, `-` otherwise. An operator pod is a Running pod with a pod IP whose label `app.kubernetes.io/name` is one of the operator chart names, such as `keystone-operator`, and which has a container port named `metrics`. |
 | `platform/operators.tsv` | One line per operator pod and scrape of its `/metrics`: timestamp, namespace, pod, `go_goroutines`, `go_memstats_heap_inuse_bytes` and `process_resident_memory_bytes` as whole numbers, and the leader: `1` when `leader_election_master_status` is above 0, `0` at 0, `-` without the gauge. A failed scrape writes no line and one line to `platform/errors.log`. |
 | `platform/operators-summary.tsv` | Per operator pod: the sample count, the leader state (`0>1` when it changed), the goroutines and the heap in MiB as the means of its first and of its last tenth of samples and the growth between them, the heap growth in percent, the RSS mean of its last tenth in MiB, and `judged`: `yes`, or the reason `operator-leak` does not judge the pod. |
 | `platform/conditions.tsv` | Per object: kind, namespace, name, `Ready` at the start and at the end, and every condition whose `lastTransitionTime` lies inside the run. |
@@ -296,8 +304,10 @@ always run, the last two only when their setting is set.
 `operator-leak` reads four series of each operator pod: `go_goroutines`,
 `go_memstats_heap_inuse_bytes`, `process_resident_memory_bytes` and
 `leader_election_master_status`. On every sample the runner fetches
-`http://<pod IP>:<port>/metrics` with curl, over the pod network and within
-10 seconds, 3 of them for the connection. After a stop the sampler finishes
+`/metrics` of the pod with curl, over the pod network and within
+10 seconds, 3 of them for the connection. It uses HTTPS and the client
+certificate that `start` copied for a pod with the volume `metrics-certs`, and
+HTTP for any other. After a stop the sampler finishes
 the pod at hand, and the runner then scrapes every pod once more for the
 report. A pod's growth is the mean of its last tenth of samples minus the
 mean of its first tenth, a tenth being at least one sample. The goroutine
@@ -385,6 +395,9 @@ removes its resources and prints its leak check. Then it writes the report.
 - Nothing restarts a soak: `backoffLimit: 0` ends it when its pod is lost.
   After a TERM the pod has 540 seconds to clean up and report; a teardown of
   dizzy that takes longer is cut short and leaves resources behind.
+- The client certificates that `start` copies are valid for at least 30 days,
+  and a running soak gets no new ones. A longer soak can lose its operator
+  samples to an expired certificate, and then fails `operator-leak`.
 - The report reads the Kubernetes API and the operators' metrics endpoints
   directly. It holds no events and no node conditions, and the platform's
   samples go to no VictoriaMetrics series.

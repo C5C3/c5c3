@@ -102,7 +102,10 @@ kubectl -n nova-system get servicemonitor \
 
 The chart renders a `ServiceMonitor` scraping the operator's metrics Service on
 the `metrics` port at `/metrics`, every 30 seconds by default
-(`monitoring.serviceMonitor.interval`).
+(`monitoring.serviceMonitor.interval`). It uses HTTPS and the client
+certificate that cert-manager issues for the release.
+[Operator upgrade: metrics TLS](../day-2-operations.md#operator-upgrade-metrics-tls)
+moves an operator that Prometheus already scrapes over HTTP.
 
 ::: details Helm-managed installations (non-Flux)
 If you installed the operator directly with Helm (not through Flux), set the

@@ -33,7 +33,8 @@ reconciliation. The per-CR collectors live in
 and are registered by `RegisterMetrics()` via their `Register()` function.
 All collectors attach to the controller-runtime registry
 (`sigs.k8s.io/controller-runtime/pkg/metrics`) and are served on the
-operator's metrics listener at `:8080/metrics` by default; see
+operator's metrics listener at `:8080/metrics` by default, over HTTPS to clients with
+the client certificate of the release; see
 [How to enable the Keystone operator metrics endpoint](../guides/keystone/enable-keystone-operator-metrics.md)
 for cluster-side configuration.
 
@@ -332,7 +333,8 @@ monitoring:
 
 The ServiceMonitor selector targets the operator Service by
 `operator-library.selectorLabels` on port `metrics`, scraping the path
-`/metrics` at the configured interval. Prometheus-operator CRDs
+`/metrics` at the configured interval over HTTPS with the client certificate that
+cert-manager issues for the release. Prometheus-operator CRDs
 (`ServiceMonitor`) must be installed in the cluster; the chart does
 **not** install them. For the end-to-end operator-side enablement flow,
 see

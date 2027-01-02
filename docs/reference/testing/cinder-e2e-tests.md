@@ -173,7 +173,7 @@ deletions.
 | [release-upgrade](#release-upgrade) | `cinder-upgrade` | Cross-release upgrade 2026.1 to 2026.2: phase progression, the three phase Jobs, the three Deployments, the API on the new release, the upgrade-check event read without a pod informer |
 | [maintenance-endpoint-isolation](#maintenance-endpoint-isolation) | `cinder-isolation` | db-purge and service-remove pods never become API Service backends, and the Service is never left without any |
 | [gateway-quick-start-smoke](#gateway-quick-start-smoke) | `cinder-smoke` | `curl -k https://cinder.127-0-0-1.nip.io/` answers HTTP 300 with the Cinder version document |
-| [metrics](#metrics) | — (operator-level) | cinder-operator chart renders and removes the ServiceMonitor |
+| [metrics](#metrics) | — (operator-level) | cinder-operator chart renders and removes the ServiceMonitor; the operator returns metrics to the client certificate of the release over HTTPS and refuses a client without one and a clear-text request |
 | [env-key-material](#env-key-material) | — (operator-level) | The cinder-operator pod reads no Secret into env, and its manager's process environment holds no key material |
 | [network-policy-egress](#network-policy-egress) | — (operator-level) | A cinder-operator release with `networkPolicy.enabled=true`: the policy selects only its pod, which starts without a restart; a pod the policy selects is dropped on a port a control pod reaches, then resolves a cluster name and reaches the API server and a Cinder API stand-in on TCP 8776 |
 | [invalid-cr](../cinder/cinder-crd.md) | (rejected at admission) | `Cinder` rejection corpus: the release pattern and the release floor, the image and database and cache and messaging union rules, the messaging TLS rules, the db-purge bounds, the Keystone-pairing rules, the volume replica cap, the backup strategy, both `extraConfig` guards, the name bound, the gateway rule, the `verticalAutoscaling` rules, the `errorTracking` rules, the listener TLS rules and the cache TLS rules |
@@ -792,16 +792,18 @@ to the operator-managed HTTPRoute to the Service to the API pod.
 
 **Purpose:** The cinder-operator chart renders, and later removes, a
 `monitoring.coreos.com/v1` ServiceMonitor pointing at the operator's `/metrics`
-endpoint when `monitoring.serviceMonitor.enabled` is toggled.
+endpoint when `monitoring.serviceMonitor.enabled` is toggled. Only a client with the
+certificate of the release gets metrics from it.
 
 **Steps:**
 
 | # | Step Name | Type | Details |
 | --- | --- | --- | --- |
 | 1 | Install cinder-operator chart with monitoring enabled | `script` (120s) | `helm install cinder-operator-metrics operators/cinder/helm/cinder-operator/ -n cinder-system` with `webhook.enabled=false`, `replicas=1`, `monitoring.serviceMonitor.enabled=true` and `interval=30s` |
-| 2 | Assert the ServiceMonitor exists with the expected spec | `assert` (5m) | ServiceMonitor `cinder-operator-metrics` in `cinder-system` with the chart's name, instance and managed-by labels, the matching selector, and one endpoint on port `metrics`, path `/metrics`, interval `30s` |
-| 3 | Uninstall the test release (cleanup) | `script` (120s) | `helm uninstall cinder-operator-metrics` |
-| 4 | Assert the ServiceMonitor is removed | `script` | Polls until `kubectl get servicemonitor cinder-operator-metrics` fails |
+| 2 | Assert the ServiceMonitor exists with the expected spec | `assert` (5m) | ServiceMonitor `cinder-operator-metrics` in `cinder-system` with the chart's name, instance and managed-by labels, the matching selector, and one endpoint on port `metrics`, path `/metrics`, interval `30s`, with `scheme: https` and the client certificate of the Secret `cinder-operator-metrics-metrics-client-cert` |
+| 3 | Check who gets metrics from the release | `script` (120s) | `tests/e2e/lib/assert-operator-metrics-tls.sh`: metrics for the client certificate, none without it or over clear text, and a server certificate for the Service name only |
+| 4 | Uninstall the test release (cleanup) | `script` (120s) | `helm uninstall cinder-operator-metrics` |
+| 5 | Assert the ServiceMonitor is removed | `script` | Polls until `kubectl get servicemonitor cinder-operator-metrics` fails |
 
 **Design notes:**
 

@@ -279,6 +279,32 @@ placement-operator 0.5.0 carry; older chart versions reject it.
 | Field | Type | Constraint | Default |
 | --- | --- | --- | --- |
 | `metrics.port` | `integer` | minimum: `1`, maximum: `65535` | `8080` |
+| `metrics.tls.mode` | `string` | enum: `verify-full`, `disabled` | `verify-full` |
+| `metrics.tls.clearText` | `string` | enum: `Refuse`, `Accept`, `Scrape`; no effect while `mode` is `disabled` | `Refuse` |
+
+The operator serves HTTPS and HTTP on the same port, and the two `tls` values decide
+which of them it takes:
+
+| Values | The operator takes | The ServiceMonitor uses |
+| --- | --- | --- |
+| `clearText: Refuse` | HTTPS with a client certificate of the release | HTTPS |
+| `clearText: Accept` | the same, and HTTP without authentication | HTTPS |
+| `clearText: Scrape` | the same, and HTTP without authentication | HTTP |
+| `mode: disabled` | HTTP without authentication | HTTP |
+
+Unless `mode` is `disabled`, the chart renders a CA, a certificate for the operator
+and one for its scrapers, which cert-manager issues. It does so without the webhook
+too. [Rendered Resources](./keystone-operator-packaging.md#rendered-resources) lists
+the objects. A `metrics.tls` block that is missing or `null` counts as the defaults,
+because `helm upgrade --reuse-values` keeps the values of the older chart.
+
+The key needs operator-library 0.15.0, which the chart versions keystone-operator
+0.17.0, c5c3-operator 0.24.0, barbican- and horizon-operator 0.10.0, glance-,
+neutron- and placement-operator 0.9.0, and cinder-, nova- and ovn-operator 0.8.0
+carry. The schema of an older chart rejects the key. The operator image has to come
+from the same release, because an older one exits on the flags.
+[Operator upgrade: metrics TLS](../../guides/day-2-operations.md#operator-upgrade-metrics-tls)
+moves an existing installation from HTTP to HTTPS.
 
 ### monitoring
 
@@ -353,14 +379,18 @@ policy.
 `extraArgs` and `extraEnv` are appended verbatim to the manager container.
 `extraArgs` follows the flags the chart renders, and `extraEnv` follows the
 variables derived from chart values. Use these fields for a flag or variable
-the operator binary accepts but the chart exposes no value for.
+the operator binary accepts but the chart exposes no value for. The render fails
+for an `extraArgs` entry that sets `--metrics-cert-dir` or
+`--metrics-accept-clear-text`, which would override the flag of the chart. The
+message names `metrics.tls.mode` and `metrics.tls.clearText`.
 
 `extraVolumes` goes verbatim into the pod's `volumes` and `extraVolumeMounts`
-into the manager container's `volumeMounts`, each after the `webhook-certs`
-entry. The chart renders `volumes` and `volumeMounts` when the webhook is
-enabled or the list is non-empty, so the default render carries the webhook
-certificate alone. The CI deploy helper uses them for the coverage counter
-directory of the `e2e-operator`, `e2e-chaos` and `tempest` jobs
+into the manager container's `volumeMounts`, each after the `webhook-certs` and
+`metrics-certs` entries. The chart renders `volumes` and `volumeMounts` when the
+webhook is enabled, the metrics use TLS or the list is non-empty. The default render
+carries the certificates of the webhook and of the metrics. The CI deploy helper uses
+the two keys for the coverage counter directory of the `e2e-operator`, `e2e-chaos`
+and `tempest` jobs
 ([hack/ci-deploy-operator.sh](../ci-cd/ci-workflow.md#hack-ci-deploy-operator-sh)).
 
 The two volume keys need operator-library 0.12.0, which the chart versions
@@ -542,6 +572,7 @@ ships an enforced schema and covers the keys its extras file adds.
 | Placement constraints | `nodeSelector: {role: 1}`, a toleration with `operator: Sometimes`, `effect: NoSchedul`, `tolerationSeconds: "300"` or the unknown key `taint`, `priorityClassName: 5`, a `priorityClassName` of 254 characters |
 | Extra volumes | an `extraVolumeMounts` entry without `mountPath`, an `extraVolumes` entry without `name` |
 | Error tracking | `errorTracking.reportAfter: "5"`, `"-5m"` or `""`; `errorTracking.environment: "a b"`, `"a/b"` or 65 characters; the unknown keys `errorTracking.unknown` and `errorTracking.dsnSecretRef.optional` |
+| Metrics TLS | `metrics.tls.mode: require`, `metrics.tls.clearText: accept`, the unknown key `metrics.tls.issuerRef` |
 | Additional egress | `networkPolicy.additionalEgress` as an object; the key on the c5c3-operator chart |
 | Disruption budget | `podDisruptionBudget` with both `minAvailable: 1` and `maxUnavailable: 1`, `minAvailable: -1`, `maxUnavailable: 1.5`, `maxUnavailable: "101%"`, `minAvailable: "two"`, `enabled: "yes"`, the unknown key `unknown` |
 
@@ -593,6 +624,8 @@ above.
 | `webhook.enabled` | `true` | `true` |
 | `webhook.standalone` | `false` | `false` |
 | `metrics.port` | `8080` | `8080` |
+| `metrics.tls.mode` | `verify-full` | `verify-full` |
+| `metrics.tls.clearText` | `Refuse` | `Refuse` |
 | `errorTracking.dsnSecretRef.name` | `""` | `""` |
 | `errorTracking.reportAfter` | `5m` | `5m` |
 | `monitoring.serviceMonitor.enabled` | `false` | `false` |

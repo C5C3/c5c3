@@ -39,7 +39,7 @@ operators/keystone/
 │           ├── deployment.yaml         Operator Deployment
 │           ├── service.yaml            ClusterIP Service (webhook + metrics)
 │           ├── pdb.yaml                PodDisruptionBudget (replicas > 1, podDisruptionBudget.enabled)
-│           ├── certificate.yaml        Self-signed Issuer + webhook Certificate (conditional)
+│           ├── certificate.yaml        Issuers and Certificates of the webhook and the metrics (conditional)
 │           ├── networkpolicy.yaml      Operator pod NetworkPolicy (opt-in)
 │           ├── servicemonitor.yaml     Prometheus ServiceMonitor (opt-in)
 │           └── webhook-configuration.yaml  Mutating + Validating webhooks (conditional)
@@ -146,7 +146,7 @@ The chart depends on the `operator-library` library chart
 ```yaml
 dependencies:
   - name: operator-library
-    version: 0.14.0
+    version: 0.15.0
     repository: "file://../../../shared/helm/operator-library"
 ```
 
@@ -288,6 +288,8 @@ admits the CRs of every namespace-scoped install of the chart; see
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
 | `metrics.port` | `integer` | `8080` | Port for the Prometheus metrics endpoint. Exposed via both the container port and the Service |
+| `metrics.tls.mode` | `string` | `verify-full` | `verify-full` serves HTTPS and requires a client certificate of the release. `disabled` serves HTTP without authentication |
+| `metrics.tls.clearText` | `string` | `Refuse` | `Refuse` serves HTTPS alone. `Accept` and `Scrape` serve HTTP beside it, and `Scrape` leaves the ServiceMonitor on HTTP. They are the phases of [Operator upgrade: metrics TLS](../../guides/day-2-operations.md#operator-upgrade-metrics-tls) |
 
 #### Logging
 
@@ -319,8 +321,8 @@ what becomes an event.
 | --- | --- | --- | --- |
 | `extraArgs` | array of strings | `[]` | Append manager arguments after the chart-rendered flags |
 | `extraEnv` | array of `EnvVar` objects | `[]` | Append environment variables to the manager container |
-| `extraVolumes` | array of `Volume` objects | `[]` | Append pod volumes after the webhook certificate volume |
-| `extraVolumeMounts` | array of `VolumeMount` objects | `[]` | Append manager volume mounts after the webhook certificate mount |
+| `extraVolumes` | array of `Volume` objects | `[]` | Append pod volumes after the webhook and metrics certificate volumes |
+| `extraVolumeMounts` | array of `VolumeMount` objects | `[]` | Append manager volume mounts after the webhook and metrics certificate mounts |
 
 #### Monitoring
 
@@ -386,8 +388,12 @@ The chart renders the following Kubernetes resources with default values:
 | Deployment | `apps/v1/Deployment` | `{fullname}` | Always |
 | Service | `v1/Service` | `{fullname}` | Always |
 | PodDisruptionBudget | `policy/v1/PodDisruptionBudget` | `{fullname}` | `replicas > 1` and `podDisruptionBudget.enabled` |
-| Issuer | `cert-manager.io/v1/Issuer` | `{fullname}-selfsigned` | `webhook.enabled` |
+| Issuer | `cert-manager.io/v1/Issuer` | `{fullname}-selfsigned` | `webhook.enabled` or `metrics.tls.mode=verify-full` |
 | Certificate | `cert-manager.io/v1/Certificate` | `{fullname}-webhook` | `webhook.enabled` |
+| Certificate | `cert-manager.io/v1/Certificate` | `{fullname}-metrics-ca` | `metrics.tls.mode=verify-full` |
+| Issuer | `cert-manager.io/v1/Issuer` | `{fullname}-metrics-ca` | `metrics.tls.mode=verify-full` |
+| Certificate | `cert-manager.io/v1/Certificate` | `{fullname}-metrics` | `metrics.tls.mode=verify-full` |
+| Certificate | `cert-manager.io/v1/Certificate` | `{fullname}-metrics-client` | `metrics.tls.mode=verify-full` |
 | NetworkPolicy | `networking.k8s.io/v1/NetworkPolicy` | `{fullname}` | `networkPolicy.enabled` |
 | ServiceMonitor | `monitoring.coreos.com/v1/ServiceMonitor` | `{fullname}` | `monitoring.serviceMonitor.enabled` |
 | MutatingWebhookConfiguration | `admissionregistration.k8s.io/v1` | `{fullname}-mutating` | `webhook.enabled` |
@@ -395,6 +401,23 @@ The chart renders the following Kubernetes resources with default values:
 
 The `{fullname}` pattern resolves to `{release-name}-keystone-operator` unless
 `fullnameOverride` is set.
+
+### Metrics certificates
+
+With `metrics.tls.mode=verify-full` every release has a CA of its own for the metrics.
+cert-manager writes three Secrets with the keys `ca.crt`, `tls.crt` and `tls.key`,
+each with an ECDSA P-256 key:
+
+| Certificate | Secret | Usage | Valid for | Renewed before expiry |
+| --- | --- | --- | --- | --- |
+| `{fullname}-metrics-ca` | `{fullname}-metrics-ca-cert` | signs the two below | 3 years | 90 days |
+| `{fullname}-metrics` | `{fullname}-metrics-cert` | `server auth`, for `{fullname}.{namespace}.svc` and the same name with `.cluster.local` | 90 days | 30 days |
+| `{fullname}-metrics-client` | `{fullname}-metrics-client-cert` | `client auth`, for Prometheus and other scrapers | 90 days | 30 days |
+
+The CA keeps its key at a renewal, so certificates issued before and after it verify
+against each other. The operator reads renewed files without a restart. The
+ServiceMonitor takes its client certificate from the third Secret and checks the
+operator against `{fullname}.{namespace}.svc`.
 
 ### Standard Labels
 
@@ -431,13 +454,15 @@ omitted when their values are unset or disabled:
 | `--max-concurrent-reconciles` | `controller.maxConcurrentReconciles` (default `2`) | Yes |
 | `--default-image-pull-policy` | `controller.defaultImagePullPolicy` | Yes; omitted when unset |
 | `--metrics-bind-address` | `:{{ .Values.metrics.port }}` (default `:8080`) | Yes (port) |
+| `--metrics-cert-dir` | `/tmp/k8s-metrics-server/serving-certs`, where the Secret `{fullname}-metrics-cert` is mounted | Yes; omitted when `metrics.tls.mode=disabled` |
+| `--metrics-accept-clear-text` | Present when `metrics.tls.clearText` is `Accept` or `Scrape` and `metrics.tls.mode=verify-full` | Yes |
 | `--health-probe-bind-address` | `:8081` | No (hardcoded in bootstrap.Run) |
 | `--federation-metadata-allow-cidrs` | Comma-separated `.Values.federation.metadataAllowCidrs`; omitted when the list is empty | Yes |
 | `--zap-devel` | Present when `logging.development=true` | Yes |
 | `--zap-log-level` | `logging.level` | Yes; omitted when empty |
 | `--zap-encoder` | `logging.encoder` | Yes; omitted when empty |
 | `--error-tracking-report-after` | `errorTracking.reportAfter` | Yes; present when `errorTracking.dsnSecretRef.name` is set |
-| Extra arguments | `extraArgs`, appended verbatim after chart-rendered flags | Yes |
+| Extra arguments | `extraArgs`, appended verbatim after chart-rendered flags. The render fails for the two flags of `metrics.tls` | Yes |
 :::
 
 **Environment variables:**
@@ -509,7 +534,7 @@ The Service is type `ClusterIP` with two ports:
 | Name | Port | Target Port | Purpose | Conditional |
 | --- | --- | --- | --- | --- |
 | `webhook` | `443` | `9443` | Admission webhook callbacks from the API server | `webhook.enabled` |
-| `metrics` | `{{ .Values.metrics.port }}` | `{{ .Values.metrics.port }}` | Prometheus metrics scraping | Always |
+| `metrics` | `{{ .Values.metrics.port }}` | `{{ .Values.metrics.port }}` | Prometheus metrics scraping, over HTTPS by default | Always |
 :::
 
 ### RBAC Configuration
@@ -727,7 +752,7 @@ The keystone-operator HelmRelease sits in layer 3 of the figure: it waits for
 
 | Dependency | Namespace | Reason |
 | --- | --- | --- |
-| `cert-manager` | `cert-manager` | Provides TLS certificate injection for admission webhooks via `cert-manager.io/inject-ca-from` annotation. Without cert-manager, webhook TLS is not provisioned and the API server cannot call admission webhooks |
+| `cert-manager` | `cert-manager` | Provides TLS certificate injection for admission webhooks via `cert-manager.io/inject-ca-from` annotation. Without cert-manager, webhook TLS is not provisioned and the API server cannot call admission webhooks. It also issues the [metrics certificates](#metrics-certificates), without which the operator pods do not start |
 | `mariadb-operator` | `mariadb-system` | Waits for the separate `mariadb-operator-crds` release, which installs the `k8s.mariadb.com` CRDs (`MariaDB`, `Database`, `User`, `Grant`); Keystone reads `MariaDB` and creates the other resources for each Keystone CR |
 | `memcached-operator` | `memcached-system` | Installs the `memcached.c5c3.io` CRDs (`Memcached`) that the Keystone operator references for cache discovery |
 | `external-secrets` | `external-secrets` | Installs the `external-secrets.io` CRDs (`SecretStore`, `ClusterSecretStore`, `ExternalSecret`, `PushSecret`) used by Keystone to read store and secret status and create PushSecrets |

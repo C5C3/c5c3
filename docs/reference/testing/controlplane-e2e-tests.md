@@ -2119,10 +2119,15 @@ reconciles nothing and still serves metrics. The suite asserts that:
 
 - ServiceMonitor `c5c3-operator-metrics` carries the release's name, instance
   and `managed-by` labels, selects on name and instance, and names the endpoint
-  `port: metrics`, `path: /metrics`, `interval: 30s`;
-- the API server's proxy to that Service port returns a non-empty body with a
-  `rest_client_requests_total{` line within 60 s; client-go registers that
-  family in every manager, and the standby's lease calls feed it;
+  `port: metrics`, `path: /metrics`, `interval: 30s`, `scheme: https` with the
+  client certificate of the release;
+- that Service port returns a non-empty body with a
+  `rest_client_requests_total{` line to the client certificate within 60 s;
+  client-go registers that family in every manager, and the standby's lease calls
+  feed it;
+- `tests/e2e/lib/assert-operator-metrics-tls.sh` passes: the operator refuses HTTPS
+  without a client certificate and a clear-text request, and its certificate
+  verifies for its Service name only;
 - after `helm uninstall` the ServiceMonitor is gone within 60 s.
 
 The chart's `operator-library` dependency must be vendored first.

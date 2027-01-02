@@ -149,7 +149,7 @@ Deployment rollout, bootstrap Job).
 | [leader-election](#leader-election) | `keystone-lease` (operator-level) | Deleting the operator's Lease `keystone.openstack.c5c3.io` in `keystone-system`: a new Lease with a holder within 90s, acquired after the old one's last renewal unless the leader recreated it within its own term, renewed by its holder and unchanged for 30s; after a failover the former leader restarts; the CR stays Ready throughout and the re-elected leader reconciles a replica patch |
 | logging | `keystone-logging` | `spec.logging` propagation to oslo.log: defaults, level/format overrides, per-logger levels |
 | maintenance-endpoint-isolation | `keystone-endpoint-isolation` | Maintenance pods never become API Service backends: the non-terminating EndpointSlice address count for the API Service stays at exactly the live replica count — never above, never empty — across a sampling window that observes a live trust-flush pod holding a pod IP |
-| metrics | — (operator-level) | keystone-operator chart renders and removes the ServiceMonitor; metrics endpoint scrapeable |
+| metrics | — (operator-level) | keystone-operator chart renders and removes the ServiceMonitor; the operator returns metrics to the client certificate of the release over HTTPS and refuses a client without one and a clear-text request |
 | [multi-namespace](#multi-namespace) | `keystone-mns` in `keystone-mns-a`, `keystone-mns-b` and `keystone-mns-c` | One Keystone name in three namespaces: every child owned by its own namespace's Keystone alone, one schema each, three distinct fernet backup keys and key sets, a token valid at home (200) and refused in the other two (401); deleting one instance leaves the other two unchanged |
 | namespace-scoped-rbac | `keystone-ns-scoped` | Operator deployed with `rbac.namespaceScoped=true` + `webhook.enabled=false` beside a standalone webhook release (`webhook.standalone=true`): the standalone release's ClusterRole carries only the two webhook reads, the CR is defaulted at admission and reconciles to Ready, an invalid cron expression is rejected at admission, and the standalone pod's `controller_runtime_webhook_requests_total` counters show that it admitted both. With the CR Ready, the operator installed with `rbac.namespaceScoped=true` and `webhook.enabled=false` has started in namespace-scoped mode, logged no forbidden watch, never restarted, and counted a run of its `HealthCheck` step on its own metrics endpoint |
 | network-policy | `keystone-netpol` | Per-CR NetworkPolicy create/update/delete driven by `spec.networkPolicy` ingress sources; probe pods then find the target dropped on 9999, resolving a cluster name and reaching 3306, 6443 and 11211, a `keystone-system` client dropped on 9999 and reaching 5000, and a `keystone-netpol-outside` client dropped on 5000 until the update admits its namespace |
@@ -1392,8 +1392,8 @@ pods, the GlitchTip log and the Kubernetes events.
 
 - The operator in `keystone-system` reconciles this CR as well, with its own
   ClusterRole and without error tracking. The status of the CR does not tell the
-  two apart, so step 5 reads the counters of the second release through the API
-  server's pod proxy.
+  two apart, so step 5 reads the counters of the second release with
+  `tests/e2e/lib/scrape-operator-metrics.sh`.
 - Without a MariaDB, every pass of a healthy operator ends at the `Database` step
   with a requeue after 30 seconds and no error, and no Keystone pod starts. The
   CR sets `database.tls.mode: disabled`, because the `DatabaseTLS` step otherwise
