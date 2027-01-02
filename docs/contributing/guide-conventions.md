@@ -103,6 +103,17 @@ Do not use placeholder example names that no tutorial produces. If a value
 varies per reader, express it as a substitution rule anchored on a concrete
 devstack name.
 
+## TLS of the devstack Gateway
+
+A self-signed ClusterIssuer signs the certificate that the Gateway of the kind
+devstacks serves, and no client trusts it. An `openstack` command in a
+` ```bash ` block of a guide on those devstacks therefore passes `--insecure`. A
+guide that verifies the certificate exports `OS_CACERT`, or selects an entry of
+a `clouds.yaml` with `--os-cloud`, and leaves the flag out.
+
+`tests/unit/docs/guide_gateway_tls.bats` enforces this. Its header names the two
+guides it leaves out and the reason for each.
+
 ## Never edit operator-projected children
 
 On a ControlPlane devstack the Keystone and Horizon CRs are **projected** by the
