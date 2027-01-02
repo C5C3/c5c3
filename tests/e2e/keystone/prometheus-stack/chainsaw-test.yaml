@@ -27,9 +27,10 @@
 #             plumbing enabled the operator's monitoring.serviceMonitor.enabled
 #             value.
 #   Step 3  — Prometheus is scraping the keystone-operator job successfully
-#             (.health == "up" via /api/v1/targets), proving the cross-namespace
-#             ServiceMonitor selector tuning in deploy/bases/prometheus/release.yaml
-#             actually works end-to-end.
+#             over HTTPS (.health == "up" and an https:// scrape URL via
+#             /api/v1/targets), proving the cross-namespace ServiceMonitor
+#             selector tuning in deploy/bases/prometheus/release.yaml and the
+#             client certificate of the ServiceMonitor work end-to-end.
 #   Step 4  — Grafana has loaded the bundled keystone-operator dashboard via
 #             the sidecar-discovered grafana_dashboard=1 ConfigMap, proving
 #             the dashboard plumbing in deploy/overlays/kind/prometheus/kustomization.yaml
@@ -40,6 +41,11 @@
 #             against a future broken cp -f in deploy-infra.sh that would
 #             still pass the "Grafana loaded a dashboard" check in Step 4
 #             but ship the wrong content.
+#   Step 5  — A second release, keystone-operator-move, goes from plain HTTP
+#             to HTTPS through the values of metrics.tls.clearText, Scrape,
+#             Accept and Refuse, as docs/guides/day-2-operations.md describes
+#             it, and Prometheus scrapes it all the way: the job is up at
+#             every 5-second step from before the move to its end.
 #
 # Scope gating — two independent mechanisms, mirroring flux-web-health
 # and chaos-mesh-health:
@@ -77,8 +83,8 @@
 #
 # Why each step re-runs the presence guard rather than relying on a single
 # guarding script: chainsaw has no step-level skip — once Step 1 returns 0,
-# Steps 2-4 still execute. Embedding the guard in every step is the only
-# way to keep the SKIP semantics intact across all four assertions while
+# Steps 2-5 still execute. Embedding the guard in every step is the only
+# way to keep the SKIP semantics intact across all assertions while
 # still preserving step-level granularity (distinct catch blocks per step give CI useful per-failure diagnostics — losing that by collapsing into one mega-script would defeat the per-step structure called for).
 #
 # Why scripts and not chainsaw declarative `assert`s for the resources:
@@ -96,7 +102,7 @@ metadata:
     # `--selector 'overlay!=kind'` to exclude this test.
     overlay: kind
 spec:
-  # Timeout budget the six steps' kubectl waits and in-cluster
+  # Timeout budget the seven steps' kubectl waits and in-cluster
   # probes have these per-script upper bounds:
   #   Step 1  — kubectl wait HelmRelease Ready:      5m budget,
   #             timeout: 5m  (script timeout matches assert window).
@@ -122,11 +128,18 @@ spec:
   #             timeout: 3m  (same margin reasoning as Step 3).
   #   Step 4b — Dashboard sha256 byte-equality check: <2s budget,
   #             timeout: 60s (margin for kube-apiserver slowness).
-  # Aggregate worst case: 5m + 1m + 1m + 7m + 3m + 1m = 18m. In the
+  #   Step 5  — four Helm runs of up to 120s, a wait of up to 180s for the
+  #             targets after each of them, and the metrics TLS check, up to
+  #             100s: 1300s budget, timeout: 23m. The wait covers the
+  #             kubelet's refresh of the Secret that holds Prometheus's
+  #             configuration, which takes a minute or more after a
+  #             ServiceMonitor changed.
+  # Aggregate worst case: 5m + 1m + 1m + 7m + 3m + 1m + 23m = 41m. In the
   # realistic success path the HelmRelease wait returns in <1s because
   # deploy-infra's Phase 3 `wait_for_helmreleases` already blocked on
-  # Ready=True before this test runs. `timeouts.exec` and `timeouts.assert`
-  # are 20m so the aggregate fits cleanly inside the chainsaw-level cap.
+  # Ready=True before this test runs, and Step 5 takes about 4m. Every step
+  # script sets its own timeout. `timeouts.exec` is the cap of the catch and
+  # finally scripts that set none.
   timeouts:
     assert: 20m
     exec: 20m
@@ -394,9 +407,9 @@ spec:
                   2>/dev/null || echo "")
                 if [ -n "$resp" ]; then
                   health=$(printf "%s" "$resp" | jq -r \
-                    "[.data.activeTargets[] | select(.labels.job==\"keystone-operator\") | .health] | first // \"missing\"")
+                    "[.data.activeTargets[] | select(.labels.job==\"keystone-operator\")] | if length == 0 then \"missing\" elif all(.health == \"up\" and (.scrapeUrl | startswith(\"https://\"))) then \"up\" else map(.health + \" \" + .scrapeUrl) | join(\", \") end")
                   if [ "$health" = "up" ]; then
-                    echo "OK: keystone-operator target is up after ${i} attempt(s)"
+                    echo "OK: every keystone-operator target is up over HTTPS after ${i} attempt(s)"
                     exit 0
                   fi
                   echo "attempt ${i}/24: keystone-operator target health=${health}"
@@ -405,10 +418,10 @@ spec:
                 fi
                 sleep 10
               done
-              echo "FAIL: keystone-operator target never reached health=up within 24 attempts (~360s)"
+              echo "FAIL: the keystone-operator targets never reached health=up over HTTPS within 24 attempts (~360s)"
               exit 1
             '
-          echo "OK: Prometheus is scraping keystone-operator"
+          echo "OK: Prometheus is scraping keystone-operator over HTTPS"
     catch:
     - script:
         content: |
@@ -576,3 +589,127 @@ spec:
           echo "=== Canonical source (head) ==="
           REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || echo "")
           head -50 "${REPO_ROOT}/operators/keystone/dashboards/keystone-operator.json" 2>&1 || true
+
+  # ── Step 5 — A scraped release moves from HTTP to HTTPS ─────────────────
+  # The step takes the phases of "Operator upgrade: metrics TLS" in
+  # docs/guides/day-2-operations.md, each as one helm upgrade, and starts from
+  # metrics.tls.mode=disabled, which renders what a chart without metrics.tls
+  # rendered. webhook.enabled=false keeps the release clear of the webhook
+  # configurations of the primary one, whose lease its two pods never get: they
+  # stay standbys and serve metrics.
+  #
+  # Prometheus is read through the service proxy of the API server.
+  - name: metrics-tls-move
+    try:
+    - script:
+        timeout: 23m
+        shell: bash
+        content: |
+          set -euo pipefail
+          if ! kubectl get helmrelease kube-prometheus-stack -n monitoring >/dev/null 2>&1; then
+            echo "SKIP: kube-prometheus-stack HelmRelease not present (WITH_PROMETHEUS=false)."
+            exit 0
+          fi
+
+          NS=keystone-system
+          RELEASE=keystone-operator-move
+          JOB_TARGETS="[.data.activeTargets[] | select(.labels.job == \"$RELEASE\")]"
+          CHART="$(git rev-parse --show-toplevel)/operators/keystone/helm/keystone-operator"
+          # The image the job installed the primary release with.
+          IMAGE=$(helm get values keystone-operator -n "$NS" -o json | jq '{image: (.image // {})}')
+
+          # prometheus <path>: an answer of the Prometheus HTTP API.
+          prometheus() {
+            kubectl get --raw "/api/v1/namespaces/monitoring/services/http:kube-prometheus-stack-prometheus:9090/proxy/api/v1/$1"
+          }
+          # now: the time of Prometheus in whole seconds.
+          now() {
+            prometheus 'query?query=time()' | jq -r '.data.result[1] | tonumber | floor'
+          }
+          # upgrade <metrics.tls value>: installs or upgrades the release.
+          upgrade() {
+            helm upgrade --install "$RELEASE" "$CHART" --namespace "$NS" \
+              --values - \
+              --set replicas=2 \
+              --set webhook.enabled=false \
+              --set monitoring.serviceMonitor.enabled=true \
+              --set monitoring.serviceMonitor.interval=5s \
+              --set "metrics.tls.$1" \
+              --wait --timeout 120s <<<"$IMAGE" >/dev/null
+          }
+          # await_targets <scheme>: waits until the targets of the job are the
+          # pods of the release, all of them up, and scraped over <scheme>.
+          await_targets() {
+            local deadline=$((SECONDS + 180)) pods targets=""
+            while :; do
+              pods=$(kubectl get pods -n "$NS" -l "app.kubernetes.io/instance=$RELEASE" -o json \
+                | jq -c '[.items[] | select(.metadata.deletionTimestamp == null) | .metadata.name] | sort')
+              targets=$(prometheus 'targets?state=active' | jq -c "$JOB_TARGETS") || targets="[]"
+              if jq -e --argjson pods "$pods" --arg scheme "$1://" '
+                  (map(.labels.pod) | sort) == $pods and ($pods | length) == 2
+                  and all(.health == "up" and (.scrapeUrl | startswith($scheme)))' <<<"$targets" >/dev/null; then
+                echo "OK: both pods of $RELEASE are up over $1"
+                return
+              fi
+              if [ "$SECONDS" -ge "$deadline" ]; then
+                echo "FAIL: the targets of $RELEASE are not its two pods, up over $1, within 180s"
+                jq -r '.[] | "\(.labels.pod) \(.health) \(.scrapeUrl) \(.lastError)"' <<<"$targets"
+                exit 1
+              fi
+              sleep 2
+            done
+          }
+
+          upgrade mode=disabled
+          # An old pod stays until its successor has been ready for 20s. Prometheus
+          # needs up to 15s to discover a new pod and scrape it, and a faster
+          # rollout has seconds without a scraped pod, whatever the protocol.
+          # The chart leaves the field alone, so Helm keeps it.
+          kubectl patch deployment "$RELEASE" -n "$NS" --type merge \
+            -p '{"spec":{"minReadySeconds":20}}' >/dev/null
+          await_targets http
+          # The next whole second, so that the first step already has a scrape.
+          START=$(($(now) + 1))
+
+          upgrade clearText=Scrape
+          await_targets http
+          upgrade clearText=Accept
+          await_targets https
+          upgrade clearText=Refuse
+          await_targets https
+          END=$(now)
+
+          # count() has no value at a step without a target that is up.
+          QUERY=$(jq -rn --arg job "$RELEASE" '"count(up{job=\"\($job)\"} == 1)" | @uri')
+          VALUES=$(prometheus "query_range?query=$QUERY&start=$START&end=$END&step=5" | jq '.data.result')
+          WANT=$(((END - START) / 5 + 1))
+          GOT=$(jq 'map(.values | length) | add // 0' <<<"$VALUES")
+          if [ "$GOT" -ne "$WANT" ]; then
+            echo "FAIL: $RELEASE was up at $GOT of $WANT steps between $START and $END"
+            jq -c '.[].values[]' <<<"$VALUES"
+            exit 1
+          fi
+          echo "OK: $RELEASE was up at each of the $WANT steps of its move"
+
+          ../../lib/assert-operator-metrics-tls.sh "$NS" "deploy/$RELEASE"
+    catch:
+    - script:
+        content: |
+          echo "=== Release keystone-operator-move ==="
+          helm history keystone-operator-move -n keystone-system 2>&1 || true
+          helm get values keystone-operator-move -n keystone-system 2>&1 || true
+          echo "=== Pods, certificates and ServiceMonitor ==="
+          kubectl get pods,certificates,servicemonitors -n keystone-system \
+            -l app.kubernetes.io/instance=keystone-operator-move -o wide 2>&1 || true
+          kubectl describe pods -n keystone-system \
+            -l app.kubernetes.io/instance=keystone-operator-move 2>&1 | tail -60 || true
+          echo "=== Operator logs ==="
+          kubectl logs -n keystone-system -l app.kubernetes.io/instance=keystone-operator-move \
+            --all-containers --prefix --tail=60 2>&1 || true
+          echo "=== prometheus-operator logs ==="
+          kubectl logs -n monitoring deploy/kube-prometheus-stack-operator --tail=40 2>&1 || true
+    finally:
+    - script:
+        timeout: 120s
+        content: |
+          helm uninstall keystone-operator-move -n keystone-system --wait --timeout 90s 2>&1 || true

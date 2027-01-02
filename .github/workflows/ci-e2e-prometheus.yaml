@@ -9,10 +9,11 @@
 # ServiceMonitors (WITH_PROMETHEUS=true on hack/ci-deploy-operator.sh), and
 # runs two chainsaw suites: tests/e2e/keystone/prometheus-stack (HelmRelease
 # readiness and kind posture, ServiceMonitor presence in keystone-system,
-# Prometheus target health for keystone-operator, Grafana dashboard
-# presence) and tests/e2e/horizon/prometheus-stack (ServiceMonitor presence
-# in horizon-system, Prometheus target health for horizon-operator, an
-# ingested controller_runtime_reconcile_total series).
+# Prometheus target health for keystone-operator over HTTPS, Grafana
+# dashboard presence, a second release that moves from HTTP to HTTPS under
+# Prometheus) and tests/e2e/horizon/prometheus-stack (ServiceMonitor presence
+# in horizon-system, Prometheus target health for horizon-operator over
+# HTTPS, an ingested controller_runtime_reconcile_total series).
 #
 # A single job on the self-hosted runner. The kube-prometheus stack is
 # deterministic, so the job runs `continue-on-error: false`.

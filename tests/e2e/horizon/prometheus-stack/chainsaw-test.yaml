@@ -15,7 +15,7 @@
 #            enabled the chart's monitoring.serviceMonitor.enabled value.
 #   Step 2 — Prometheus scrapes the horizon-operator job: at least one
 #            active target carries labels.job == "horizon-operator", and
-#            every such target has health == "up".
+#            every such target has health == "up" and an https:// scrape URL.
 #   Step 3 — Prometheus ingested the operator's metrics: an instant query
 #            for controller_runtime_reconcile_total{job="horizon-operator"}
 #            returns at least one series. controller-runtime sets that
@@ -106,9 +106,9 @@ spec:
                   2>/dev/null || echo "")
                 if [ -n "$resp" ]; then
                   health=$(printf "%s" "$resp" | jq -r \
-                    "[.data.activeTargets[] | select(.labels.job==\"horizon-operator\") | .health] | if length == 0 then \"missing\" elif all(. == \"up\") then \"up\" else join(\",\") end")
+                    "[.data.activeTargets[] | select(.labels.job==\"horizon-operator\")] | if length == 0 then \"missing\" elif all(.health == \"up\" and (.scrapeUrl | startswith(\"https://\"))) then \"up\" else map(.health + \" \" + .scrapeUrl) | join(\", \") end")
                   if [ "$health" = "up" ]; then
-                    echo "OK: every horizon-operator target is up after ${i} attempt(s)"
+                    echo "OK: every horizon-operator target is up over HTTPS after ${i} attempt(s)"
                     exit 0
                   fi
                   echo "attempt ${i}/24: horizon-operator target health=${health}"
@@ -117,10 +117,10 @@ spec:
                 fi
                 sleep 10
               done
-              echo "FAIL: horizon-operator target never reached health=up within 24 attempts (~360s)"
+              echo "FAIL: the horizon-operator targets never reached health=up over HTTPS within 24 attempts (~360s)"
               exit 1
             '
-          echo "OK: Prometheus is scraping horizon-operator"
+          echo "OK: Prometheus is scraping horizon-operator over HTTPS"
     catch: &targets-dump
     - script:
         content: |
