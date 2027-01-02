@@ -1,0 +1,266 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Three agents on every node, so two nodes have 3 x 3 = 9 address pairs between
+# them. A kernel with fib_multipath_hash_policy=0 picks the uplink from the two
+# addresses alone: one agent per node would miss most broken uplinks, and more
+# ports of one pod would add nothing.
+#
+# The DaemonSets differ in their name and in app.kubernetes.io/instance.
+#
+# The agents run on the pod network, because that is the path they check. They
+# tolerate every taint and are system-node-critical, so a tainted or full node
+# keeps them.
+
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: node-reachability-agent-a
+  namespace: node-reachability-system
+  labels:
+    app.kubernetes.io/name: node-reachability-agent
+    app.kubernetes.io/instance: node-reachability-agent-a
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: node-reachability-agent
+      app.kubernetes.io/instance: node-reachability-agent-a
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: node-reachability-agent
+        app.kubernetes.io/instance: node-reachability-agent-a
+    spec:
+      serviceAccountName: node-reachability-agent
+      priorityClassName: system-node-critical
+      tolerations:
+        - operator: Exists
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: agent
+          image: ghcr.io/c5c3/c5c3-operator:latest
+          args:
+            - node-reachability-agent
+            - --enable-webhooks=false
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          ports:
+            - name: metrics
+              containerPort: 8080
+              protocol: TCP
+            - name: health
+              containerPort: 8081
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8081
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8081
+          resources:
+            limits:
+              cpu: 500m
+              memory: 128Mi
+            requests:
+              cpu: 10m
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+            seccompProfile:
+              type: RuntimeDefault
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: node-reachability-agent-b
+  namespace: node-reachability-system
+  labels:
+    app.kubernetes.io/name: node-reachability-agent
+    app.kubernetes.io/instance: node-reachability-agent-b
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: node-reachability-agent
+      app.kubernetes.io/instance: node-reachability-agent-b
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: node-reachability-agent
+        app.kubernetes.io/instance: node-reachability-agent-b
+    spec:
+      serviceAccountName: node-reachability-agent
+      priorityClassName: system-node-critical
+      tolerations:
+        - operator: Exists
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: agent
+          image: ghcr.io/c5c3/c5c3-operator:latest
+          args:
+            - node-reachability-agent
+            - --enable-webhooks=false
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          ports:
+            - name: metrics
+              containerPort: 8080
+              protocol: TCP
+            - name: health
+              containerPort: 8081
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8081
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8081
+          resources:
+            limits:
+              cpu: 500m
+              memory: 128Mi
+            requests:
+              cpu: 10m
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+            seccompProfile:
+              type: RuntimeDefault
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: node-reachability-agent-c
+  namespace: node-reachability-system
+  labels:
+    app.kubernetes.io/name: node-reachability-agent
+    app.kubernetes.io/instance: node-reachability-agent-c
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: node-reachability-agent
+      app.kubernetes.io/instance: node-reachability-agent-c
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: node-reachability-agent
+        app.kubernetes.io/instance: node-reachability-agent-c
+    spec:
+      serviceAccountName: node-reachability-agent
+      priorityClassName: system-node-critical
+      tolerations:
+        - operator: Exists
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: agent
+          image: ghcr.io/c5c3/c5c3-operator:latest
+          args:
+            - node-reachability-agent
+            - --enable-webhooks=false
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          ports:
+            - name: metrics
+              containerPort: 8080
+              protocol: TCP
+            - name: health
+              containerPort: 8081
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8081
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8081
+          resources:
+            limits:
+              cpu: 500m
+              memory: 128Mi
+            requests:
+              cpu: 10m
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+            seccompProfile:
+              type: RuntimeDefault

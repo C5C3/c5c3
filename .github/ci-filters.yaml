@@ -44,6 +44,12 @@ nova:
 # and envtest legs to the nova change. Nothing else of theirs.
 nova_chart_egress:
   - 'operators/nova/helm/nova-operator/templates/_helpers.tpl'
+# The c5c3 integration tests load the rights and the admission
+# policies of the node-reachability addon from this directory, so an
+# edit to it adds their unit and envtest legs. Listed under c5c3, it
+# would schedule the ControlPlane jobs too.
+node_reachability_base:
+  - 'deploy/bases/node-reachability/**'
 # ---------------------------------------------------------------
 # Service image sources. A change runs that service's e2e leg
 # against a freshly built image; the operator binary is untouched.

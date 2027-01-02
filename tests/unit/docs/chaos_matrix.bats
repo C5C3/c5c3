@@ -11,9 +11,9 @@
 #     included, a cell joins its suites with <br> in suite order, and the
 #     suite table carries the scenario, the component/role pairs, the
 #     budget and the random entries (joined by ", ", "none", or "—" without
-#     a random line), the node-kill, node-pause and preemption kinds of the
-#     multinode leg included; a second run changes nothing and --check
-#     passes;
+#     a random line), the node-kill, node-pause, node-uplink-loss and
+#     preemption kinds of the multinode leg included; a second run changes
+#     nothing and --check passes;
 #   - --check on a changed header prints the diff -u and fails naming the
 #     stale page, which it leaves untouched;
 #   - a suite without a matrix line, a matrix line with two fields, an
@@ -136,6 +136,7 @@ fixture() {
     "# Chaos matrix: nova self node-kill" \
     "# Chaos matrix: neutron self node-pause" \
     "# Chaos matrix: placement self preemption" \
+    "# Chaos matrix: rabbitmq self node-uplink-loss" \
     "# Chaos random: none (scripted fault, no Chaos Mesh kind)"
   {
     echo "# Chaos page"
@@ -198,6 +199,7 @@ matrix_rows() {
     "| cinder | — | — | — | — | — | — | [c-three](#c-three) (scale-to-zero) |"
   assert_contains "a node kill" "$rows" "| nova | — | [d-four](#d-four) (node-kill) | — |"
   assert_contains "a node pause" "$rows" "| neutron | — | [d-four](#d-four) (node-pause) | — |"
+  assert_contains "an uplink loss" "$rows" "| rabbitmq | — | [d-four](#d-four) (node-uplink-loss) | — |"
   assert_contains "a preemption" "$rows" "| placement | — | [d-four](#d-four) (preemption) | — |"
   assert_file_contains_fixed "the suite table has its header" "$root/page.md" \
     $'\n| Suite | Scenario ID | Matrix | Budget | Random |\n| --- | --- | --- | --- | --- |\n'

@@ -329,7 +329,11 @@ wrong one: writing it needs `patch` on `nodes`, Kubernetes cannot narrow that
 verb to one annotation key, and the labels and taints it carries with it are
 enough to lift `node-role.kubernetes.io/control-plane:NoSchedule` and put a
 privileged chassis pod on the control-plane node. The access chart therefore
-grants `nodes` read-only and has no `patch` opt-in at all. The chassis pod holds
+grants `nodes` read-only and has no `patch` opt-in at all. One component of the
+stack does hold the verb, the opt-in
+[node-reachability addon](../reference/infrastructure/node-reachability.md#rights),
+under a ServiceAccount of its own whose writes an admission policy narrows. The
+chassis pod holds
 no cluster-scoped grant of its own either, and the chart grants it no ClusterRole
 or ClusterRoleBinding write.
 

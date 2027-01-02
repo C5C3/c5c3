@@ -110,6 +110,15 @@
 #      CRDs gets no experiment delete but the overlay delete, an overlay
 #      without chaos-mesh/ no read and no delete, and a second run exits 0
 #      without "No resources found".
+#   5a. node-reachability goes before Chaos Mesh: the render without its
+#      Namespace, then the cordon where the label of the controller says it is
+#      its own, the exclusion from external load balancing where it has the
+#      controller's value, that label, and the condition on the nodes that
+#      carry it. A render that fails exits 1 before the first delete, a delete
+#      that fails before the first write on a node, and a read of the nodes that
+#      fails before Chaos Mesh goes. A cluster that never had the addon gets no
+#      write on a node that matches nothing, and an overlay without
+#      node-reachability/ no call at all.
 #   6. The dizzy stack goes at the end of step 3: its two HelmReleases, then
 #      its two HelmRepositories, then the PVCs in dizzy, after the
 #      kube-prometheus-stack release and before the PVCs of step 4, and step 7
@@ -228,6 +237,14 @@ cephconnections.csi.ceph.io"
 ORDER_DELETES='kubectl delete keystoneservice.c5c3.io/designate -n dns
 kubectl delete databaserestore.c5c3.io/before-upgrade -n openstack
 kubectl delete keystoneapplicationcredential.c5c3.io/workflow-appcred keystonecatalogentry.c5c3.io/workflow-dns keystoneproject.c5c3.io/workflow-project keystoneroleassignment.c5c3.io/workflow-member keystoneuser.c5c3.io/workflow mariadbdatabase.c5c3.io/workflow-db rabbitmqvhost.c5c3.io/workflow-bus -n workflow'
+# What the node-reachability step changes, in its order: the addon without its
+# Namespace, then the nodes.
+REACHABILITY_MUTATIONS='kubectl kustomize deploy/overlays/metal-stack/node-reachability
+kubectl delete -f - [kinds: ClusterRole DaemonSet Deployment]
+kubectl uncordon -l openstack.c5c3.io/peers-unreachable=cordoned
+kubectl label nodes -l node.kubernetes.io/exclude-from-external-load-balancers=peers-unreachable node.kubernetes.io/exclude-from-external-load-balancers-
+kubectl label nodes -l openstack.c5c3.io/peers-unreachable openstack.c5c3.io/peers-unreachable-
+kubectl patch node lab-a --subresource=status --type strategic -p {"status":{"conditions":[{"type":"openstack.c5c3.io/PeersUnreachable","$patch":"delete"}]}}'
 # The arguments of step 0's label removal.
 HYPERVISOR_LABELS_REMOVED="openstack.c5c3.io/chassis- openstack.c5c3.io/nova-compute-pool- \
 nova.openstack.cloud.sap/virt-driver- cobaltcore.cloud.sap/node-hypervisor-lifecycle-"
@@ -281,6 +298,12 @@ ippools.crd.projectcalico.org"
 #                          chaos-mesh/ fails
 #   BASE_RENDER            file answering that `kustomize` (default:
 #                          base-render.yaml)
+#   KUBECTL_REACHABILITY_RENDER_RC
+#                          non-empty: `kustomize` of node-reachability/ fails;
+#                          it answers reachability-render.yaml otherwise
+#   KUBECTL_NODE_CONDITIONS_RC
+#                          non-empty: `get nodes -o json`, which reads the
+#                          conditions of the nodes, fails
 #   KUBECTL_CHAOS_RENDER_RC
 #                          non-empty: `kustomize` of chaos-mesh/ fails; it
 #                          answers chaos-render.yaml otherwise
@@ -562,6 +585,40 @@ JSON
   {"metadata":{"namespace":"flux-system","name":"rabbitmq-cluster-operator"},"spec":{"prune":true},
    "status":{"inventory":{"entries":[{"id":"_rabbitmq-system__Namespace","v":"v1"}]}}}
 ]}
+JSON
+  # What `kubectl kustomize` renders for the overlay's node-reachability/, one
+  # object of each kind.
+  cat >"$dir/reachability-render.yaml" <<'YAML'
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: node-reachability-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: node-reachability-controller
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: node-reachability-agent-a
+  namespace: node-reachability-system
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: node-reachability-controller
+  namespace: node-reachability-system
+YAML
+  # lab-a carries the condition of the node-reachability controller, lab-b has
+  # never been judged.
+  cat >"$dir/nodes.json" <<'JSON'
+{"apiVersion":"v1","kind":"List","items":[
+{"apiVersion":"v1","kind":"Node","metadata":{"name":"lab-a"},"status":{"conditions":[
+ {"type":"Ready","status":"True"},{"type":"openstack.c5c3.io/PeersUnreachable","status":"False"}]}},
+{"apiVersion":"v1","kind":"Node","metadata":{"name":"lab-b"},"status":{"conditions":[
+ {"type":"Ready","status":"True"}]}}]}
 JSON
   # What `kubectl kustomize` renders for the overlay's chaos-mesh/.
   cat >"$dir/chaos-render.yaml" <<'YAML'
@@ -973,6 +1030,11 @@ BODY
   stub_on kubectl 'kustomize */ceph/cluster' --out-file "$dir/ceph-cluster-render.yaml"
   stub_on kubectl 'kustomize */dizzy-soak' --out-file "$dir/soak-render.yaml"
   stub_on kubectl 'kustomize */chaos-mesh' --out-file "$dir/chaos-render.yaml"
+  stub_on kubectl 'kustomize */node-reachability' --out-file "$dir/reachability-render.yaml"
+  # A body, because a test changes nodes.json between two runs.
+  kubectl_body 'get nodes -o json' <<'BODY'
+    cat "$STUB_DIR/state/nodes.json"
+BODY
   kubectl_body 'get clusterrole,clusterrolebinding,mutatingwebhookconfiguration,validatingwebhookconfiguration -l *' <<'BODY'
     if [ -n "${KUBECTL_CHART_OBJECTS_RC:-}" ] ||
       { [ -n "${KUBECTL_CHART_OBJECTS_FINAL_RC:-}" ] && grep -q 'delete customresourcedefinition' "$STUB_DIR/calls.log"; }; then
@@ -1195,6 +1257,10 @@ error: timed out waiting for the condition on networkchaos/lab-keystone-delay'
     'error: accumulating resources: accumulation err='"'"'accumulating resources from '"'"'cluster.yaml'"'"': open cluster.yaml: no such file or directory'
   kubectl_error "${KUBECTL_SOAK_RENDER_RC:+1}" 'kustomize */dizzy-soak' \
     'error: accumulating resources: accumulation err='"'"'accumulating resources from '"'"'identity.yaml'"'"': open identity.yaml: no such file or directory'
+  kubectl_error "${KUBECTL_REACHABILITY_RENDER_RC:+1}" 'kustomize */node-reachability' \
+    'error: accumulating resources: accumulation err='"'"'accumulating resources from '"'"'../../../bases/node-reachability'"'"': must build at directory'
+  kubectl_error "${KUBECTL_NODE_CONDITIONS_RC:+1}" 'get nodes -o json' \
+    'The connection to the server lab.example.com was refused'
   kubectl_error "${KUBECTL_CHAOS_RENDER_RC:+1}" 'kustomize */chaos-mesh' \
     'error: accumulating resources: accumulation err='"'"'accumulating resources from '"'"'../../../bases/chaos-mesh'"'"': must build at directory'
 
@@ -1415,7 +1481,7 @@ resolve() {
 # The recorded kubectl calls that change the cluster, plus the render, with the
 # delete flags every call carries and the patch payloads stripped, one per line.
 mutations() {
-  grep -E '^kubectl (delete|patch|kustomize|label|annotate|apply) ' "$STUB_DIR/calls.log" |
+  grep -E '^kubectl (delete|patch|kustomize|label|annotate|apply|uncordon) ' "$STUB_DIR/calls.log" |
     sed -e 's/ --ignore-not-found --wait --timeout=[0-9]*s//' \
       -e "s# --type merge -p {\"spec\":{\"suspend\":false}}##" \
       -e "s# --type merge -p {\"spec\":{\"deletionPolicy\":\"DeletePVCs\"}}##" \
@@ -1424,13 +1490,19 @@ mutations() {
       -e "s#${PROJECT_ROOT}/##g"
 }
 
+# calls_after_node_reachability — the recorded calls from the Chaos Mesh step on.
+# The patch of lab-a is the last call of the node-reachability step before it.
+calls_after_node_reachability() {
+  sed '1,/^kubectl patch node lab-a --subresource=status /d' "$STUB_DIR/calls.log"
+}
+
 # stack_namespace_names — the Namespaces of deploy/bases/operators/namespaces.yaml,
 # space-separated, then the two the kind base declares and the ones of the
-# Chaos Mesh, dizzy and Ceph overlays.
+# Chaos Mesh, dizzy, node-reachability and Ceph overlays.
 stack_namespace_names() {
   yq -N -r 'select(.kind == "Namespace") | .metadata.name' \
     "$PROJECT_ROOT/deploy/bases/operators/namespaces.yaml" | tr '\n' ' '
-  printf '%s' 'envoy-gateway-system headlamp-system chaos-mesh dizzy rook-ceph'
+  printf '%s' 'envoy-gateway-system headlamp-system chaos-mesh dizzy node-reachability-system rook-ceph'
 }
 
 # ---------------------------------------------------------------------------
@@ -1489,6 +1561,7 @@ stack_namespace_names() {
 
   local expected
   expected="$(printf '%s\n' \
+    "${REACHABILITY_MUTATIONS}" \
     'kubectl delete schedules.chaos-mesh.org,workflows.chaos-mesh.org --all -A' \
     'kubectl delete networkchaos.chaos-mesh.org,podchaos.chaos-mesh.org,statuschecks.chaos-mesh.org,workflownodes.chaos-mesh.org --all -A' \
     'kubectl delete remoteclusters.chaos-mesh.org --all' \
@@ -1553,10 +1626,10 @@ stack_namespace_names() {
     'kubectl delete lease cert-manager-cainjector-leader-election cert-manager-controller -n kube-system')"
   local actual
   actual="$(mutations | grep -v 'customresourcedefinition')"
-  assert_eq "the deletes run in finalizer order, Chaos Mesh, the dizzy soak and the lab hypervisors first (patches only for installed, suspended objects)" \
+  assert_eq "the deletes run in finalizer order, node-reachability, Chaos Mesh, the dizzy soak and the lab hypervisors first (patches only for installed, suspended objects)" \
     "$expected" "$actual"
 
-  # Chaos Mesh goes first: its CRD scope read, then its deletes, all before the
+  # Chaos Mesh goes next: its CRD scope read, then its deletes, all before the
   # first call of step 0, which reads the ControlPlane CRD for the OpenStack
   # cleanup. The per-pod records are left to the CRD delete of step 8.
   local scope_read scope_line chaos_first_line chaos_overlay_line step0_line
@@ -2118,7 +2191,7 @@ stack_namespace_names() {
   assert_contains "the error says the nodes cannot be listed" "$output" \
     "ERROR: cannot list the nodes (kubectl's error is above)."
   assert_not_contains "no maint- object is deleted" "$calls" "maint-"
-  assert_not_contains "no node label is removed" "$calls" "label nodes"
+  assert_not_contains "no node label of the hypervisors is removed" "$calls" "label nodes --all"
   assert_not_contains "no ControlPlane is deleted" "$calls" "delete controlplane"
 
   # A second run: the CRDs and the domain are gone.
@@ -2509,6 +2582,67 @@ run_program() {
 }
 
 # ---------------------------------------------------------------------------
+# Test 6c: node-reachability, before Chaos Mesh
+# ---------------------------------------------------------------------------
+@test "the node-reachability step deletes the addon and clears the nodes it wrote to" {
+  require_tool yq
+
+  local tmp calls
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/tmp.XXXXXX")"
+  make_stubs
+
+  # node-reachability/ does not render: exit 1 before the first delete.
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_REACHABILITY_RENDER_RC=1
+  calls="$(stub_calls)"
+  assert_eq "a node-reachability/ that does not render exits 1" "1" "$status"
+  assert_contains "says which overlay cannot be rendered" "$output" \
+    "ERROR: cannot render $PROJECT_ROOT/deploy/overlays/metal-stack/node-reachability (kustomize's error is above)."
+  assert_not_contains "before any delete" "$calls" "kubectl delete"
+  assert_not_contains "and before any write on a node" "$calls" "uncordon"
+
+  # The addon does not go: its controller can still run and would cordon a node
+  # again, so no node is touched.
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_DELETE_RC=1
+  calls="$(stub_calls)"
+  assert_eq "an addon delete that fails exits 1" "1" "$status"
+  assert_contains "says which delete" "$output" "deleting the node-reachability overlay"
+  assert_not_contains "and uncordons no node" "$calls" "uncordon"
+
+  # The conditions cannot be read: exit 1 before the next step.
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true KUBECTL_NODE_CONDITIONS_RC=1
+  calls="$(stub_calls)"
+  assert_eq "a node read that fails exits 1" "1" "$status"
+  assert_contains "says what cannot be read" "$output" \
+    "ERROR: cannot read the conditions of the nodes (the error is above)."
+  assert_not_contains "and Chaos Mesh stays" "$calls" "chaos-mesh.org --all"
+
+  # A cluster that never had the addon: the selectors match no node, and no node
+  # has the condition.
+  sed -i.bak 's#{"type":"openstack.c5c3.io/PeersUnreachable","status":"False"}#{"type":"DiskPressure","status":"False"}#' \
+    "$STUB_DIR/state/nodes.json"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true
+  assert_eq "a cluster without the addon tears down" "0" "$status"
+  assert_eq "with the deletes and the selectors that match nothing" \
+    "$(sed '$d' <<<"$REACHABILITY_MUTATIONS")" "$(mutations | head -n 5)"
+  assert_not_contains "and without a patch of any node" "$(stub_calls)" "kubectl patch node "
+
+  # An overlay without node-reachability/: the step makes no call.
+  mkdir -p "$tmp/plain/base" "$tmp/plain/infrastructure"
+  : >"$tmp/plain/base/kustomization.yaml"
+  : >"$tmp/plain/infrastructure/kustomization.yaml"
+  stub_calls_clear
+  run_teardown EXTERNAL_CLUSTER=true EXTERNAL_OVERLAY="$tmp/plain"
+  calls="$(stub_calls)"
+  assert_eq "an overlay without node-reachability/ tears down" "0" "$status"
+  assert_eq "without a call of this step" "" \
+    "$(grep -e node-reachability/ -e uncordon -e peers-unreachable -e 'get nodes -o json' <<<"$calls" || true)"
+}
+
+# ---------------------------------------------------------------------------
 # Test 7: Chaos Mesh, before step 0
 # ---------------------------------------------------------------------------
 @test "the Chaos Mesh step releases the faults first and stops on what it cannot read, delete or render" {
@@ -2525,7 +2659,7 @@ run_program() {
   # it, the hint follows, and nothing after it is deleted.
   stub_calls_clear
   run_teardown EXTERNAL_CLUSTER=true KUBECTL_CHAOS_DELETE_RC=1
-  calls="$(stub_calls)"
+  calls="$(calls_after_node_reachability)"
   assert_eq "an experiment delete that runs out exits 1" "1" "$status"
   assert_contains "the error names the experiment step" "$output" \
     "deleting the Chaos Mesh experiments failed or did not finish within 600s"
@@ -2544,7 +2678,7 @@ run_program() {
   # The scope read fails: exit 1 before any delete.
   stub_calls_clear
   run_teardown EXTERNAL_CLUSTER=true KUBECTL_CHAOS_CRD_SCOPE_RC=1
-  calls="$(stub_calls)"
+  calls="$(calls_after_node_reachability)"
   assert_eq "a CRD scope read that fails exits 1" "1" "$status"
   assert_contains "says the scope cannot be read" "$output" \
     "ERROR: cannot read the scope of the cluster's CRDs (kubectl's error is above)."
@@ -2554,7 +2688,7 @@ run_program() {
   # chaos-mesh/ does not render: exit 1 before its delete and before step 0.
   stub_calls_clear
   run_teardown EXTERNAL_CLUSTER=true KUBECTL_CHAOS_RENDER_RC=1
-  calls="$(stub_calls)"
+  calls="$(calls_after_node_reachability)"
   assert_eq "a chaos-mesh/ that does not render exits 1" "1" "$status"
   assert_contains "says which overlay cannot be rendered" "$output" \
     "ERROR: cannot render $PROJECT_ROOT/deploy/overlays/metal-stack/chaos-mesh (kustomize's error is above)."
@@ -2565,7 +2699,7 @@ run_program() {
   # step 0, and before Flux, which clears the HelmRelease finalizer, goes.
   stub_calls_clear
   run_teardown EXTERNAL_CLUSTER=true KUBECTL_CHAOS_OVERLAY_DELETE_RC=1
-  calls="$(stub_calls)"
+  calls="$(calls_after_node_reachability)"
   assert_eq "an overlay delete that runs out exits 1" "1" "$status"
   assert_contains "names the overlay step" "$output" \
     "deleting the Chaos Mesh overlay (HelmRelease, HelmRepository and module loader) failed or did not finish within 600s"
@@ -2784,7 +2918,7 @@ run_program() {
   # dizzy-soak/ does not render: exit 1 before its delete and step 0.
   stub_calls_clear
   run_teardown EXTERNAL_CLUSTER=true KUBECTL_SOAK_RENDER_RC=1
-  calls="$(stub_calls)"
+  calls="$(calls_after_node_reachability)"
   assert_eq "a dizzy-soak/ that does not render exits 1" "1" "$status"
   assert_contains "says which overlay cannot be rendered" "$output" \
     "ERROR: cannot render $PROJECT_ROOT/deploy/overlays/metal-stack/dizzy-soak (kustomize's error is above)."

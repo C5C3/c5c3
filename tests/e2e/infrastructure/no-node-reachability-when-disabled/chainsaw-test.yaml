@@ -1,0 +1,96 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Chainsaw E2E test: without WITH_NODE_REACHABILITY=true, `make deploy-infra`
+# installs nothing of the node-reachability addon. Its controller cordons nodes
+# and evicts pods in every namespace, so a cluster that did not ask for it must
+# not have it.
+#
+# The unit tests (tests/unit/hack/deploy_infra_node_reachability_flag.bats,
+# tests/unit/deploy/node_reachability_overlay.bats) read the gate and the render.
+# This suite asks the cluster, so it also finds an apply that left the gate and
+# an overlay that deploy/overlays/kind/base pulled in.
+#
+# It runs in the default legs of the e2e-infra job. No job sets the switch.
+---
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: no-node-reachability-when-disabled
+spec:
+  # Eight kubectl gets, and a dump on failure.
+  timeouts:
+    assert: 2m
+    exec: 2m
+  steps:
+  - try:
+    - script:
+        timeout: 2m
+        # Chainsaw defaults to `sh`, which rejects `set -o pipefail`.
+        shell: bash
+        content: |
+          set -euo pipefail
+
+          # kubectl exits 1 for an object that does not exist and for a lookup
+          # that got no answer. --ignore-not-found turns the first into exit 0
+          # with no output, and every other failure stops the suite. stderr goes
+          # to its own file, because kubectl also warns there when it exits 0.
+          # Every kind below is built in, so there is no missing CRD to allow
+          # for. no-nfs-when-disabled has the long form of this helper.
+          #
+          # Sets FOUND to the matching resource names, empty when absent.
+          FOUND=""
+          lookup() {
+            local rc=0 err
+            err="$(mktemp)"
+            FOUND="$(kubectl get "$@" --ignore-not-found -o name 2>"${err}")" || rc=$?
+            if [ "${rc}" -ne 0 ]; then
+              echo "FAIL: kubectl get $* failed: $(cat "${err}")"
+              rm -f "${err}"
+              exit 1
+            fi
+            rm -f "${err}"
+          }
+
+          # The producers are the files of deploy/bases/node-reachability.
+          for object in \
+            namespace/node-reachability-system \
+            validatingadmissionpolicy.admissionregistration.k8s.io/node-reachability-agent-own-report \
+            validatingadmissionpolicy.admissionregistration.k8s.io/node-reachability-controller-node-writes \
+            validatingadmissionpolicybinding.admissionregistration.k8s.io/node-reachability-agent-own-report \
+            validatingadmissionpolicybinding.admissionregistration.k8s.io/node-reachability-controller-node-writes \
+            clusterrole.rbac.authorization.k8s.io/node-reachability-controller \
+            clusterrolebinding.rbac.authorization.k8s.io/node-reachability-controller; do
+            lookup "${object}"
+            if [ -n "${FOUND}" ]; then
+              echo "FAIL: ${object} exists on a default cluster."
+              echo "      hack/deploy-infra.sh applied the node-reachability overlay outside"
+              echo "      the WITH_NODE_REACHABILITY gate, or the overlay was pulled into"
+              echo "      deploy/overlays/kind/base."
+              exit 1
+            fi
+            echo "OK: no ${object}"
+          done
+
+          # No node carries a trace of the controller.
+          lookup nodes -l openstack.c5c3.io/peers-unreachable
+          if [ -n "${FOUND}" ]; then
+            echo "FAIL: a node carries the label of the node-reachability controller:"
+            printf '%s\n' "${FOUND}"
+            exit 1
+          fi
+          echo "OK: no node carries the label openstack.c5c3.io/peers-unreachable"
+
+          echo "PASS: the default deploy has nothing of the node-reachability addon."
+    catch:
+    - script:
+        content: |
+          echo "=== Namespace node-reachability-system ==="
+          kubectl get namespace node-reachability-system -o wide 2>&1 || true
+          kubectl get all -n node-reachability-system -o wide 2>&1 || true
+          echo "=== Cluster-scoped objects ==="
+          kubectl get validatingadmissionpolicies,validatingadmissionpolicybindings,clusterroles,clusterrolebindings \
+            -o name 2>&1 | grep node-reachability || true
+          echo "=== Nodes ==="
+          kubectl get nodes --show-labels 2>&1 || true

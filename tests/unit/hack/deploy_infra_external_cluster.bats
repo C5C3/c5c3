@@ -11,8 +11,9 @@
 #      opt-ins by name, accepts WITH_NFS=true only for an overlay with an
 #      nfs/ kustomization, WITH_CHAOS_MESH=true only for one with a
 #      chaos-mesh/ kustomization, WITH_DIZZY=true only for one with a
-#      dizzy/ kustomization and WITH_PROMETHEUS=true only for one with a
-#      prometheus/ kustomization (refusing a directory without one, and only
+#      dizzy/ kustomization, WITH_PROMETHEUS=true only for one with a
+#      prometheus/ kustomization and WITH_NODE_REACHABILITY=true only for one
+#      with a node-reachability/ kustomization (refusing a directory without one, and only
 #      after the base/ check, before the cluster is contacted), refuses an
 #      overlay without its two kustomizations, a
 #      CONTROLPLANE_NAME the overlay's rendered by-hand ControlPlane does not
@@ -264,7 +265,8 @@ run_preflight() {
   (
     unset EXTERNAL_CLUSTER EXTERNAL_OVERLAY WITH_CONTROLPLANE WITH_CONTROLPLANE_CR \
       CONTROLPLANE_NAME WITH_VPA WITH_METRICS_SERVER WITH_REGISTRY_CACHE \
-      WITH_CHAOS_MESH WITH_OVN_KERNEL_MODULES WITH_NFS WITH_DIZZY WITH_FRR_K8S
+      WITH_CHAOS_MESH WITH_OVN_KERNEL_MODULES WITH_NFS WITH_DIZZY WITH_FRR_K8S \
+      WITH_NODE_REACHABILITY
     for assignment in "$@"; do
       [[ "$assignment" == KUBECTL_* ]] || export "${assignment?}"
     done
@@ -834,6 +836,37 @@ YAML
   assert_contains "for its missing base/ and infrastructure/" "$output" \
     "EXTERNAL_OVERLAY='$tmp/empty' has no base/ and infrastructure/ kustomization"
   assert_not_contains "and not for its prometheus/" "$output" "WITH_PROMETHEUS=true needs"
+}
+
+# ---------------------------------------------------------------------------
+# Test 3f: WITH_NODE_REACHABILITY=true needs the overlay's node-reachability/
+# ---------------------------------------------------------------------------
+@test "preflight_checks under EXTERNAL_CLUSTER=true accepts WITH_NODE_REACHABILITY=true only with a node-reachability/ kustomization" {
+  local tmp
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
+  make_stub_path "$tmp/bin" kubectl jq curl
+
+  run run_preflight "$tmp/bin" EXTERNAL_CLUSTER=true WITH_NODE_REACHABILITY=true
+  assert_eq "WITH_NODE_REACHABILITY=true passes with the default overlay, which has node-reachability/" "0" "$status"
+  assert_contains "and reaches the end of preflight" "$output" "Pre-flight checks passed."
+
+  # An overlay with the two kustomizations Steps 3 and 5 apply, and a
+  # node-reachability/ that is a directory without a kustomization.
+  mkdir -p "$tmp/lab/base" "$tmp/lab/infrastructure" "$tmp/lab/node-reachability"
+  : >"$tmp/lab/base/kustomization.yaml"
+  : >"$tmp/lab/infrastructure/kustomization.yaml"
+  : >"$tmp/lab/infrastructure/gateway-certificate.yaml"
+
+  stub_calls_clear
+  run run_preflight "$tmp/bin" EXTERNAL_CLUSTER=true WITH_NODE_REACHABILITY=true EXTERNAL_OVERLAY="$tmp/lab"
+  assert_eq "WITH_NODE_REACHABILITY=true is refused for an overlay without the kustomization" "1" "$status"
+  assert_contains "the refusal names the missing file" "$output" \
+    "ERROR: EXTERNAL_CLUSTER=true WITH_NODE_REACHABILITY=true needs $tmp/lab/node-reachability/kustomization.yaml, which does not exist"
+  assert_eq "and comes before the cluster is contacted" "" "$(stub_calls_matching '^kubectl ')"
+
+  # Only the value true turns the addon on.
+  run run_preflight "$tmp/bin" EXTERNAL_CLUSTER=true WITH_NODE_REACHABILITY=yes EXTERNAL_OVERLAY="$tmp/lab"
+  assert_eq "the same overlay passes with WITH_NODE_REACHABILITY=yes" "0" "$status"
 }
 
 # ---------------------------------------------------------------------------

@@ -1,0 +1,540 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Chainsaw chaos E2E test: a node loses half of its pod-to-pod connections and
+# stays Ready, and the node-reachability addon takes the control plane off it
+# while the fault is still there.
+#
+# Fault: ../lib/nodes.sh uplink-loss on the victim worker. An nftables rule on
+# the node drops what its pods send to other nodes for half of the address
+# pairs, as a router does that hashes packets over two uplinks, one of them
+# broken. The kubelet sends from the host network, so the node stays Ready, and
+# every readiness probe passes, because the kubelet on the same node sends it.
+# Kubernetes alone moves nothing away from such a node.
+#
+# Claim, phase by phase:
+#   found     Within 150 s of the rule the Node carries the condition
+#             PeersUnreachable=True. With nine address pairs to each peer, a
+#             seed that spares a whole peer is rare; the suite then tries the
+#             next one, at most three.
+#   avoided   The victim is cordoned and carries the two labels, still reads
+#             Ready=True and keeps the pods of its DaemonSets. The other nodes
+#             carry none of it.
+#   evicted   Within 300 s each API runs three Ready pods off the victim, and
+#             the Galera member of the victim is gone, while the other two
+#             stay in one Primary component with the old cluster UUID.
+#   served    No request fails later than 30 s after that, with the rule still
+#             in force.
+#   returned  Within 7 minutes of the repair the victim is schedulable and
+#             carries neither label, the Galera has three members again with
+#             the old UUID, and every row a client got acknowledged is on all
+#             three.
+#
+# Blast radius: the connections of the victim's pods to other nodes. The
+# control-plane node is never faulted. The victim is the worker whose Galera
+# member is not the primary, so the eviction moves no primary.
+#
+# Leg: multinode (metadata.labels chaos.c5c3.io/topology: multinode), after
+# api-worker-loss. No other suite runs with the addon: the cleanup of step 3
+# removes it and clears the nodes.
+#
+# Workload: the token and placement streams of ../lib/workload.sh, and the pod
+# uplink-loss-writer, which writes one numbered row per second through the
+# primary Service and logs each number the database acknowledged. Both run off
+# the victim, which is cordoned while they start.
+# Chaos matrix: keystone self node-uplink-loss
+# Chaos matrix: placement self node-uplink-loss
+# Chaos matrix: mariadb self node-uplink-loss
+# Chaos random: none (scripted fault, no Chaos Mesh kind)
+# Chaos budget: failures=30 recovery=30s
+# Chaos budget measured: 2027-01-02, kind, failures 8, recovery 0 s
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: api-uplink-loss
+  labels:
+    chaos.c5c3.io/topology: multinode
+spec:
+  namespace: openstack
+  concurrent: false
+  timeouts:
+    assert: 10m
+    # The Keystone and the Placement drop their schemas from the Galera, whose
+    # members then stop one after the other.
+    delete: 5m
+    cleanup: 5m
+  steps:
+  # ── Step 1: The database Secrets ────────────────────────────────────────
+  # The passwords are generated at run time, so none sits in Git. The cleanup
+  # runs last, when the MariaDB is gone: nothing owns its claims and its
+  # generated root password, and a second run would start on the old data.
+  - try:
+    - script:
+        shell: bash
+        timeout: 1m
+        content: |
+          set -euo pipefail
+          for cr in keystone-uplink-loss placement-uplink-loss; do
+            PW="$(head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9')"
+            kubectl create secret generic "${cr}-db" -n "$NAMESPACE" \
+              --from-literal=username="$cr" --from-literal=password="$PW" \
+              --dry-run=client -o yaml | kubectl apply -f -
+          done
+    cleanup:
+    - script:
+        shell: bash
+        timeout: 3m
+        content: |
+          kubectl get pvc -n "$NAMESPACE" -o name | grep -E -- '-uplink-loss-db-[0-9]+$' |
+            xargs -r kubectl delete -n "$NAMESPACE" --ignore-not-found --timeout=2m || true
+          kubectl delete secret uplink-loss-db-root keystone-uplink-loss-db placement-uplink-loss-db \
+            -n "$NAMESPACE" --ignore-not-found --timeout=30s || true
+          kubectl delete configmap uplink-loss-verify -n "$NAMESPACE" --ignore-not-found --timeout=30s || true
+  # ── Step 2: One zone per node, the workers open, the Galera, the two APIs ──
+  - try:
+    - script:
+        shell: bash
+        timeout: 2m
+        content: |
+          set -eu
+          ../lib/nodes.sh zones
+          ../lib/nodes.sh open
+    - apply:
+        file: 00-mariadb.yaml
+    - assert:
+        resource:
+          apiVersion: k8s.mariadb.com/v1alpha1
+          kind: MariaDB
+          metadata:
+            name: uplink-loss-db
+            namespace: openstack
+          status:
+            (conditions[?type == 'Ready']):
+            - status: "True"
+    - apply:
+        file: 01-keystone-cr.yaml
+    - apply:
+        file: 02-placement-cr.yaml
+    - assert:
+        resource:
+          apiVersion: keystone.openstack.c5c3.io/v1alpha1
+          kind: Keystone
+          metadata:
+            name: keystone-uplink-loss
+            namespace: openstack
+          status:
+            (conditions[?type == 'Ready']):
+            - status: "True"
+              reason: AllReady
+    - assert:
+        resource:
+          apiVersion: placement.openstack.c5c3.io/v1alpha1
+          kind: Placement
+          metadata:
+            name: placement-uplink-loss
+            namespace: openstack
+          status:
+            (conditions[?type == 'Ready']):
+            - status: "True"
+              reason: AllReady
+    catch: &dump
+    - script:
+        timeout: 3m
+        content: ../diagnostics.sh chaos keystone-uplink-loss --dep-label=app.kubernetes.io/instance=uplink-loss-db
+    - script: &state
+        shell: bash
+        timeout: 3m
+        content: |
+          echo "=== Nodes ==="
+          kubectl get nodes -o wide --show-labels 2>&1 || true
+          kubectl get nodes -o json | jq -r '.items[] | "\(.metadata.name) unschedulable=\(.spec.unschedulable // false) "
+            + ([.status.conditions[] | "\(.type)=\(.status) (\(.reason): \(.message))"] | join("; "))' 2>&1 || true
+          echo "=== Reports of the agents ==="
+          kubectl get pods -n node-reachability-system -o wide 2>&1 || true
+          kubectl get configmaps -n node-reachability-system -l app.kubernetes.io/name=node-reachability-report -o json |
+            jq -r '.items[] | "\(.metadata.name) \(.data["report.json"])"' 2>&1 || true
+          echo "=== Logs of the addon ==="
+          kubectl logs -n node-reachability-system -l app.kubernetes.io/name=node-reachability-controller --prefix --tail=80 2>&1 || true
+          kubectl logs -n node-reachability-system -l app.kubernetes.io/name=node-reachability-agent --prefix --tail=10 2>&1 || true
+          kubectl get events -n default --sort-by=.lastTimestamp 2>&1 | tail -30 || true
+          echo "=== Workloads ==="
+          for cr in keystone-uplink-loss placement-uplink-loss uplink-loss-db; do
+            kubectl get deploy,sts,pdb,pod -n "$NAMESPACE" -l "app.kubernetes.io/instance=${cr}" -o wide 2>&1 || true
+          done
+          kubectl get mariadb uplink-loss-db -n "$NAMESPACE" -o yaml 2>&1 || true
+          kubectl get events -n "$NAMESPACE" --sort-by=.lastTimestamp 2>&1 | tail -40 || true
+          kubectl logs uplink-loss-writer -n "$NAMESPACE" --tail=60 2>&1 || true
+    - script:
+        timeout: 1m
+        content: ../lib/workload.sh dump api-uplink-loss
+    cleanup:
+    - script:
+        shell: bash
+        timeout: 2m
+        content: |
+          ../lib/nodes.sh close || true
+          ../lib/nodes.sh zones-clear || true
+  # ── Step 3: The addon, and no finding on a healthy cluster ──────────────
+  # Its cleanup runs before the ones of the steps above, so the CRs are deleted
+  # without a controller that evicts their pods.
+  - try:
+    - script:
+        shell: bash
+        timeout: 10m
+        content: |
+          set -euo pipefail
+          kubectl apply -k node-reachability
+          for workload in daemonset/node-reachability-agent-a daemonset/node-reachability-agent-b \
+            daemonset/node-reachability-agent-c deployment/node-reachability-controller; do
+            kubectl rollout status "$workload" -n node-reachability-system --timeout=3m
+          done
+
+          # An agent counts after two minutes of being Ready, and the next
+          # reports follow within 30 s.
+          agents="app.kubernetes.io/name=node-reachability-agent"
+          nodes="$(kubectl get nodes -o name | wc -l | tr -d ' ')"
+          deadline=$((SECONDS + 240))
+          while true; do
+            settled="$(kubectl get pods -n node-reachability-system -l "$agents" -o json | jq '[.items[].status.conditions[]?
+              | select(.type == "Ready" and .status == "True" and (now - (.lastTransitionTime | fromdate)) >= 120)] | length')"
+            [ "$settled" -lt $((3 * nodes)) ] || break
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "FAIL: ${settled} of $((3 * nodes)) agents are Ready for two minutes"
+              exit 1
+            fi
+            sleep 5
+          done
+          sleep 40
+          touched="$(kubectl get nodes -o json | jq -r '.items[]
+            | select(any(.status.conditions[]; .type == "openstack.c5c3.io/PeersUnreachable")
+                or .metadata.labels["openstack.c5c3.io/peers-unreachable"] != null or .spec.unschedulable) | .metadata.name')"
+          if [ -n "$touched" ]; then
+            echo "FAIL: the controller wrote to a node of a healthy cluster: $(xargs <<<"$touched")"
+            exit 1
+          fi
+          echo "OK: ${settled} agents on ${nodes} nodes, and no Node carries a condition, a label or a cordon"
+    catch: *dump
+    cleanup:
+    - script:
+        shell: bash
+        timeout: 5m
+        content: |
+          kubectl delete -k node-reachability --ignore-not-found --timeout=3m || true
+          # What the controller wrote, as hack/teardown-infra.sh removes it. The
+          # cordon of both workers is the default of the leg, so it stays.
+          exclude=node.kubernetes.io/exclude-from-external-load-balancers
+          kubectl label nodes -l "${exclude}=peers-unreachable" "${exclude}-" || true
+          kubectl label nodes -l openstack.c5c3.io/peers-unreachable openstack.c5c3.io/peers-unreachable- || true
+          kubectl get nodes -o json | jq -r '.items[]
+            | select(any(.status.conditions[]; .type == "openstack.c5c3.io/PeersUnreachable")) | .metadata.name' |
+            while IFS= read -r node; do
+              kubectl patch node "$node" --subresource=status --type strategic \
+                -p '{"status":{"conditions":[{"type":"openstack.c5c3.io/PeersUnreachable","$patch":"delete"}]}}' || true
+            done
+          ../lib/nodes.sh close || true
+  # ── Step 4: The victim, the two streams and the writer ──────────────────
+  - try:
+    - script:
+        shell: bash
+        timeout: 4m
+        content: |
+          set -euo pipefail
+          . ./probe-lib.sh
+          nodes="$(kubectl get nodes -o name | sed 's|^node/||' | LC_ALL=C sort)"
+          for deploy in keystone-uplink-loss placement-uplink-loss; do
+            ready="$(ready_nodes "$deploy")"
+            if [ "$ready" != "$nodes" ]; then
+              echo "FAIL: the Ready pods of ${deploy} run on [$(xargs <<<"$ready")], want one on each of [$(xargs <<<"$nodes")]"
+              exit 1
+            fi
+          done
+
+          PRIMARY="$(kubectl get mariadb uplink-loss-db -n "$NAMESPACE" -o jsonpath='{.status.currentPrimary}')"
+          PRIMARY_NODE="$(kubectl get pod "$PRIMARY" -n "$NAMESPACE" -o jsonpath='{.spec.nodeName}')"
+          VICTIM="$(../lib/nodes.sh victim)"
+          if [ "$VICTIM" = "$PRIMARY_NODE" ]; then
+            VICTIM="$(../lib/nodes.sh survivor)"
+          fi
+          MEMBER="$(kubectl get pods -n "$NAMESPACE" -l app.kubernetes.io/instance=uplink-loss-db \
+            --field-selector "spec.nodeName=${VICTIM}" -o json |
+            jq -r '.items[] | select(any(.metadata.ownerReferences[]?; .kind == "StatefulSet")) | .metadata.name')"
+          STATUS="$(galera "$PRIMARY")"
+          read -r _ _ UUID _ <<<"$STATUS"
+          if [ -z "$MEMBER" ] || [ -z "$UUID" ]; then
+            echo "FAIL: no Galera member on ${VICTIM} ('${MEMBER}') or no cluster UUID on ${PRIMARY} ('${STATUS}')"
+            exit 1
+          fi
+          kubectl create configmap "$STATE" -n "$NAMESPACE" \
+            --from-literal=victim="$VICTIM" --from-literal=member="$MEMBER" --from-literal=uuid="$UUID" \
+            --from-literal=memberUID="$(kubectl get pod "$MEMBER" -n "$NAMESPACE" -o jsonpath='{.metadata.uid}')" \
+            --dry-run=client -o yaml | kubectl apply -f -
+          echo "OK: the victim is ${VICTIM} with ${MEMBER}; the primary ${PRIMARY} is on ${PRIMARY_NODE}"
+          ../lib/nodes.sh close "$VICTIM"
+    - script:
+        timeout: 6m
+        content: >-
+          ../lib/workload.sh start api-uplink-loss --
+          --streams token,placement
+          --keystone http://keystone-uplink-loss.openstack.svc:5000/v3
+          --placement http://placement-uplink-loss.openstack.svc:8778
+    - script:
+        shell: bash
+        timeout: 4m
+        content: |
+          set -euo pipefail
+          NODE="$(kubectl get nodes -l node-role.kubernetes.io/control-plane -o jsonpath='{.items[0].metadata.name}')"
+          IMAGE="$(kubectl get pod uplink-loss-db-0 -n "$NAMESPACE" -o jsonpath='{.spec.containers[?(@.name=="mariadb")].image}')"
+          kubectl apply -f - <<YAML
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: uplink-loss-writer
+            namespace: ${NAMESPACE}
+          spec:
+            nodeSelector:
+              kubernetes.io/hostname: ${NODE}
+            restartPolicy: Never
+            automountServiceAccountToken: false
+            securityContext:
+              runAsNonRoot: true
+              runAsUser: 999
+              runAsGroup: 999
+              seccompProfile:
+                type: RuntimeDefault
+            containers:
+              - name: writer
+                image: ${IMAGE}
+                env:
+                  - name: MYSQL_PWD
+                    valueFrom:
+                      secretKeyRef:
+                        name: uplink-loss-db-root
+                        key: password
+                command:
+                  - bash
+                  - -c
+                  - |
+                    sql() {
+                      timeout 10 mariadb -uroot -h uplink-loss-db-primary --connect-timeout=5 \
+                        --disable-ssl-verify-server-cert -N -B -e "\$1"
+                    }
+                    until sql "CREATE DATABASE IF NOT EXISTS uplink_loss; CREATE TABLE IF NOT EXISTS uplink_loss.acks (n INT PRIMARY KEY)"; do
+                      sleep 2
+                    done
+                    echo READY
+                    n=0
+                    while [ ! -e /tmp/stop ]; do
+                      n=\$((n + 1))
+                      if sql "INSERT INTO uplink_loss.acks VALUES (\$n)"; then echo "ACK \$n"; else echo "LOST \$n"; fi
+                      sleep 1
+                    done
+                    echo DONE
+                securityContext:
+                  allowPrivilegeEscalation: false
+                  capabilities:
+                    drop: ["ALL"]
+                resources:
+                  requests:
+                    cpu: 10m
+                    memory: 32Mi
+          YAML
+          until kubectl logs uplink-loss-writer -n "$NAMESPACE" 2>/dev/null | grep -qx 'ACK 3'; do
+            sleep 3
+          done
+          echo "OK: uplink-loss-writer on ${NODE} writes through the primary Service"
+          ../lib/nodes.sh open
+    catch: *dump
+    cleanup:
+    - script:
+        shell: bash
+        timeout: 2m
+        content: |
+          kubectl delete pod uplink-loss-writer -n "$NAMESPACE" --ignore-not-found --timeout=1m || true
+    - script:
+        timeout: 2m
+        content: ../lib/workload.sh stop api-uplink-loss
+  # ── Step 5: Break half of the victim's connections, and find it ─────────
+  # From here to the restore every catch lifts the rule first: left in place,
+  # it fails every later suite of the leg.
+  - try:
+    - script:
+        shell: bash
+        timeout: 12m
+        content: |
+          set -euo pipefail
+          . ./probe-lib.sh
+          VICTIM="$(stored victim)"
+          BEFORE="$(daemon_pods "$VICTIM")"
+          ../lib/workload.sh mark api-uplink-loss fault-start
+          found=""
+          for seed in 0x1 0x2 0x3; do
+            ../lib/nodes.sh uplink-loss "$VICTIM" "$seed"
+            start=$SECONDS
+            while [ $((SECONDS - start)) -lt 150 ]; do
+              if [ "$(kubectl get node "$VICTIM" -o json | jq -r '.status.conditions[]
+                | select(.type == "openstack.c5c3.io/PeersUnreachable") | .status')" = True ]; then
+                found="$((SECONDS - start))"
+                break 2
+              fi
+              sleep 3
+            done
+            echo "seed ${seed}: no finding within 150 s"
+          done
+          if [ -z "$found" ]; then
+            echo "FAIL: no seed brought the condition PeersUnreachable=True to ${VICTIM}"
+            exit 1
+          fi
+          echo "FOUND-OK ${VICTIM} ${found}s after seed ${seed}"
+
+          # The cordon follows the condition in the same round of the controller.
+          sleep 15
+          kubectl get nodes -o json | jq -e --arg victim "$VICTIM" '
+            def condition(type): .status.conditions[] | select(.type == type) | .status;
+            def own: .metadata.labels["openstack.c5c3.io/peers-unreachable"];
+            def excluded: .metadata.labels["node.kubernetes.io/exclude-from-external-load-balancers"];
+            (.items[] | select(.metadata.name == $victim)
+              | condition("Ready") == "True" and .spec.unschedulable == true
+                and own == "cordoned" and excluded == "peers-unreachable") and
+            ([.items[] | select(.metadata.name != $victim)
+              | .spec.unschedulable != true and own == null and excluded != "peers-unreachable"
+                and ([condition("openstack.c5c3.io/PeersUnreachable")] | length == 0)] | all)' >/dev/null || {
+            echo "FAIL: want ${VICTIM} Ready, cordoned and labelled, and no trace on the other nodes"
+            exit 1
+          }
+          AFTER="$(daemon_pods "$VICTIM")"
+          if [ "$AFTER" != "$BEFORE" ]; then
+            echo "FAIL: the DaemonSet pods of ${VICTIM} changed:"
+            diff <(echo "$BEFORE") <(echo "$AFTER") || true
+            exit 1
+          fi
+          echo "AVOIDED-OK ${VICTIM} is Ready and cordoned and keeps $(grep -c . <<<"$BEFORE") DaemonSet pods"
+    catch: &restore-dump
+    - script:
+        shell: bash
+        timeout: 6m
+        content: |
+          . ./probe-lib.sh
+          ../lib/nodes.sh restore "$(stored victim)"
+    - script:
+        timeout: 3m
+        content: ../diagnostics.sh chaos keystone-uplink-loss --dep-label=app.kubernetes.io/instance=uplink-loss-db
+    - script: *state
+    - script:
+        timeout: 1m
+        content: ../lib/workload.sh dump api-uplink-loss
+  # ── Step 6: The pods leave the victim, the quorum stays ─────────────────
+  # The claim of the evicted member is bound to the victim, so its pod stays
+  # Pending until the node is back.
+  - try:
+    - script:
+        shell: bash
+        timeout: 7m
+        content: |
+          set -euo pipefail
+          . ./probe-lib.sh
+          VICTIM="$(stored victim)" MEMBER="$(stored member)" MEMBER_UID="$(stored memberUID)"
+          start=$SECONDS
+          while true; do
+            pending=""
+            for deploy in keystone-uplink-loss placement-uplink-loss; do
+              ready="$(ready_nodes "$deploy")"
+              if [ "$(grep -c . <<<"$ready")" -ne 3 ] || grep -qxF -- "$VICTIM" <<<"$ready"; then
+                pending="${pending} ${deploy}(Ready on $(xargs <<<"$ready"))"
+              fi
+            done
+            uid="$(kubectl get pod "$MEMBER" -n "$NAMESPACE" -o jsonpath='{.metadata.uid}' 2>/dev/null || true)"
+            [ "$uid" != "$MEMBER_UID" ] || pending="${pending} ${MEMBER}(not evicted)"
+            pending="${pending}$(members_off 2 "$MEMBER")"
+            [ -n "$pending" ] || break
+            if [ $((SECONDS - start)) -ge 300 ]; then
+              echo "FAIL: 300s after the cordon:${pending}"
+              exit 1
+            fi
+            sleep 5
+          done
+          kubectl patch configmap "$STATE" -n "$NAMESPACE" --type merge \
+            -p "{\"data\":{\"acks\":\"$(acknowledged | grep -c .)\"}}"
+          echo "EVICTED-OK $((SECONDS - start))s after the cordon: three Ready pods of each API off ${VICTIM}, ${MEMBER} evicted, the other two in Primary"
+    catch: *restore-dump
+  # ── Step 7: The requests and the writes pass, with the rule in force ────
+  - try:
+    - script:
+        timeout: 1m
+        content: ../lib/workload.sh mark api-uplink-loss fault-end
+    - script:
+        timeout: 20m
+        content: ../lib/workload.sh verify api-uplink-loss
+    - script:
+        shell: bash
+        timeout: 1m
+        content: |
+          set -euo pipefail
+          . ./probe-lib.sh
+          BEFORE="$(stored acks)"
+          NOW="$(acknowledged | grep -c .)"
+          if [ "$NOW" -le "$BEFORE" ]; then
+            echo "FAIL: no write was acknowledged since the eviction (${BEFORE} then, ${NOW} now)"
+            exit 1
+          fi
+          echo "SERVED-OK $((NOW - BEFORE)) writes acknowledged since the eviction"
+    catch: *restore-dump
+  # ── Step 8: The repaired node comes back, and no row is lost ────────────
+  - try:
+    - script:
+        shell: bash
+        timeout: 20m
+        content: |
+          set -euo pipefail
+          . ./probe-lib.sh
+          VICTIM="$(stored victim)"
+          ../lib/nodes.sh restore "$VICTIM"
+          start=$SECONDS
+          while true; do
+            left="$(kubectl get node "$VICTIM" -o json | jq -r '[
+              (select(.spec.unschedulable == true) | "cordoned"),
+              (.metadata.labels | to_entries[] | select(.key == "openstack.c5c3.io/peers-unreachable"
+                or .key == "node.kubernetes.io/exclude-from-external-load-balancers") | "\(.key)=\(.value)")] | join(" ")')"
+            [ -n "$left" ] || break
+            if [ $((SECONDS - start)) -ge 420 ]; then
+              echo "FAIL: ${VICTIM} 420s after the repair: ${left}"
+              exit 1
+            fi
+            sleep 5
+          done
+          echo "RETURNED-OK ${VICTIM} is schedulable and carries neither label $((SECONDS - start))s after the repair"
+
+          # The evicted member joins again on its old claim.
+          start=$SECONDS
+          while true; do
+            pending="$(members_off 3)"
+            [ -n "$pending" ] || break
+            if [ $((SECONDS - start)) -ge 300 ]; then
+              echo "FAIL: the Galera 300s after the return of ${VICTIM}:${pending}"
+              exit 1
+            fi
+            sleep 5
+          done
+
+          # Every acknowledged row is on every member. A LOST number may be
+          # there as well: the client gave up, and the database committed.
+          kubectl exec "$WRITER" -n "$NAMESPACE" -- touch /tmp/stop
+          deadline=$((SECONDS + 60))
+          until kubectl logs "$WRITER" -n "$NAMESPACE" --tail=1 | grep -qx DONE; do
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "FAIL: ${WRITER} has not stopped within 60s"
+              exit 1
+            fi
+            sleep 2
+          done
+          ACKS="$(acknowledged)"
+          for pod in $MEMBERS; do
+            rows="$(sql "$pod" "SET SESSION wsrep_sync_wait = 1; SELECT n FROM uplink_loss.acks" | LC_ALL=C sort)"
+            lost="$(LC_ALL=C comm -23 <(echo "$ACKS") <(echo "$rows"))"
+            if [ -n "$lost" ]; then
+              echo "FAIL: ${pod} lacks acknowledged rows: $(xargs <<<"$lost")"
+              exit 1
+            fi
+          done
+          echo "ROWS-OK three members with the old cluster UUID, each with all $(grep -c . <<<"$ACKS") acknowledged rows"
+    catch: *restore-dump

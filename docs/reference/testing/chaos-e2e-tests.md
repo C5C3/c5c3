@@ -15,7 +15,7 @@ For happy-path E2E tests, see [Keystone E2E Test Suites](./keystone-e2e-tests.md
 
 ## Overview
 
-The 72 chaos test suites validate operator behavior during and after fault
+The 73 chaos test suites validate operator behavior during and after fault
 injection. Phase 1 covers infrastructure dependency pod kills. Phase 2 adds
 operator self-recovery, CronJob workload fault tolerance, and PDB availability
 guarantee scenarios. Phase 3 adds an all-pod operator kill with leader
@@ -32,8 +32,9 @@ policy with `bao policy write`, `cinder-upgrade-db-partition` applies two
 egress NetworkPolicies, and step 7 of `cinder-mariadb-outage` applies one.
 `api-worker-loss`, `ovn-chassis-loss` and
 `novacompute-node-loss` fault a whole kind worker from the runner with
-`docker pause` or `docker kill` (see [Node faults](#node-faults)), and
-`api-priority-preemption` fills two nodes with low-priority pods. Tests use
+`docker pause` or `docker kill` (see [Node faults](#node-faults)),
+`api-uplink-loss` drops half of a worker's pod-to-pod connections with an
+nftables rule, and `api-priority-preemption` fills two nodes with low-priority pods. Tests use
 [Chainsaw](https://kyverno.github.io/chainsaw/) to orchestrate the assertion
 lifecycle.
 
@@ -79,7 +80,8 @@ scales it back. `openbao-sealed` seals OpenBao in step 2 and unseals it in step
 5, and `openbao-tenant-policy-narrowed` narrows a policy and writes the captured
 one back. `cinder-upgrade-db-partition` applies its NetworkPolicies in step 2 and
 deletes them in step 5. The three node suites kill or freeze a worker in step 2
-and restore it in step 5, and `api-priority-preemption` scales an API up onto
+and restore it in step 5, `api-uplink-loss` adds its rule in step 2 and removes
+it in step 5, and `api-priority-preemption` scales an API up onto
 its full nodes. The suites of the `pod`, `network`, `ovn`, `nova`, `upgrade`,
 `cinder` and `multinode` matrix entries run in the namespace `openstack`. The eight of the
 `controlplane` entry each bring up a ControlPlane in a short namespace of their
@@ -91,7 +93,7 @@ and roles its fault reaches, and lists it with its scenario and its budget.
 
 ## Prerequisites
 
-All 72 test suites require the infrastructure stack to be deployed and healthy.
+All 73 test suites require the infrastructure stack to be deployed and healthy.
 The suites that apply a chaos resource require Chaos Mesh as well.
 
 ::: warning Run `WITH_CHAOS_MESH=true make deploy-infra` first
@@ -124,7 +126,7 @@ describes them and holds their record.
 | OpenBao instance | Running in `shared-services` namespace |
 | ControlPlane stack | For the `controlplane` matrix entry: `WITH_CONTROLPLANE=true CONTROLPLANE_OPERATORS=external` on the infrastructure bring-up, K-ORC from `hack/ci-deploy-korc.sh` and the c5c3-operator in `c5c3-system` |
 | Upgrade entry | For the `upgrade` matrix entry: `WITH_NFS=true WITH_MESSAGING=true` on the infrastructure bring-up, the cinder-operator in `cinder-system`, and the `cinder:2026.1` and `cinder:2026.2` images on the node |
-| Multinode entry | For the `multinode` matrix entry: a kind cluster of one control-plane node and two workers (`hack/kind-config-multinode.yaml`), prepared by `tests/e2e-chaos/lib/nodes.sh prepare` before the stack, 75 GiB free on the runner's Docker disk (`hack/ci-ensure-disk-space.sh`), `WITH_MESSAGING=true WITH_OVN_KERNEL_MODULES=true` on the infrastructure bring-up, and the placement-, neutron- and nova-operators beside the others |
+| Multinode entry | For the `multinode` matrix entry: a kind cluster of one control-plane node and two workers (`hack/kind-config-multinode.yaml`), prepared by `tests/e2e-chaos/lib/nodes.sh prepare` before the stack, 75 GiB free on the runner's Docker disk (`hack/ci-ensure-disk-space.sh`), `WITH_MESSAGING=true WITH_OVN_KERNEL_MODULES=true` on the infrastructure bring-up, the placement-, neutron- and nova-operators beside the others, and for `api-uplink-loss` the image `ghcr.io/c5c3/c5c3-operator:dev` on the nodes and the kernel module `nft_hash` on the host |
 
 ## Running the Tests
 
@@ -140,7 +142,7 @@ chainsaw test --config tests/e2e-chaos/chainsaw-config.yaml \
 chainsaw test --config tests/e2e-chaos/chainsaw-config.yaml tests/e2e-chaos/mariadb-pod-kill/
 ```
 
-The six suites of the `multinode` matrix entry carry the label
+The seven suites of the `multinode` matrix entry carry the label
 `chaos.c5c3.io/topology: multinode`, which `make e2e-chaos` leaves out. They need
 two workers, and the cordon has to come before the stack, so the bring-up runs
 in this order:
@@ -150,6 +152,8 @@ kind create cluster --name cobaltcore --config hack/kind-config-multinode.yaml
 tests/e2e-chaos/lib/nodes.sh prepare
 SKIP_KIND_CREATE=true WITH_CHAOS_MESH=true WITH_MESSAGING=true \
   WITH_OVN_KERNEL_MODULES=true make deploy-infra
+# the image of the addon api-uplink-loss installs:
+kind load docker-image ghcr.io/c5c3/c5c3-operator:dev --name cobaltcore
 # the eight operator deploys of the entry, for example:
 OPERATOR=nova IMAGE_REPO=ghcr.io/c5c3/nova-operator NAMESPACE=nova-system \
   hack/ci-deploy-operator.sh
@@ -191,14 +195,15 @@ overrides the image), marks the fault window on the pod clock, and judges the
 records against the error budget in the suite header. The directory holds no
 `chainsaw-test.yaml`, so `make e2e-chaos` does not run it as a suite.
 
-Fifty-two suites start a workload: the fifteen pod and network suites that send
+Sixty suites start a workload: the fifteen pod and network suites that send
 no OpenStack traffic of their own, `nova-placement-outage`, which runs it after its
 partition as the proof run of the server, network and image streams, the eighteen
 dependency-fault suites of #1389, from `glance-keystone-outage` to
 `neutron-metadata-agent-pod-kill`, twelve of the thirteen platform suites of
-#1390, from `cert-manager-outage` to `rabbitmq-operator-cascading-failure`, and six
+#1390, from `cert-manager-outage` to `rabbitmq-operator-cascading-failure`, six
 of the seven lifecycle suites of #1394, from `cinder-upgrade-db-partition` to
-`novacompute-drain-compute-kill`. The last three groups run it through their fault,
+`novacompute-drain-compute-kill`, `barbican-keystone-partition`, and the seven
+suites of the `multinode` entry. All but the first two groups run it through their fault,
 except `controlplane-provisioning-mariadb-kill`, which runs it after its plane is
 Ready. `deletion-stuck-finalizer`, `c5c3-operator-pod-kill` and
 `controlplane-deletion-korc-outage` start none and say why in a
@@ -474,10 +479,11 @@ to 935 minutes and `build-e2e-images` adds a wall of 120. The scheduled nights o
 2026-11-01 and 2026-11-02 measured 574 and 591 minutes, and the `multinode` entry
 adds about 130. The nights of 2026-12-09 to 2026-12-14 measured 679 to 686
 minutes. The `cinder` entry adds the setup of a second cluster, and the nights of
-2026-12-18 to 2026-12-29, which ran it, measured 692 to 740 minutes. A night over
-780 minutes files the budget issue above. The night also runs
-`e2e-brownfield-kolla` and `e2e-external-keystone-dumprestore`, whose minutes stay
-out of the budget.
+2026-12-18 to 2026-12-29, which ran it, measured 692 to 740 minutes.
+`api-uplink-loss` adds about 16 minutes to the `multinode` entry, measured on a
+local kind cluster on 2027-01-02. A night over 780 minutes files the budget
+issue above. The night also runs `e2e-brownfield-kolla` and
+`e2e-external-keystone-dumprestore`, whose minutes stay out of the budget.
 
 **Matrix entries and what they carry:** the `pod` entry runs the PodChaos suites
 of the keystone stack, the Keystone outage suites of Glance, Placement and
@@ -568,11 +574,11 @@ cinder-operator. The wall is 90 minutes: the `upgrade` entry, which loads the
 same stacks, reached its first suite after 22.5 minutes on the night of
 2026-12-14, and the seven suites took 36 minutes that night.
 
-The `multinode` entry is the eighth, on the `self-hosted` runners. Its six suites
+The `multinode` entry is the eighth, on the `self-hosted` runners. Its seven suites
 (`ovn-controller-pod-kill`, `ovn-northd-pod-kill`, `ovn-chassis-loss`,
-`api-priority-preemption`, `api-worker-loss`, `novacompute-node-loss`, in that
-order, the cheap ones first) fault a whole kind worker or the OVN data path
-between nodes. `Create kind cluster` creates its cluster from
+`api-priority-preemption`, `api-worker-loss`, `api-uplink-loss`,
+`novacompute-node-loss`, in that order, the cheap ones first) fault a whole kind
+worker, its links or the OVN data path between nodes. `Create kind cluster` creates its cluster from
 `hack/kind-config-multinode.yaml`: one control-plane node and two workers. The
 step `Prepare the multinode leg` runs `tests/e2e-chaos/lib/nodes.sh prepare`
 right after it, which removes the control-plane taint and cordons both workers.
@@ -587,7 +593,9 @@ than 75 GiB free loses its unused images and build cache first, and one still
 short after that fails the job there (#1618). The entry brings up the stack of
 the `nova` entry: the same seven images beside the keystone and OVN stacks, the
 placement, neutron and nova operators, `WITH_MESSAGING=true` and
-`WITH_OVN_KERNEL_MODULES=true`. The
+`WITH_OVN_KERNEL_MODULES=true`. It also loads `c5c3-operator:dev`, the image of
+the [node-reachability addon](../infrastructure/node-reachability.md), which
+`api-uplink-loss` installs for its own run. The
 step `Restore the workers` runs `nodes.sh restore-all` after the suites, on every
 outcome and without failing the job, because a wall that kills chainsaw skips
 every suite cleanup, and a paused or dead worker would hide the diagnostics and
@@ -651,11 +659,11 @@ the kind plane runs one replica, which the Deployment replaces.
 Every suite header names its entries in `# Chaos random: <entry>` lines beside
 its matrix lines, or carries exactly one `# Chaos random: none (<reason>)`
 line; the Random column of the [suite table](#test-suite-inventory) shows them.
-Thirteen suites carry `none`: the scripted faults of `cinder-nfs-outage`,
+Fourteen suites carry `none`: the scripted faults of `cinder-nfs-outage`,
 `deletion-stuck-finalizer`, `eso-down`, `openbao-sealed`,
 `openbao-tenant-policy-narrowed` and `cinder-upgrade-db-partition`, the node
-faults of `ovn-chassis-loss`, `api-worker-loss` and `novacompute-node-loss`, the
-filler pods of `api-priority-preemption`, the
+faults of `ovn-chassis-loss`, `api-worker-loss`, `api-uplink-loss` and
+`novacompute-node-loss`, the filler pods of `api-priority-preemption`, the
 lifecycle fault of `cronjob-rotation-failure`, `keystone-federation`, whose
 IdP the random plane does not configure, and `openbao-pod-kill`, whose OpenBao
 starts sealed on kind. `tests/unit/ci/chaos_random_catalogue.bats` fails,
@@ -825,7 +833,8 @@ as step 7 of `cinder-mariadb-outage` does.
 `scale-to-zero` is `kubectl scale --replicas=0`, `seal` is `bao operator seal`,
 and `policy` is `bao policy write` narrowing a policy. `node-kill` and
 `node-pause` are a `docker kill` and a `docker pause` of a kind worker by
-`tests/e2e-chaos/lib/nodes.sh`, and `preemption` is a node filled with
+`tests/e2e-chaos/lib/nodes.sh`, `node-uplink-loss` is its nftables rule that
+drops half of a worker's pod-to-pod connections, and `preemption` is a node filled with
 low-priority pods that a higher PriorityClass preempts.
 
 The matrix has one row per component of the vocabulary, in its order, so a
@@ -840,10 +849,10 @@ these lists fails the generator.
 
 | Component | operator | self | database | broker | cache | keystone | backend |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| keystone | [fernet-rotation-operator-outage](#fernet-rotation-operator-outage) (pod-failure)<br>[operator-pod-crash](#operator-pod-crash) (pod-kill)<br>[operator-pod-kill](#operator-pod-kill) (pod-kill) | [api-pod-kill-pdb](#api-pod-kill-pdb) (pod-kill)<br>[api-priority-preemption](#api-priority-preemption) (preemption)<br>[api-worker-loss](#api-worker-loss) (node-pause)<br>[cronjob-rotation-failure](#cronjob-rotation-failure) (pod-failure)<br>[keystone-federation](#keystone-federation) (container-kill) | [controlplane-provisioning-mariadb-kill](#controlplane-provisioning-mariadb-kill) (pod-kill)<br>[deletion-stuck-finalizer](#deletion-stuck-finalizer) (scale-to-zero)<br>[mariadb-network-latency](#mariadb-network-latency) (delay)<br>[mariadb-network-partition](#mariadb-network-partition) (partition)<br>[mariadb-operator-cascading-failure](#mariadb-operator-cascading-failure) (pod-failure)<br>[mariadb-pod-kill](#mariadb-pod-kill) (pod-kill) | — | [memcached-network-partition](#memcached-network-partition) (partition)<br>[memcached-pod-kill](#memcached-pod-kill) (pod-kill) | — | [keystone-federation](#keystone-federation) (pod-failure)<br>[openbao-pod-kill](#openbao-pod-kill) (pod-kill)<br>[openbao-sealed](#openbao-sealed) (seal) |
+| keystone | [fernet-rotation-operator-outage](#fernet-rotation-operator-outage) (pod-failure)<br>[operator-pod-crash](#operator-pod-crash) (pod-kill)<br>[operator-pod-kill](#operator-pod-kill) (pod-kill) | [api-pod-kill-pdb](#api-pod-kill-pdb) (pod-kill)<br>[api-priority-preemption](#api-priority-preemption) (preemption)<br>[api-uplink-loss](#api-uplink-loss) (node-uplink-loss)<br>[api-worker-loss](#api-worker-loss) (node-pause)<br>[cronjob-rotation-failure](#cronjob-rotation-failure) (pod-failure)<br>[keystone-federation](#keystone-federation) (container-kill) | [controlplane-provisioning-mariadb-kill](#controlplane-provisioning-mariadb-kill) (pod-kill)<br>[deletion-stuck-finalizer](#deletion-stuck-finalizer) (scale-to-zero)<br>[mariadb-network-latency](#mariadb-network-latency) (delay)<br>[mariadb-network-partition](#mariadb-network-partition) (partition)<br>[mariadb-operator-cascading-failure](#mariadb-operator-cascading-failure) (pod-failure)<br>[mariadb-pod-kill](#mariadb-pod-kill) (pod-kill) | — | [memcached-network-partition](#memcached-network-partition) (partition)<br>[memcached-pod-kill](#memcached-pod-kill) (pod-kill) | — | [keystone-federation](#keystone-federation) (pod-failure)<br>[openbao-pod-kill](#openbao-pod-kill) (pod-kill)<br>[openbao-sealed](#openbao-sealed) (seal) |
 | horizon | [horizon-operator-pod-kill](#horizon-operator-pod-kill) (pod-kill) | [horizon-dashboard-pod-kill](#horizon-dashboard-pod-kill) (pod-kill) | — | — | [horizon-memcached-pod-kill](#horizon-memcached-pod-kill) (pod-kill) | — | — |
 | glance | [glance-operator-pod-kill](#glance-operator-pod-kill) (pod-kill) | — | [glance-mariadb-outage](#glance-mariadb-outage) (partition) | — | — | [glance-keystone-outage](#glance-keystone-outage) (pod-failure) | [glance-garage-outage](#glance-garage-outage) (partition) |
-| placement | [placement-operator-pod-kill](#placement-operator-pod-kill) (pod-kill) | [api-worker-loss](#api-worker-loss) (node-pause) | [placement-mariadb-outage](#placement-mariadb-outage) (partition) | — | — | [placement-keystone-outage](#placement-keystone-outage) (pod-failure) | — |
+| placement | [placement-operator-pod-kill](#placement-operator-pod-kill) (pod-kill) | [api-uplink-loss](#api-uplink-loss) (node-uplink-loss)<br>[api-worker-loss](#api-worker-loss) (node-pause) | [placement-mariadb-outage](#placement-mariadb-outage) (partition) | — | — | [placement-keystone-outage](#placement-keystone-outage) (pod-failure) | — |
 | barbican | [barbican-operator-pod-kill](#barbican-operator-pod-kill) (pod-kill) | — | [barbican-mariadb-outage](#barbican-mariadb-outage) (partition) | — | — | [barbican-keystone-outage](#barbican-keystone-outage) (pod-failure)<br>[barbican-keystone-partition](#barbican-keystone-partition) (partition) | [barbican-openbao-outage](#barbican-openbao-outage) (partition) |
 | neutron | [neutron-operator-pod-kill](#neutron-operator-pod-kill) (pod-kill) | [api-worker-loss](#api-worker-loss) (node-pause)<br>[neutron-metadata-agent-pod-kill](#neutron-metadata-agent-pod-kill) (pod-kill) | [neutron-mariadb-outage](#neutron-mariadb-outage) (partition) | [neutron-broker-outage](#neutron-broker-outage) (partition) | — | [neutron-keystone-outage](#neutron-keystone-outage) (pod-failure) | — |
 | ovn | [ovn-operator-pod-kill](#ovn-operator-pod-kill) (pod-kill) | [ovn-chassis-loss](#ovn-chassis-loss) (node-kill)<br>[ovn-controller-pod-kill](#ovn-controller-pod-kill) (pod-kill)<br>[ovn-northd-pod-kill](#ovn-northd-pod-kill) (pod-kill)<br>[ovn-southbound-outage](#ovn-southbound-outage) (pod-failure) | — | — | — | — | — |
@@ -851,7 +860,7 @@ these lists fails the generator.
 | nova | [nova-operator-pod-kill](#nova-operator-pod-kill) (pod-kill) | [novacompute-drain-compute-kill](#novacompute-drain-compute-kill) (pod-kill)<br>[novacompute-node-loss](#novacompute-node-loss) (node-kill) | [nova-mariadb-outage](#nova-mariadb-outage) (partition) | [nova-broker-outage](#nova-broker-outage) (partition) | — | [nova-keystone-outage](#nova-keystone-outage) (pod-failure) | [nova-placement-outage](#nova-placement-outage) (partition) |
 | controlplane | [c5c3-operator-pod-kill](#c5c3-operator-pod-kill) (pod-kill) | — | [controlplane-provisioning-mariadb-kill](#controlplane-provisioning-mariadb-kill) (pod-kill) | [rabbitmq-operator-cascading-failure](#rabbitmq-operator-cascading-failure) (pod-failure) | — | [controlplane-keystone-degraded](#controlplane-keystone-degraded) (pod-failure)<br>[keystoneuser-rotation-keystone-outage](#keystoneuser-rotation-keystone-outage) (pod-failure) | [controlplane-deletion-korc-outage](#controlplane-deletion-korc-outage) (pod-failure)<br>[korc-provisioning-outage](#korc-provisioning-outage) (pod-failure) |
 | k-orc | — | [controlplane-deletion-korc-outage](#controlplane-deletion-korc-outage) (pod-failure)<br>[korc-provisioning-outage](#korc-provisioning-outage) (pod-failure) | — | — | — | [keystoneuser-rotation-keystone-outage](#keystoneuser-rotation-keystone-outage) (pod-failure)<br>[korc-network-partition](#korc-network-partition) (partition) | — |
-| mariadb | [deletion-stuck-finalizer](#deletion-stuck-finalizer) (scale-to-zero)<br>[mariadb-operator-cascading-failure](#mariadb-operator-cascading-failure) (pod-kill) | [barbican-mariadb-outage](#barbican-mariadb-outage) (partition)<br>[cinder-mariadb-outage](#cinder-mariadb-outage) (partition)<br>[controlplane-provisioning-mariadb-kill](#controlplane-provisioning-mariadb-kill) (pod-kill)<br>[glance-mariadb-outage](#glance-mariadb-outage) (partition)<br>[mariadb-network-partition](#mariadb-network-partition) (partition)<br>[mariadb-operator-cascading-failure](#mariadb-operator-cascading-failure) (pod-failure)<br>[mariadb-pod-kill](#mariadb-pod-kill) (pod-kill)<br>[neutron-mariadb-outage](#neutron-mariadb-outage) (partition)<br>[nova-mariadb-outage](#nova-mariadb-outage) (partition)<br>[placement-mariadb-outage](#placement-mariadb-outage) (partition) | — | — | — | — | — |
+| mariadb | [deletion-stuck-finalizer](#deletion-stuck-finalizer) (scale-to-zero)<br>[mariadb-operator-cascading-failure](#mariadb-operator-cascading-failure) (pod-kill) | [api-uplink-loss](#api-uplink-loss) (node-uplink-loss)<br>[barbican-mariadb-outage](#barbican-mariadb-outage) (partition)<br>[cinder-mariadb-outage](#cinder-mariadb-outage) (partition)<br>[controlplane-provisioning-mariadb-kill](#controlplane-provisioning-mariadb-kill) (pod-kill)<br>[glance-mariadb-outage](#glance-mariadb-outage) (partition)<br>[mariadb-network-partition](#mariadb-network-partition) (partition)<br>[mariadb-operator-cascading-failure](#mariadb-operator-cascading-failure) (pod-failure)<br>[mariadb-pod-kill](#mariadb-pod-kill) (pod-kill)<br>[neutron-mariadb-outage](#neutron-mariadb-outage) (partition)<br>[nova-mariadb-outage](#nova-mariadb-outage) (partition)<br>[placement-mariadb-outage](#placement-mariadb-outage) (partition) | — | — | — | — | — |
 | memcached | — | [horizon-memcached-pod-kill](#horizon-memcached-pod-kill) (pod-kill)<br>[memcached-network-partition](#memcached-network-partition) (partition)<br>[memcached-pod-kill](#memcached-pod-kill) (pod-kill) | — | — | — | — | — |
 | rabbitmq | [rabbitmq-operator-cascading-failure](#rabbitmq-operator-cascading-failure) (pod-kill) | [cinder-broker-outage](#cinder-broker-outage) (partition)<br>[cinder-broker-pod-kill](#cinder-broker-pod-kill) (pod-kill)<br>[cinder-upgrade-broker-pod-kill](#cinder-upgrade-broker-pod-kill) (pod-kill)<br>[neutron-broker-outage](#neutron-broker-outage) (partition)<br>[nova-broker-outage](#nova-broker-outage) (partition)<br>[rabbitmq-operator-cascading-failure](#rabbitmq-operator-cascading-failure) (pod-failure) | — | — | — | — | — |
 | openbao | — | [barbican-openbao-outage](#barbican-openbao-outage) (partition)<br>[openbao-pod-kill](#openbao-pod-kill) (pod-kill)<br>[openbao-sealed](#openbao-sealed) (seal)<br>[openbao-tenant-policy-narrowed](#openbao-tenant-policy-narrowed) (policy) | — | — | — | — | — |
@@ -868,6 +877,7 @@ these lists fails the generator.
 | --- | --- | --- | --- | --- |
 | [api-pod-kill-pdb](#api-pod-kill-pdb) | SC-CHAOS-008 | `keystone/self` | failures=0 recovery=30s | `keystone-api-pod-kill` |
 | [api-priority-preemption](#api-priority-preemption) | — | `keystone/self` | failures=0 recovery=0s | none |
+| [api-uplink-loss](#api-uplink-loss) | — | `keystone/self`, `placement/self`, `mariadb/self` | failures=30 recovery=30s | none |
 | [api-worker-loss](#api-worker-loss) | — | `keystone/self`, `neutron/self`, `placement/self` | failures=30 recovery=30s | none |
 | [barbican-keystone-outage](#barbican-keystone-outage) | — | `barbican/keystone` | failures=400 recovery=150s | `keystone-api-pod-failure` |
 | [barbican-keystone-partition](#barbican-keystone-partition) | — | `barbican/keystone` | failures=400 recovery=150s | `barbican-keystone-partition` |
@@ -5320,6 +5330,65 @@ and their pods, and the workload.
 
 ---
 
+### api-uplink-loss
+
+**File:** `tests/e2e-chaos/api-uplink-loss/chainsaw-test.yaml`
+
+**Scenario:** none
+
+**Purpose:** A node loses half of its pod-to-pod connections and stays `Ready`, so
+Kubernetes leaves the control plane on it. The suite installs the
+[node-reachability addon](../infrastructure/node-reachability.md) for its own run,
+breaks one worker with `nodes.sh uplink-loss`, and follows the addon through the
+finding, the cordon, the evictions and the return. The rule stays in place until
+the workload is judged, so the requests that pass do so because the pods have
+left the node.
+
+**Steps:**
+
+| # | Action | Type | Details |
+| --- | --- | --- | --- |
+| 1 | The database Secrets | `script` (1m) | Generated service passwords. The step cleanup runs last and deletes the claims and the root password of the Galera |
+| 2 | Zones, workers, Galera, APIs | `script` (2m) + `apply` + `assert` (10m) | `nodes.sh zones`, `nodes.sh open`; `uplink-loss-db` with three members on three nodes, then `keystone-uplink-loss` and `placement-uplink-loss`, each at `replicas: 3`, at `Ready=True/AllReady`. The step cleanup cordons the workers and removes the zone labels |
+| 3 | The addon | `script` (10m) | `kubectl apply -k node-reachability`, the four rollouts, and every agent `Ready` for two minutes. No Node then carries a condition, a label or a cordon. The step cleanup deletes the addon, clears the Nodes and cordons the workers |
+| 4 | Victim, workload, writer | `script` (4m) + `script` (6m) + `script` (4m) | One Ready API pod per node; the victim is the worker whose Galera member is not the primary. With the victim cordoned, `workload.sh start` with the `token` and `placement` streams, and the pod `uplink-loss-writer` on the control-plane node; then `nodes.sh open` |
+| 5 | Break the links | `script` (12m) | `mark fault-start`, `nodes.sh uplink-loss <victim> 0x1`. Within 150 s the Node carries `PeersUnreachable=True` (`FOUND-OK`); a seed that hides the fault is replaced by `0x2`, then `0x3`. The victim is `Ready`, cordoned, carries both labels and keeps its DaemonSet pods, and the other nodes carry none of it (`AVOIDED-OK`) |
+| 6 | The pods leave | `script` (7m) | Within 300 s each API has three Ready pods off the victim, the Galera member of the victim is evicted, and the other two are `Synced` in a `Primary` component of size 2 with the old cluster UUID (`EVICTED-OK`) |
+| 7 | Judge the workload | `script` (1m) + `script` (20m) + `script` (1m) | `mark fault-end` and `workload.sh verify` with the rule still in place, and the writer's acknowledged rows have grown since step 6 (`SERVED-OK`) |
+| 8 | Repair and return | `script` (20m) | `nodes.sh restore <victim>`. Within 420 s the victim is schedulable and carries neither label (`RETURNED-OK`). Then three members `Synced` with the old cluster UUID, and every acknowledged row on all three (`ROWS-OK`) |
+
+**Fixtures:** `00-mariadb.yaml` (`uplink-loss-db`), `01-keystone-cr.yaml`,
+`02-placement-cr.yaml`, `node-reachability/kustomization.yaml`, which takes
+`deploy/bases/node-reachability` with the image tag `dev` and `--return-after=30s`,
+and `probe-lib.sh` with the Galera and pod checks.
+
+**Workload:** the `token` and `placement` streams against the suite's two APIs,
+judged against the budget of the header. `uplink-loss-writer` inserts one numbered
+row per second through `uplink-loss-db-primary` and logs each number the database
+acknowledged.
+
+**Blast radius:** half of the address pairs between the victim's pods and the pods
+of other nodes. The control-plane node and the kubelets are not touched.
+
+**Catch blocks:** from step 5 on every catch runs `nodes.sh restore <victim>`
+first, then dumps the Keystone through `../diagnostics.sh`, the Nodes with their
+conditions, the reports and logs of the addon, and the workload.
+
+**Design notes:**
+
+- The victim never holds the primary of the Galera, because mariadb-operator
+  takes time to name a new one and the writes fail until then.
+- The claim of the evicted Galera member is bound to the victim's disk, so its
+  pod stays `Pending` until the node returns, and the cluster runs on two members
+  until then.
+- The Keystone CR turns its cache off. Every Keystone of the entry caches the
+  admin user under the same keys in `openstack-memcached`, and the entry of
+  another one would answer this suite's password authentication with a 401.
+- No other suite runs with the addon. It would cordon a worker that another suite
+  breaks on purpose.
+
+---
+
 ### novacompute-node-loss
 
 **File:** `tests/e2e-chaos/novacompute-node-loss/chainsaw-test.yaml`
@@ -5474,17 +5543,19 @@ capability beyond just running.
 
 Used by the `multinode` matrix entry, whose kind cluster has one control-plane
 node and two workers. A kind node is a Docker container on the runner, so a node
-fault is a runner-side `docker` call and no Chaos Mesh resource, and its blast
-radius is one whole worker: every pod on it, its kubelet, kindnet, kube-proxy and
-chaos-daemon. `tests/e2e-chaos/lib/nodes.sh` holds the calls. `nodes.sh victim`
+fault is a runner-side `docker` call and no Chaos Mesh resource. The blast
+radius of `kill` and `pause` is one whole worker: every pod on it, its kubelet,
+kindnet, kube-proxy and chaos-daemon. `uplink-loss` reaches the connections of
+the worker's pods to other nodes and leaves the node `Ready`. `tests/e2e-chaos/lib/nodes.sh` holds the calls. `nodes.sh victim`
 and `nodes.sh survivor` name the first and the second of the sorted workers.
 
 | Command | What it does |
 | --- | --- |
 | `nodes.sh kill <node>` | Waits for `Ready=True`, runs `docker kill -s KILL <node>`, waits for `Ready!=True` |
 | `nodes.sh pause <node>` | The same with `docker pause`: every process on the node freezes |
-| `nodes.sh restore <node>` | Unpauses a paused container, starts an exited one, leaves a running one alone, and waits for `Ready=True` |
-| `nodes.sh restore-all` | Prints every worker's Docker state and Ready condition and restores each one that is not running and Ready; a worker list it cannot read fails it |
+| `nodes.sh uplink-loss <node> [<seed>]` | Waits for `Ready=True` and adds the nftables table `chaos_uplink` on the node. Its rule in the `forward` hook drops what the pods of the node send to other nodes for half of the address pairs: those whose `jhash` over source and destination address, modulo two, is zero. The seed (default `0x1`) picks the half, and a second call replaces the rule. The kubelet sends through the `output` hook, so the node stays `Ready`. A kernel without the module `nft_hash` refuses the rule, and the command exits 1 with the hint `sudo modprobe nft_hash` |
+| `nodes.sh restore <node>` | Unpauses a paused container, starts an exited one, removes the table of `uplink-loss` from a running one, and waits for `Ready=True` |
+| `nodes.sh restore-all` | Prints every worker's Docker state and Ready condition, restores each one that is not running and Ready, and removes the table of `uplink-loss` from the others; a worker list it cannot read fails it |
 
 The timings, measured on 2026-11-02 with kind v0.33.0, `kindest/node:v1.37.0`,
 Docker 29.9.2 and the default kube-controller-manager timers:
@@ -5499,8 +5570,8 @@ Docker 29.9.2 and the default kube-controller-manager timers:
 
 Rules the node suites keep:
 
-- The control-plane node is never faulted. `nodes.sh kill`, `pause` and `restore`
-  refuse it, a container without the `io.x-k8s.kind.cluster` label, and a name
+- The control-plane node is never faulted. `nodes.sh kill`, `pause`, `uplink-loss`
+  and `restore` refuse it, a container without the `io.x-k8s.kind.cluster` label, and a name
   that is no worker Node of the cluster, before any other `docker` call: the
   runners are reused between jobs. The matrix entry keeps both workers cordoned by default
   (`nodes.sh prepare`), so every singleton of the stack runs on the control-plane
@@ -5706,7 +5777,7 @@ also dumps the NetworkChaos CR status in Step 4 to confirm fault injection state
 SC-CHAOS-005 also collects CronJob/Job-specific diagnostics in Steps 4 and 5, and
 SC-CHAOS-008 describes the PDB in Step 3.
 
-The fifty-two suites that start a workload also call `../lib/workload.sh dump <id>`
+The sixty suites that start a workload also call `../lib/workload.sh dump <id>`
 in the catch block of every step from `start` to `verify`. It prints the phase
 of the workload pod, its two fault marks and the last 200 lines of its log.
 
@@ -5727,6 +5798,13 @@ tests/e2e-chaos/
 │   ├── 01-keystone-cr.yaml           Keystone keystone-preempt, two replicas on the workers
 │   ├── 02-filler.yaml                Filler Deployment, rendered per worker with its CPU request
 │   └── chainsaw-test.yaml            Test: the third API pod preempts a filler, the node stays full
+├── api-uplink-loss/                  A worker with broken links under three-replica APIs (multinode)
+│   ├── 00-mariadb.yaml               MariaDB uplink-loss-db, three Galera members on three nodes
+│   ├── 01-keystone-cr.yaml           Keystone keystone-uplink-loss, three replicas
+│   ├── 02-placement-cr.yaml          Placement placement-uplink-loss, three replicas
+│   ├── node-reachability/            The addon with the image tag dev and a short return
+│   ├── probe-lib.sh                  Galera, pod and writer checks
+│   └── chainsaw-test.yaml            Test: found, cordoned, emptied, returned; no acknowledged row lost
 ├── api-worker-loss/                  A frozen worker under three-replica APIs (multinode)
 │   ├── 00-keystone-cr.yaml           Keystone keystone-worker-loss, three replicas
 │   ├── 01-messaging-secret.yaml      Transport URL that never resolves
@@ -5936,7 +6014,7 @@ tests/e2e-chaos/
 │   ├── controlplane.sh               ControlPlane bring-up, waits, @NS@ fixtures, teardown and dump (controlplane entry)
 │   ├── datapath.sh                   OVN data-path probes, ports, pings and their verdicts (multinode entry)
 │   ├── gateway.sh                    The ClusterIP of the proxy of Gateway openstack-gw
-│   ├── nodes.sh                      Prepare, kill, freeze and restore kind workers (multinode entry)
+│   ├── nodes.sh                      Prepare, kill, freeze, half disconnect and restore kind workers (multinode entry)
 │   ├── openbao.sh                    The root token and the bao calls into openbao-0
 │   ├── pods.sh                       The UID-gated wait for the replaced pods of a Deployment
 │   ├── workload.py                   The workload streams (run) and the verdict (evaluate)
@@ -6179,7 +6257,11 @@ tests/e2e-chaos/
    `make e2e-chaos`, and add the directory to the `multinode` entry and to
    `MULTINODE_SUITES` in `tests/unit/ci/multinode_chaos_matrix.bats`. Fault a
    node with `../lib/nodes.sh` only (see [Node faults](#node-faults)), and leave
-   the workers cordoned and unlabelled in its cleanup
+   the workers cordoned and unlabelled in its cleanup. No other suite of the entry
+   runs with the [node-reachability addon](../infrastructure/node-reachability.md),
+   so the cleanup of a suite that installs it, as `api-uplink-loss` does, deletes
+   the addon and then removes the addon's two labels and the condition
+   `openstack.c5c3.io/PeersUnreachable` from every node
 11. Add the directory to a matrix entry of `e2e-chaos`; the entry gates, so the
    suite gates from its first run
 12. All files must include the `SPDX-License-Identifier: Apache-2.0` header

@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The node-reachability addon on the metal-stack lab, with its scrape target.
+# hack/deploy-infra.sh applies it under EXTERNAL_CLUSTER=true
+# WITH_NODE_REACHABILITY=true. The Namespace carries the opt-out label of every
+# Namespace of the lab (../base/kustomization.yaml).
+
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../../bases/node-reachability
+  - ../../../bases/node-reachability/monitoring
+
+patches:
+  - target:
+      version: v1
+      kind: Namespace
+      name: node-reachability-system
+    patch: |
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: node-reachability-system
+        labels:
+          apiserver-proxy.networking.gardener.cloud/inject: disable

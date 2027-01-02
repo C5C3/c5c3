@@ -1535,6 +1535,7 @@ projects this CR, so nothing else writes the field.
 - [Schedule Keystone Admin Password Rotation](./keystone/keystone-admin-password-scheduled-rotation.md): CronJob-driven scheduled admin-password rotation
 - [Keystone Upgrade Flow](../reference/keystone/keystone-upgrade-flow.md): state machine, job names, retry behavior
 - [Keystone Controller Events](../reference/keystone/keystone-events.md): full event catalogue for upgrade, rotation, and scale events
+- [Node Reachability](../reference/infrastructure/node-reachability.md): the addon that moves the control plane off a node with broken links, and how to keep a node out or take it back by hand
 - [Advanced Configuration](./advanced-configuration.md): brownfield DB, autoscaling, network policy, and more
 
 ## Tested by

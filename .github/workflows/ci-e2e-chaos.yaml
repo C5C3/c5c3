@@ -178,15 +178,16 @@ jobs:
               tests/e2e-chaos/cinder-volume-pod-kill
               tests/e2e-chaos/cinder-broker-pod-kill
           # The suites of #1392 that fault a whole kind worker or the OVN data
-          # path between nodes, on hack/kind-config-multinode.yaml: one
-          # control-plane node and two workers. "Prepare the multinode leg"
-          # removes the control-plane taint and cordons both workers, so every
-          # singleton of the stack lands on the control-plane node, which no
-          # fault touches; DaemonSet pods and pods with nodeName still reach
-          # the workers. It deploys the nova entry's stack. The cheap suites
-          # run first, so a red one on a pull request saves the expensive
-          # ones. Its cluster binds the host ports every entry's does, on a
-          # runner of its own.
+          # path between nodes, and api-uplink-loss of #2158, which drops half
+          # of a worker's pod-to-pod connections, on
+          # hack/kind-config-multinode.yaml: one control-plane node and two
+          # workers. "Prepare the multinode leg" removes the control-plane
+          # taint and cordons both workers, so every singleton of the stack
+          # lands on the control-plane node, which no fault touches; DaemonSet
+          # pods and pods with nodeName still reach the workers. It deploys
+          # the nova entry's stack. The cheap suites run first, so a red one
+          # on a pull request saves the expensive ones. Its cluster binds the
+          # host ports every entry's does, on a runner of its own.
           - suite: multinode
             test_dirs: >-
               tests/e2e/infrastructure/chaos-mesh-health
@@ -195,6 +196,7 @@ jobs:
               tests/e2e-chaos/ovn-chassis-loss
               tests/e2e-chaos/api-priority-preemption
               tests/e2e-chaos/api-worker-loss
+              tests/e2e-chaos/api-uplink-loss
               tests/e2e-chaos/novacompute-node-loss
     runs-on: self-hosted
     # Allow for cluster setup, serial suite runs and a stalled suite's catch
@@ -323,8 +325,10 @@ jobs:
             # novacompute-drain-compute-kill and novacompute-node-loss.
             ${{ (matrix.suite == 'nova' || matrix.suite == 'multinode') && format('{0}/nova-compute:2026.1', env.IMAGE_PREFIX) || '' }}
             # The controlplane leg's own operator; its Keystone children run
-            # the keystone image the keystone stack above already loads.
-            ${{ matrix.suite == 'controlplane' && format('{0}/c5c3-operator:dev', env.IMAGE_PREFIX) || '' }}
+            # the keystone image the keystone stack above already loads. The
+            # multinode leg's api-uplink-loss runs the node-reachability addon,
+            # whose two commands are in the same image.
+            ${{ (matrix.suite == 'controlplane' || matrix.suite == 'multinode') && format('{0}/c5c3-operator:dev', env.IMAGE_PREFIX) || '' }}
             # The upgrade leg's two suites move a Cinder from 2026.1 to
             # 2026.2, so they need the operator and both service images.
             ${{ matrix.suite == 'upgrade' && format('{0}/cinder-operator:dev', env.IMAGE_PREFIX) || '' }}
@@ -386,11 +390,12 @@ jobs:
           kind load docker-image "${IMAGE_PREFIX}/nova-operator:dev" --name "${KIND_CLUSTER}"
           kind load docker-image "${IMAGE_PREFIX}/nova:2026.1" --name "${KIND_CLUSTER}"
           kind load docker-image "${IMAGE_PREFIX}/nova-compute:2026.1" --name "${KIND_CLUSTER}"
-      # The controlplane leg's c5c3-operator. The keystone stack step above
-      # covers its Keystone children and the Tempest image of the workload
-      # and the admin Jobs.
+      # The controlplane leg's c5c3-operator, which is also the image of the
+      # node-reachability addon that the multinode leg's api-uplink-loss
+      # applies. The keystone stack step above covers the operator's Keystone
+      # children and the Tempest image of the workload and the admin Jobs.
       - name: Load controlplane images into kind
-        if: matrix.suite == 'controlplane'
+        if: matrix.suite == 'controlplane' || matrix.suite == 'multinode'
         run: |
           kind load docker-image "${IMAGE_PREFIX}/c5c3-operator:dev" --name "${KIND_CLUSTER}"
       # The upgrade leg's Cinder pair and the 2026.2 image its patch moves to.
@@ -639,9 +644,10 @@ jobs:
             "${test_dirs[@]}"
       # A wall that kills chainsaw skips every suite cleanup, and a worker left
       # paused or dead would hide the diagnostics and the coverage counters of
-      # its node. Each worker's Docker state is printed and every one that is
-      # not running and Ready is brought back. A cancelled run waits a minute
-      # per worker, which leaves "Delete kind cluster" its grace window.
+      # its node. Each worker's Docker state is printed, every one that is not
+      # running and Ready is brought back, and the others lose the rule of
+      # api-uplink-loss. A cancelled run waits a minute per worker, which leaves
+      # "Delete kind cluster" its grace window.
       - name: Restore the workers
         if: always() && matrix.suite == 'multinode'
         continue-on-error: true

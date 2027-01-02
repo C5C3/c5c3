@@ -26,6 +26,12 @@
 #   6. restore-all prints every worker's state, restores the one that is not
 #      running and Ready, and does nothing when every worker is Ready. A
 #      worker list it cannot read, or an empty one, exits 1 instead of OK.
+#   6a. uplink-loss refuses what the guard refuses, a node that is not Ready and
+#      a seed that is no number, loads one table with the seed into the node and
+#      waits for no change of Ready. A failing nft exits 1 and names nft_hash.
+#      restore and restore-all remove the table from a running worker, also from
+#      one that is Ready, and fail when nft does. restore-all runs no nft in a
+#      running container the guard refuses.
 #   7. victim and survivor follow the sorted names, zones labels every node in
 #      name order and zones-clear unlabels each zoned node, both fail on an
 #      unreadable node list, open and close cordon the workers, and close
@@ -46,8 +52,8 @@ setup() {
   # kind label from $STATE/label-<node> (cobaltcore without a file), the role
   # label from $STATE/role-<node> (worker) and the state from $STATE/state-<node>
   # (running); a node with a $STATE/gone-<node> file has no container. kill,
-  # pause, unpause and start move the state; the one STUB_DOCKER_FAIL names
-  # fails instead.
+  # pause, unpause and start move the state, and exec appends its stdin to
+  # $STATE/nft-<node>; the one STUB_DOCKER_FAIL names fails instead.
   stub_script docker <<'SH'
 echo "$*" >>"$STATE/docker.log"
 if [ "$1" = "${STUB_DOCKER_FAIL:-}" ]; then
@@ -70,6 +76,7 @@ case "$1" in
   kill) echo exited >"$STATE/state-$4" ;;
   pause) echo paused >"$STATE/state-$2" ;;
   unpause | start) echo running >"$STATE/state-$2" ;;
+  exec) cat >>"$STATE/nft-$3" ;;
 esac
 exit 0
 SH
@@ -415,6 +422,111 @@ kubectl_log() {
   run_nodes STUB_WORKERS= -- restore-all
   assert_eq "a cluster without workers exits 1" "1" "$status"
   assert_contains "with the same reason" "$output" "FAIL: cannot list the workers of this cluster"
+}
+
+# --- Test 6a --------------------------------------------------------------
+LIFT='add table ip chaos_uplink
+delete table ip chaos_uplink'
+
+@test "uplink-loss loads the rule into a Ready worker and nothing else" {
+  reset
+  run_nodes -- uplink-loss w1
+  assert_eq "it exits 0" "0" "$status"
+  assert_contains "it names the node and the default seed" "$output" "UPLINK LOSS on w1:"
+  assert_contains "with its default" "$output" "(seed 0x1)"
+  assert_contains "it runs nft in the container" "$(docker_log)" "exec -i w1 nft -f -"
+  assert_eq "the table replaces an earlier one and drops half of the pairs at the forward hook" \
+    "$LIFT"'
+table ip chaos_uplink {
+  chain out {
+    type filter hook forward priority -10; policy accept;
+    oifname "eth0" jhash ip saddr . ip daddr mod 2 seed 0x1 == 0 counter drop
+  }
+}' "$(cat "$STATE/nft-w1")"
+  assert_eq "it reads Ready once, before the fault" "1" "$(grep -c '^get node w1 ' "$STATE/kubectl.log")"
+  assert_eq "it touches no other node" "" "$(docker_log | grep -w w2 || true)"
+
+  local seed
+  for seed in 7 0xBEEF; do
+    reset
+    run_nodes -- uplink-loss w1 "$seed"
+    assert_eq "seed $seed passes" "0" "$status"
+    assert_contains "and reaches the rule" "$(cat "$STATE/nft-w1")" "seed $seed == 0"
+  done
+}
+
+@test "uplink-loss refuses a bad node, a bad seed and a kernel without the hash" {
+  local seed
+  reset
+  for seed in '' 0x 1x -1 '1; flush ruleset' $'1\nflush ruleset'; do
+    run_nodes -- uplink-loss w1 "$seed"
+    assert_eq "seed '$seed' exits 2" "2" "$status"
+  done
+  run_nodes -- uplink-loss
+  assert_eq "no node exits 2" "2" "$status"
+  run_nodes -- uplink-loss w1 1 2
+  assert_eq "three arguments exit 2" "2" "$status"
+  assert_contains "with the usage" "$output" "nodes.sh uplink-loss <node> [<seed>]"
+  assert_eq "no docker call ran" "" "$(docker_log)"
+
+  reset
+  echo control-plane >"$STATE/role-cp"
+  run_nodes -- uplink-loss cp
+  assert_eq "the control plane exits 1" "1" "$status"
+  assert_contains "it says why" "$output" "refusing to fault cp: it is the control plane"
+  : >"$STATE/label-w1"
+  run_nodes -- uplink-loss w1
+  assert_eq "a container outside kind exits 1" "1" "$status"
+  assert_contains "it says why" "$output" "refusing to fault w1: its container carries no"
+  run_nodes -- uplink-loss w3
+  assert_eq "a name that is no worker exits 1" "1" "$status"
+  assert_contains "it says why" "$output" "refusing to fault w3: it is no worker Node of this cluster"
+  assert_not_contains "and no nft ran for any of them" "$(docker_log)" "exec"
+
+  reset
+  ready w1 False
+  run_nodes -- uplink-loss w1
+  assert_eq "a node that is not Ready exits 1" "1" "$status"
+  assert_contains "and is not faulted" "$output" "FAIL: w1 is not Ready within 2s (Ready False), so it is not faulted"
+  assert_not_contains "no nft ran" "$(docker_log)" "exec"
+
+  reset
+  run_nodes STUB_DOCKER_FAIL=exec -- uplink-loss w1
+  assert_eq "a failing nft exits 1" "1" "$status"
+  assert_contains "it prints the error" "$output" "FAIL: nft on w1 refused the uplink loss: Error response from daemon"
+  assert_contains "and the module" "$output" "sudo modprobe nft_hash"
+}
+
+@test "restore and restore-all lift the uplink loss of a running worker" {
+  reset
+  run_nodes -- restore w1
+  assert_eq "restore of a running, Ready worker exits 0" "0" "$status"
+  assert_eq "it removes the table, and passes where there is none" "$LIFT" "$(cat "$STATE/nft-w1")"
+
+  reset
+  echo exited >"$STATE/state-w2"
+  ready w2 Unknown True
+  run_nodes -- restore-all
+  assert_eq "restore-all exits 0" "0" "$status"
+  assert_eq "the running worker loses the table although it is Ready" "$LIFT" "$(cat "$STATE/nft-w1")"
+  assert_not_contains "the exited one starts with empty tables" "$(docker_log)" "exec -i w2"
+
+  reset
+  run_nodes STUB_DOCKER_FAIL=exec -- restore w1
+  assert_eq "a failing nft fails the restore" "1" "$status"
+  assert_contains "it says what is left" "$output" "FAIL: removing the uplink loss of w1 failed: Error response from daemon"
+  run_nodes STUB_DOCKER_FAIL=exec -- restore-all
+  assert_eq "and restore-all" "1" "$status"
+  assert_contains "after trying every worker" "$output" "FAIL: removing the uplink loss of w2 failed"
+
+  echo "Test: restore-all runs nothing in a running container that is not kind's"
+  reset
+  : >"$STATE/label-w1"
+  run_nodes -- restore-all
+  assert_eq "it exits 1" "1" "$status"
+  assert_contains "it says why" "$output" "refusing to fault w1: its container carries no"
+  assert_not_contains "no nft ran there" "$(docker_log)" "exec -i w1"
+  assert_eq "and the other worker still loses the table" "$LIFT" "$(cat "$STATE/nft-w2")"
 }
 
 # --- Test 7 ---------------------------------------------------------------

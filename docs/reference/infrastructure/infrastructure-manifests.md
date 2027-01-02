@@ -1932,7 +1932,7 @@ describes each numbered step, and
 [Steps and phases](e2e-deployment.md#steps-and-phases) maps the step and phase
 numbers of the two pages.
 
-![The run of make deploy-infra as eight numbered steps from top to bottom, with the opt-ins beside the step each one changes. Before Step 1 the script runs its preflight checks and, in kind mode, loads the kernel modules some opt-ins need. Step 1 forks: kind mode creates the cluster from hack/kind-config.yaml or keeps the one that exists, and EXTERNAL_CLUSTER=true creates none and checks the cluster of the current context. Step 2 installs the flux-operator, the Namespaces and the FluxInstance, waits for the FluxInstance to be Ready, and installs the Gateway API and Envoy Gateway CRDs. Step 3 applies the base overlay, deploy/overlays/kind/base or base/ of EXTERNAL_OVERLAY. Step 4 waits for the releases in four phases: cert-manager and its webhook, the six TLS prerequisites, the infrastructure releases, and the Kustomization rabbitmq-cluster-operator. Once the operator CRDs are registered, Step 5 applies the infrastructure overlay and waits for the Gateway openstack-gw to be Programmed. Step 6 waits for the OpenBao pods to run. Step 7 initialises, unseals and configures OpenBao and waits for its pods to be Ready. Step 8 waits for the ExternalSecrets keystone-admin, keystone-db and mariadb-root-password. After Step 8 the script waits for the proving OpenBao instance, for Garage and, without a ControlPlane, for the MariaDB openstack-db. The opt-in boxes: KIND_HOST_PORT, KIND_CONFIG, SKIP_KIND_CREATE and WITH_REGISTRY_CACHE act on the cluster creation. WITH_CHAOS_MESH, WITH_PROMETHEUS, WITH_DIZZY, WITH_NFS, WITH_CEPH, WITH_METRICS_SERVER, WITH_VPA and WITH_FRR_K8S each add an overlay in Step 3 and a release to the wait of Step 4. WITH_CEPH also applies ceph/cluster in Step 5 and, after Step 8, waits for the Ceph cluster and syncs its client keys. WITH_CONTROLPLANE resumes the service-operator releases in Step 3, leaves MariaDB, Memcached and the three ExternalSecrets out of Step 5, skips the wait of Step 8, and ends with the operator stack Ready and a dry-run of the ControlPlane admitted. WITH_MESSAGING adds a RabbitMQ broker after Step 5.](../../diagrams/deploy-infra-run.svg)
+![The run of make deploy-infra as eight numbered steps from top to bottom, with the opt-ins beside the step each one changes. Before Step 1 the script runs its preflight checks and, in kind mode, loads the kernel modules some opt-ins need. Step 1 forks: kind mode creates the cluster from hack/kind-config.yaml or keeps the one that exists, and EXTERNAL_CLUSTER=true creates none and checks the cluster of the current context. Step 2 installs the flux-operator, the Namespaces and the FluxInstance, waits for the FluxInstance to be Ready, and installs the Gateway API and Envoy Gateway CRDs. Step 3 applies the base overlay, deploy/overlays/kind/base or base/ of EXTERNAL_OVERLAY. Step 4 waits for the releases in four phases: cert-manager and its webhook, the six TLS prerequisites, the infrastructure releases, and the Kustomization rabbitmq-cluster-operator. Once the operator CRDs are registered, Step 5 applies the infrastructure overlay and waits for the Gateway openstack-gw to be Programmed. Step 6 waits for the OpenBao pods to run. Step 7 initialises, unseals and configures OpenBao and waits for its pods to be Ready. Step 8 waits for the ExternalSecrets keystone-admin, keystone-db and mariadb-root-password. After Step 8 the script waits for the proving OpenBao instance, for Garage and, without a ControlPlane, for the MariaDB openstack-db. The opt-in boxes: KIND_HOST_PORT, KIND_CONFIG, SKIP_KIND_CREATE and WITH_REGISTRY_CACHE act on the cluster creation. WITH_CHAOS_MESH, WITH_PROMETHEUS, WITH_DIZZY, WITH_NFS, WITH_CEPH, WITH_METRICS_SERVER, WITH_VPA and WITH_FRR_K8S each add an overlay in Step 3 and a release to the wait of Step 4. WITH_CEPH also applies ceph/cluster in Step 5 and, after Step 8, waits for the Ceph cluster and syncs its client keys. WITH_CONTROLPLANE resumes the service-operator releases in Step 3, leaves MariaDB, Memcached and the three ExternalSecrets out of Step 5, skips the wait of Step 8, and ends with the operator stack Ready and a dry-run of the ControlPlane admitted. WITH_MESSAGING adds a RabbitMQ broker after Step 5, and WITH_NODE_REACHABILITY the node-reachability addon.](../../diagrams/deploy-infra-run.svg)
 
 ### Step 1: Apply base resources
 
@@ -3062,6 +3062,31 @@ WITH_MESSAGING=true make deploy-infra
 is explicit, the opt-in flag has a single documented name (`WITH_MESSAGING`),
 and `deploy/overlays/kind/messaging/` remains a manual entry point to the shared base.
 
+### Node reachability (opt-in)
+
+**Files:** `deploy/bases/node-reachability/`,
+`deploy/bases/node-reachability/monitoring/`,
+`deploy/overlays/kind/node-reachability/kustomization.yaml`,
+`deploy/overlays/metal-stack/node-reachability/kustomization.yaml`
+
+Agents that dial each other across the nodes, and a controller that cordons and
+empties a node most of its peers cannot reach.
+[Node Reachability](node-reachability.md) describes what it checks and does.
+
+| File | Objects |
+| --- | --- |
+| `namespace.yaml` | Namespace `node-reachability-system`, PodSecurity `restricted` |
+| `rbac.yaml` | The ServiceAccounts, Roles and RoleBindings `node-reachability-agent` and `node-reachability-controller`, and the ClusterRole and ClusterRoleBinding of the controller |
+| `admission-policies.yaml` | The ValidatingAdmissionPolicies `node-reachability-agent-own-report` and `node-reachability-controller-node-writes` with their bindings |
+| `agents.yaml` | The DaemonSets `node-reachability-agent-a`, `-b` and `-c` |
+| `controller.yaml` | The Deployment `node-reachability-controller`, two replicas |
+| `monitoring/` | The Service and the ServiceMonitor `node-reachability-controller`, in a kustomization of their own because they need a CRD of the Prometheus Operator |
+
+Both overlays take the base and `monitoring/`; the one of the lab adds the opt-out
+label of Gardener's apiserver-proxy to the Namespace. The addon has no HelmRelease:
+`hack/deploy-infra.sh` applies the overlay after Step 5 under
+`WITH_NODE_REACHABILITY=true` and waits for the four rollouts.
+
 ### Glance large-upload listener
 
 **Files:** `deploy/overlays/kind/base/openstack-gateway.yaml`,
@@ -3096,7 +3121,9 @@ a metal-stack cluster, planned in
 `nfs/` when `WITH_NFS=true` is set (see [Lab NFS stack](#lab-nfs-stack)), its
 `chaos-mesh/` when `WITH_CHAOS_MESH=true` is set (see [Lab Chaos
 Mesh](#lab-chaos-mesh)), its `dizzy/` when `WITH_DIZZY=true` is set (see [Lab
-dizzy stack](#lab-dizzy-stack)), and its `prometheus/` when
+dizzy stack](#lab-dizzy-stack)), its `node-reachability/` when
+`WITH_NODE_REACHABILITY=true` is set (see [Node reachability](#node-reachability-opt-in)),
+and its `prometheus/` when
 `WITH_PROMETHEUS=true` is set (see [Lab Prometheus
 stack](#lab-prometheus-stack)); `make dizzy-soak-start` applies its
 `dizzy-soak/` (see [Lab dizzy soak](#lab-dizzy-soak)); the probe is applied by
@@ -3330,8 +3357,8 @@ It refuses five opt-ins that are bound to kind, `WITH_VPA`,
 `WITH_METRICS_SERVER`, `WITH_REGISTRY_CACHE`, `WITH_OVN_KERNEL_MODULES` and
 `WITH_FRR_K8S` (the lab's machines run their own FRR)
 (`WITH_MESSAGING`, which applies `deploy/bases/messaging`, and
-`WITH_NFS`, `WITH_CEPH`, `WITH_CHAOS_MESH` and `WITH_DIZZY` aside, which apply
-`nfs/`, `ceph/` with `ceph/cluster/`, `chaos-mesh/` and `dizzy/`),
+`WITH_NFS`, `WITH_CEPH`, `WITH_CHAOS_MESH`, `WITH_NODE_REACHABILITY` and `WITH_DIZZY` aside, which apply
+`nfs/`, `ceph/` with `ceph/cluster/`, `chaos-mesh/`, `node-reachability/` and `dizzy/`),
 checks the cluster for a default StorageClass, for the absence of a
 `node-local-dns` DaemonSet (the instance's NetworkPolicy would need
 `spec.network.dnsEndpointIPs` for a host-networked resolver) and for a Ready

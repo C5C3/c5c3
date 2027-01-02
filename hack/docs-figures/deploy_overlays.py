@@ -15,7 +15,7 @@ import sys
 from figlib import Fig, INK, MUTED, PAPER, FRAME_FILL, GREY
 
 OUT = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else pathlib.Path(__file__).resolve().parents[2] / "docs" / "diagrams"
-fig = Fig("deploy-overlay-inheritance", "Deployment composition: canonical bases, kind and metal-stack", 1808, 2360)
+fig = Fig("deploy-overlay-inheritance", "Deployment composition: canonical bases, kind and metal-stack", 1808, 2388)
 X = (48, 640, 1232)
 W = 528
 
@@ -84,33 +84,33 @@ card(X[1], 1652, "prometheus-managed", ["prometheus-managed: base owns the Names
 card(X[2], 1652, "prometheus", ["Managed base; persistent metrics, lab scrapes", "Step 3 with WITH_PROMETHEUS=true"], height=126)
 fork(1715, 1652)
 
-card(X[0], 1810, "deploy/bases: shared addons", ["chaos-mesh, dizzy, nfs", "messaging: shared broker in either mode", "Sources/releases have one canonical location."], height=146)
-card(X[1], 1810, "chaos-mesh, dizzy, nfs", ["Local storage and NodePort exposure", "Step 3 with its WITH_* flag"], height=126)
-card(X[2], 1810, "chaos-mesh, dizzy, nfs", ["Persistence, namespace labels and node modules", "Step 3 with its WITH_* flag"], height=126)
+card(X[0], 1810, "deploy/bases: shared addons", ["chaos-mesh, dizzy, nfs", "messaging: shared broker in either mode", "node-reachability and its monitoring", "Sources/releases have one canonical location."], height=174)
+card(X[1], 1810, "chaos-mesh, dizzy, nfs, node-reachability", ["Local storage and NodePort exposure", "Step 3 with its WITH_* flag", "node-reachability: after Step 5"], height=154)
+card(X[2], 1810, "chaos-mesh, dizzy, nfs, node-reachability", ["Persistence, namespace labels and node modules", "Step 3 with its WITH_* flag", "node-reachability: after Step 5"], height=154)
 fork(1873, 1810)
-card(X[0], 1964, "deploy/bases/hypervisor-fixtures", ["Common K-ORC fixtures and image"], height=94, fs=21)
-card(X[1], 1964, "hypervisor-operator-fixtures", ["Applied by hand"], height=94)
-card(X[2], 1964, "hypervisor-fixtures", ["Applied by hand, after the ControlPlane"], height=94)
-fork(2011, 1964)
+card(X[0], 1992, "deploy/bases/hypervisor-fixtures", ["Common K-ORC fixtures and image"], height=94, fs=21)
+card(X[1], 1992, "hypervisor-operator-fixtures", ["Applied by hand"], height=94)
+card(X[2], 1992, "hypervisor-fixtures", ["Applied by hand, after the ControlPlane"], height=94)
+fork(2039, 1992)
 
-card(X[0], 2090, "Additional lab composition", [
+card(X[0], 2118, "Additional lab composition", [
     "controlplane -> controlplane-nfs",
     "migration-ports -> hypervisor",
     "Both overlays are applied by hand.",
     "ceph/cluster is a separate root, not a ceph base.",
 ], height=206)
-card(X[1], 2090, "Other kind roots (no directory base)", [
+card(X[1], 2118, "Other kind roots (no directory base)", [
     "metrics-server, vpa, frr-k8s: opt-in Step 3",
     "controlplane: by hand / WITH_CONTROLPLANE_CR",
     "fake-compute: applied by hand",
 ], height=206, fs=21)
-card(X[2], 2090, "Other lab roots (no directory base)", [
+card(X[2], 2118, "Other lab roots (no directory base)", [
     "controlplane, migration-ports, probe: by hand",
     "dizzy-soak: make dizzy-soak-start",
     "ceph: WITH_CEPH, Step 3",
     "ceph/cluster: WITH_CEPH, Step 5",
 ], height=206, fs=21)
-text(48, 2314, "Repository callers use canonical paths. Bootstrap policy keys and resource identities are unchanged; keep one owner per resource.")
+text(48, 2342, "Repository callers use canonical paths. Bootstrap policy keys and resource identities are unchanged; keep one owner per resource.")
 
 OUT.mkdir(parents=True, exist_ok=True)
 fig.write(str(OUT / "deploy-overlay-inheritance"))

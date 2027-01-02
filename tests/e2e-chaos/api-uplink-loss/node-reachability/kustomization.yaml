@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The node-reachability addon as api-uplink-loss installs it: the shipped base,
+# on the c5c3-operator image the job loaded onto the nodes, and with a shorter
+# wait before an avoided node returns. Without monitoring/, whose objects the
+# suite does not read.
+
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../../../deploy/bases/node-reachability
+
+images:
+  - name: ghcr.io/c5c3/c5c3-operator
+    newTag: dev
+
+patches:
+  - target:
+      kind: Deployment
+      name: node-reachability-controller
+    patch: |
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --return-after=30s

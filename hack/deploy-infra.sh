@@ -217,6 +217,15 @@ WITH_CEPH="${WITH_CEPH:-false}"
 # kind Quick Start stays minimal; set WITH_MESSAGING=true to install it.
 WITH_MESSAGING="${WITH_MESSAGING:-false}"
 
+# Gates the opt-in node-reachability addon, the node-reachability/ of
+# OVERLAY_ROOT: three agents on every node that dial the agents of the other
+# nodes, and a controller that cordons a node most of them cannot reach and
+# evicts its pods. Applied after Step 5, in both cluster modes and under
+# INFRA_ONLY=true as well. Defaults to false; the controller writes to Nodes
+# and evicts pods in every namespace, so the addon stays opt-in. A verdict
+# needs three nodes, which the one-node kind cluster does not have.
+WITH_NODE_REACHABILITY="${WITH_NODE_REACHABILITY:-false}"
+
 # Gates the opt-in transparent registry pull-through cache (#564). When true,
 # deploy-infra brings up one small distribution-registry (registry:2/3) proxy
 # per upstream registry on the `kind` Docker network (start_registry_cache),
@@ -410,9 +419,10 @@ INFRA_ONLY="${INFRA_ONLY:-false}"
 # with an nfs/ kustomization, WITH_CHAOS_MESH=true only for one with a
 # chaos-mesh/ kustomization, WITH_DIZZY=true only for one with a dizzy/
 # kustomization, WITH_PROMETHEUS=true only for one with a prometheus/
-# kustomization and WITH_CEPH=true, which the kind mode refuses, only for one
-# with a ceph/ and a ceph/cluster/ kustomization; the cluster is checked for a
-# default
+# kustomization, WITH_NODE_REACHABILITY=true only for one with a
+# node-reachability/ kustomization and WITH_CEPH=true, which the kind mode
+# refuses, only for one with a ceph/ and a ceph/cluster/ kustomization; the
+# cluster is checked for a default
 # StorageClass, no node-local-dns, a Ready node and, under WITH_NFS=true, a
 # foreign NFS CSIDriver and the node network, otherwise for the NFS CSIDriver
 # the Cinder backends of the overlay's ControlPlane mount, before anything is
@@ -453,7 +463,12 @@ EXTERNAL_CLUSTER="${EXTERNAL_CLUSTER:-false}"
 # to render the HelmRelease kube-prometheus-stack in monitoring, the name this
 # script waits for and make teardown-infra deletes, and it takes the Keystone
 # dashboard from deploy/bases/prometheus/keystone-operator.json, which Step 3
-# stages. An overlay may carry a ceph/ and a ceph/cluster/ kustomization too,
+# stages. An overlay may carry a node-reachability/ kustomization too, which is
+# applied after Step 5 under WITH_NODE_REACHABILITY=true in place of
+# deploy/overlays/kind/node-reachability. It has to render the DaemonSets
+# node-reachability-agent-a, -b and -c and the Deployment
+# node-reachability-controller in node-reachability-system, the names this
+# script waits for. An overlay may carry a ceph/ and a ceph/cluster/ kustomization too,
 # which Steps 3 and 5 apply under WITH_CEPH=true; neither has a kind
 # counterpart. ceph/ has to render the HelmRelease rook-ceph in rook-ceph, the
 # name Phase 3 waits for, and the ceph.rook.io CRDs through its chart.
@@ -1219,6 +1234,34 @@ wait_for_rabbitmqcluster() {
 }
 
 # ---------------------------------------------------------------------------
+# install_node_reachability — Apply the node-reachability/ of OVERLAY_ROOT and
+# wait up to POD_TIMEOUT for each of its four workloads to roll out; exits 1 when
+# one does not. An agent is ready as soon as it runs: a broken connection
+# between two nodes is its finding and fails no rollout.
+#
+# Warns on a cluster with fewer than three nodes. A verdict takes two nodes that
+# report on a third, so the addon runs there and judges no node.
+# ---------------------------------------------------------------------------
+install_node_reachability() {
+  local workload nodes
+  kubectl apply -k "${OVERLAY_ROOT}/node-reachability"
+  log "node-reachability overlay ${OVERLAY_ROOT}/node-reachability applied (WITH_NODE_REACHABILITY=true)."
+  for workload in daemonset/node-reachability-agent-a daemonset/node-reachability-agent-b \
+    daemonset/node-reachability-agent-c deployment/node-reachability-controller; do
+    if ! kubectl rollout status "${workload}" -n node-reachability-system --timeout="${POD_TIMEOUT}s"; then
+      log "ERROR: ${workload} did not roll out in node-reachability-system within ${POD_TIMEOUT}s. Read 'kubectl describe pods -n node-reachability-system' and 'kubectl logs -n node-reachability-system ${workload}'."
+      exit 1
+    fi
+  done
+  log "node-reachability agents and controller rolled out."
+
+  nodes="$(kubectl get nodes -o name | wc -l | tr -d '[:space:]')"
+  if [[ "${nodes}" -lt 3 ]]; then
+    log "WARNING: this cluster has ${nodes} node(s). node-reachability judges a node by the reports of two others, so it judges none until the cluster has three."
+  fi
+}
+
+# ---------------------------------------------------------------------------
 # wait_for_ceph_cluster — Wait for the lab Ceph of WITH_CEPH=true to be healthy
 #
 # Polls the CephCluster rook-ceph in rook-ceph every 10 seconds, bounded by
@@ -1939,7 +1982,9 @@ valid_ipv4_cidr() {
 # applies in place of deploy/overlays/kind/chaos-mesh, then WITH_DIZZY=true for one
 # without the dizzy/ kustomization Step 3 applies in place of deploy/overlays/kind/dizzy,
 # then WITH_PROMETHEUS=true for one without the prometheus/ kustomization Step 3
-# applies in place of deploy/overlays/kind/prometheus, then WITH_CEPH=true for one
+# applies in place of deploy/overlays/kind/prometheus, then
+# WITH_NODE_REACHABILITY=true for one without the node-reachability/
+# kustomization applied after Step 5, then WITH_CEPH=true for one
 # without the ceph/ and ceph/cluster/ kustomizations Steps 3 and 5 apply, then
 # an overlay whose by-hand
 # controlplane/ does not render exactly one ControlPlane,
@@ -1954,8 +1999,8 @@ valid_ipv4_cidr() {
 # rather than as literal `"${WITH_X}" == "true"` tests, because each
 # tests/unit/hack/deploy_infra_<flag>_flag.bats counts those literals and a
 # second gate here would change the count. The overlay checks of WITH_NFS,
-# WITH_CHAOS_MESH, WITH_DIZZY, WITH_PROMETHEUS and WITH_CEPH below are literal
-# gates, and those five tests count them.
+# WITH_CHAOS_MESH, WITH_DIZZY, WITH_PROMETHEUS, WITH_NODE_REACHABILITY and
+# WITH_CEPH below are literal gates, and those six tests count them.
 #
 # Logs the context and the API server URL, so the transcript records which
 # cluster the run went to.
@@ -2027,6 +2072,14 @@ preflight_external_cluster() {
   # WITH_PROMETHEUS=true takes the overlay's own prometheus/, tested by file.
   if [[ "${WITH_PROMETHEUS}" == "true" && ! -f "${OVERLAY_ROOT}/prometheus/kustomization.yaml" ]]; then
     log "ERROR: EXTERNAL_CLUSTER=true WITH_PROMETHEUS=true needs ${OVERLAY_ROOT}/prometheus/kustomization.yaml, which does not exist (EXTERNAL_OVERLAY='${EXTERNAL_OVERLAY}'). deploy/overlays/kind/prometheus is not applied to an external cluster: it applies the Namespace monitoring without the label and the annotation the overlay's base set, and keeps the metrics in an emptyDir."
+    exit 1
+  fi
+
+  # The Namespace of the addon takes what the overlay's base/ sets on every
+  # other Namespace, so WITH_NODE_REACHABILITY=true takes the overlay's own
+  # node-reachability/, tested by file.
+  if [[ "${WITH_NODE_REACHABILITY}" == "true" && ! -f "${OVERLAY_ROOT}/node-reachability/kustomization.yaml" ]]; then
+    log "ERROR: EXTERNAL_CLUSTER=true WITH_NODE_REACHABILITY=true needs ${OVERLAY_ROOT}/node-reachability/kustomization.yaml, which does not exist (EXTERNAL_OVERLAY='${EXTERNAL_OVERLAY}'). deploy/overlays/kind/node-reachability is not applied to an external cluster: its Namespace lacks the labels the overlay's base/ sets on the others. List deploy/bases/node-reachability and its monitoring/ in a kustomization of your own."
     exit 1
   fi
 
@@ -3519,6 +3572,7 @@ main() {
   log "NFS storage stack   : ${WITH_NFS} (set WITH_NFS=true for the NFS server + csi-driver-nfs; in kind mode it also modprobes nfs/nfsv4 on the host, under EXTERNAL_CLUSTER=true the pods of the overlay's nfs/ load them on the nodes)"
   log "Ceph storage stack  : ${WITH_CEPH} (set WITH_CEPH=true for the Rook operator and a Ceph on raw block volumes; external cluster only)"
   log "Message bus         : ${WITH_MESSAGING} (set WITH_MESSAGING=true for the development shared-rabbitmq broker)"
+  log "Node reachability   : ${WITH_NODE_REACHABILITY} (set WITH_NODE_REACHABILITY=true to cordon and evict a node its peers cannot reach; needs three nodes)"
   log "Registry cache      : ${WITH_REGISTRY_CACHE} (set WITH_REGISTRY_CACHE=true for a pull-through cache on this host)"
   log "ControlPlane stack  : ${WITH_CONTROLPLANE} (set WITH_CONTROLPLANE=true to provision infra via the c5c3 ControlPlane)"
   log "Infrastructure only : ${INFRA_ONLY} (set INFRA_ONLY=true for a target cluster that runs no CobaltCore OpenStack operator)"
@@ -4350,6 +4404,12 @@ main() {
     kubectl apply -k "${REPO_ROOT}/deploy/bases/messaging"
     log "Message bus overlay applied (WITH_MESSAGING=true)."
     wait_for_rabbitmqcluster shared-rabbitmq openstack "${POD_TIMEOUT}"
+  fi
+
+  # Its ServiceMonitor needs the CRD of the release prometheus-operator-crds,
+  # which Phase 3 waited for.
+  if [[ "${WITH_NODE_REACHABILITY}" == "true" ]]; then
+    install_node_reachability
   fi
 
   # The external overlay's Gateway terminates with a certificate for the

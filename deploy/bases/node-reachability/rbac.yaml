@@ -1,0 +1,119 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The rights of the two commands. They are written by hand: a kubebuilder marker
+# in operators/c5c3/internal/nodereachability would write them into the
+# ClusterRole of the c5c3-operator.
+#
+# RBAC cannot narrow a right to one name or one field where the commands need
+# it. admission-policies.yaml does: an agent writes its own report alone, and
+# the controller writes the cordon, two labels and one condition of a Node.
+
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: node-reachability-agent
+  namespace: node-reachability-system
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: node-reachability-controller
+  namespace: node-reachability-system
+---
+# The agents need nothing outside their Namespace, so they have no ClusterRole.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: node-reachability-agent
+  namespace: node-reachability-system
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+  # A server-side apply that creates the object needs both verbs.
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: node-reachability-agent
+  namespace: node-reachability-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: node-reachability-agent
+subjects:
+  - kind: ServiceAccount
+    name: node-reachability-agent
+    namespace: node-reachability-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: node-reachability-controller
+  namespace: node-reachability-system
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "configmaps"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "create", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: node-reachability-controller
+  namespace: node-reachability-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: node-reachability-controller
+subjects:
+  - kind: ServiceAccount
+    name: node-reachability-controller
+    namespace: node-reachability-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: node-reachability-controller
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch", "patch"]
+  - apiGroups: [""]
+    resources: ["nodes/status"]
+    verbs: ["patch"]
+  # The pods of the avoided node, in every namespace.
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+  - apiGroups: [""]
+    resources: ["pods/eviction"]
+    verbs: ["create"]
+  # The quorum check in front of an eviction.
+  - apiGroups: ["apps"]
+    resources: ["statefulsets"]
+    verbs: ["get"]
+  # Events on a Node go to the namespace default.
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: node-reachability-controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: node-reachability-controller
+subjects:
+  - kind: ServiceAccount
+    name: node-reachability-controller
+    namespace: node-reachability-system

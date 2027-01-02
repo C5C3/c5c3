@@ -6972,13 +6972,17 @@ operators/c5c3/
     │   ├── setupwithmanager_integration_test.go SetupWithManager envtest wiring (tag: integration)
     │   └── integration_test.go                 Envtest integration test (tag: integration)
     ├── metrics/                                 The collectors with labels of one ControlPlane
+    ├── nodereachability/                        The agent and the controller of the node-reachability addon
     └── testutil/                                c5c3 envtest setup helpers
 ```
 
 The shared `internal/common/instrumentation` package registers the `c5c3_operator_*`
 duration and error vectors of the sub-reconcilers; `instrumentation.go` supplies only
 the `c5c3_operator` prefix and the name → `condition_type` map. The collectors with
-labels of one ControlPlane are in `internal/metrics`.
+labels of one ControlPlane are in `internal/metrics`. `internal/nodereachability` is no
+part of the operator: the image runs it under the commands `node-reachability-agent` and
+`node-reachability-controller`, which the
+[node-reachability addon](../infrastructure/node-reachability.md) starts.
 
 ## Migration: legacy flat paths → per-ControlPlane paths {#migration-legacy-flat-paths-per-controlplane-paths}
 

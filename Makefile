@@ -866,7 +866,9 @@ e2e-chaos:
 # hack/ci-deploy-operator.sh`: keystone (in the default namespace), horizon,
 # glance, barbican (with
 # BARBICAN_SECRET_STORE_GRANTS=openstack=openbao-instance-provisioner), ovn,
-# placement, neutron and nova.
+# placement, neutron and nova. api-uplink-loss also needs
+# ghcr.io/c5c3/c5c3-operator:dev on the nodes (kind load docker-image), which
+# carries the commands of the node-reachability addon.
 e2e-chaos-multinode:
 	@kubectl version --request-timeout=2s >/dev/null 2>&1 || { echo 'kubectl is not configured or no cluster is reachable' >&2; exit 1; }
 	@[ "$$(kubectl get nodes -l '!node-role.kubernetes.io/control-plane' -o name | wc -l | tr -d ' ')" -ge 2 ] || { echo 'the multinode chaos suites need two workers: create the cluster with kind create cluster --name cobaltcore --config hack/kind-config-multinode.yaml and run tests/e2e-chaos/lib/nodes.sh prepare before make deploy-infra' >&2; exit 1; }

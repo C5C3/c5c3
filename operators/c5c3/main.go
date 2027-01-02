@@ -13,6 +13,7 @@ package main
 
 import (
 	"os"
+	"slices"
 	"strings"
 
 	esov1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
@@ -26,6 +27,7 @@ import (
 	barbicanv1alpha1 "github.com/c5c3/cobaltcore/operators/barbican/api/v1alpha1"
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
 	"github.com/c5c3/cobaltcore/operators/c5c3/internal/controller"
+	"github.com/c5c3/cobaltcore/operators/c5c3/internal/nodereachability"
 	cinderv1alpha1 "github.com/c5c3/cobaltcore/operators/cinder/api/v1alpha1"
 	glancev1alpha1 "github.com/c5c3/cobaltcore/operators/glance/api/v1alpha1"
 	horizonv1alpha1 "github.com/c5c3/cobaltcore/operators/horizon/api/v1alpha1"
@@ -158,8 +160,43 @@ var assignedNamespaceKinds = []client.Object{
 	&corev1.Secret{},
 }
 
+// commands maps the name of each command of this binary to its run function. The operator has
+// no name. Both commands belong to the node-reachability addon (deploy/bases/node-reachability).
+var commands = map[string]func() error{
+	"node-reachability-agent":      nodereachability.RunAgent,
+	"node-reachability-controller": nodereachability.RunController,
+}
+
+// splitCommand takes the name of a command out of args, which has the form of os.Args. It
+// knows a command only in the place of the first argument. Any other list, the empty one
+// included, is the operator's: it comes back unchanged with an empty command.
+func splitCommand(args []string) (command string, rest []string) {
+	if len(args) < 2 {
+		return "", args
+	}
+	if _, ok := commands[args[1]]; ok {
+		return args[1], slices.Concat(args[:1], args[2:])
+	}
+	return "", args
+}
+
 func main() {
-	if err := bootstrap.Run(bootstrap.ManagerConfig{
+	command, args := splitCommand(os.Args)
+	// bootstrap.Run parses os.Args, and its flag set stops at an argument that is no flag.
+	os.Args = args
+	run, ok := commands[command]
+	if !ok {
+		run = runOperator
+	}
+	if err := run(); err != nil {
+		ctrl.Log.WithName("setup").Error(err, "unable to run manager")
+		os.Exit(1)
+	}
+}
+
+// runOperator runs the c5c3-operator until the process gets a signal.
+func runOperator() error {
+	return bootstrap.Run(bootstrap.ManagerConfig{
 		Scheme:           scheme,
 		LeaderElectionID: leaderElectionID,
 		// The ControlPlane reconciler resolves the per-service targetClusterRef,
@@ -320,8 +357,5 @@ func main() {
 			}
 			return nil
 		},
-	}); err != nil {
-		ctrl.Log.WithName("setup").Error(err, "unable to run manager")
-		os.Exit(1)
-	}
+	})
 }
