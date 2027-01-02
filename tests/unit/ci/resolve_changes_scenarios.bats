@@ -140,6 +140,22 @@ ALL_UPGRADE_JOBS='{"operator":["horizon+glance+placement+cinder","barbican","ovn
   expect e2e-operator-upgrade-operators '{"operator":["nova"]}'
 }
 
+@test "node-reachability manifest change runs the tests that load it" {
+  # The c5c3 integration tests load the rights and the admission policies of the
+  # addon. Like every edit under deploy/ it also runs the canary, and it builds
+  # no operator and starts no ControlPlane job.
+  scenario "an edit to the node-reachability base" refs/heads/main \
+    FILTER_e2e_shared=true FILTER_node_reachability_base=true
+  expect go true
+  expect test-targets '{"target":["c5c3"]}'
+  expect e2e-operators '{"operator":["keystone"]}'
+  expect changed-operators '[]'
+  expect e2e-infra true
+  expect e2e-operator-upgrade false
+  # shellcheck disable=SC2086 # deliberate: expand the job list
+  expect_all false $EXPENSIVE
+}
+
 # ---------------------------------------------------------------------------
 # Suite and image classes
 # ---------------------------------------------------------------------------

@@ -167,6 +167,7 @@ scripts it calls. Nothing runs because Go code changed somewhere else.
 | --- | --- | --- |
 | `<op>` (one per operator) | `operators/<op>/**` | that operator's Go gates, its `test` and `test-integration` legs, its `e2e-operator` leg and its `e2e-operator-upgrade` job. `c5c3` adds the four ControlPlane jobs and `e2e-orders-multicluster` |
 | `nova_chart_egress` | `operators/nova/helm/nova-operator/templates/_helpers.tpl` | the `keystone` and `placement` `test` and `test-integration` legs, whose unit tests check the nova chart's Keystone and Placement egress rules |
+| `node_reachability_base` | `deploy/bases/node-reachability/**` | the `c5c3` `test` and `test-integration` legs, whose integration tests load the rights and admission policies of the addon, and the Go gates. The directory is also in `e2e_shared` |
 | `image_<svc>` | `images/<svc>/**`, `nix/locks/*/<svc>/**`, `patches/<svc>/**`; `image_nova` also `images/nova-compute/**` | that service's `e2e-operator` leg; `image_keystone` also `keystone-pressure` |
 | `keystone_pressure` | `hack/keystone-pressure-ab.sh`, `hack/dizzy.sh`, `tests/load/keystone-pressure/**` | `keystone-pressure` |
 | `image_ovn`, `image_tempest` | the OVN and Tempest image sources (the Tempest locks included) | `image_ovn`: the ovn `e2e-operator` job; `image_tempest`: the Tempest image rebuild and `e2e-nova-libvirt` |

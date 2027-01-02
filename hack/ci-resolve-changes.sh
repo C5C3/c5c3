@@ -322,7 +322,7 @@ leg_dep_is_changed() {
 }
 
 cond=false
-if [[ -n "$op_changed" ]] || filter_on makefile; then cond=true; fi
+if [[ -n "$op_changed" ]] || filter_on makefile || filter_on node_reachability_base; then cond=true; fi
 go=$(or_force "$cond")
 
 cond=false
@@ -530,6 +530,11 @@ done
 # the nova chart.
 if filter_on nova_chart_egress; then
   test_targets=$(set_add "$test_targets" keystone placement)
+fi
+# The c5c3 integration tests load the rights and policies of the
+# node-reachability addon from deploy/, so an edit to them runs the c5c3 legs.
+if filter_on node_reachability_base; then
+  test_targets=$(set_add "$test_targets" c5c3)
 fi
 
 # changed-operators: the operators whose own sources changed.
